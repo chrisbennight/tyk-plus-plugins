@@ -12,11 +12,15 @@
 //     shows what a plug-in that forgets to update the length sends.
 //
 // Each run of the hook adds the request's path to X-Forwarding-Pass, so the
-// tests can see how often Tyk runs a post plug-in for one MCP request.
+// tests can see how often Tyk runs a post plug-in for one MCP request, and
+// sets X-Forwarding-Digest to the SHA-256 of the body it leaves on the
+// request, so the tests can check the upstream received exactly those bytes.
 package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"strconv"
@@ -40,6 +44,7 @@ func Rewrite(w http.ResponseWriter, r *http.Request) {
 		err = out.Format(jsontext.WithIndent("    "))
 	default:
 		// As the gateway's plug-in does today: the same bytes, length untouched.
+		setDigest(r, body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		return
 	}
@@ -48,11 +53,17 @@ func Rewrite(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
+	setDigest(r, out)
 	if r.Header.Get("X-Forwarding-Case") == "stale" {
 		r.Body = io.NopCloser(bytes.NewReader(out))
 		return
 	}
 	replaceBody(r, out)
+}
+
+func setDigest(r *http.Request, body []byte) {
+	sum := sha256.Sum256(body)
+	r.Header.Set("X-Forwarding-Digest", hex.EncodeToString(sum[:]))
 }
 
 // replaceBody sets the body the upstream receives. Go's HTTP client sends

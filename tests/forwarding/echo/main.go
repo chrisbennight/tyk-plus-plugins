@@ -21,6 +21,10 @@ type Received struct {
 	LengthHeader     string   `json:"lengthHeader"`
 	TransferEncoding []string `json:"transferEncoding"`
 	Passes           []string `json:"passes"`
+	// Digest is the SHA-256 the test plug-in reported for the body it set,
+	// and Key the probe's tag for the request.
+	Digest string `json:"digest"`
+	Key    string `json:"key"`
 }
 
 func main() {
@@ -29,7 +33,8 @@ func main() {
 	http.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		got := Received{Body: string(body), ContentLength: r.ContentLength, LengthHeader: r.Header.Get("Content-Length"),
-			TransferEncoding: r.TransferEncoding, Passes: r.Header.Values("X-Forwarding-Pass")}
+			TransferEncoding: r.TransferEncoding, Passes: r.Header.Values("X-Forwarding-Pass"),
+			Digest: r.Header.Get("X-Forwarding-Digest"), Key: r.Header.Get("X-Forwarding-Key")}
 		if err != nil {
 			got.ReadError = err.Error()
 		}
@@ -56,7 +61,8 @@ func main() {
 		w.Write(reply[half:])
 		io.WriteString(w, "\n\n")
 	})
-	// The last request, for a case whose reply never reaches the client.
+	// The last request whose body was read to its end or to an error, for a
+	// case whose reply never reaches the client.
 	http.HandleFunc("/last", func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()

@@ -11,12 +11,15 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +58,8 @@ type received struct {
 	LengthHeader     string   `json:"lengthHeader"`
 	TransferEncoding []string `json:"transferEncoding"`
 	Passes           []string `json:"passes"`
+	Digest           string   `json:"digest"`
+	Key              string   `json:"key"`
 }
 
 // arguments holds numbers whose text a re-encoding must keep, escapes it may
@@ -116,6 +121,8 @@ func run(id int, sent []byte, framing, reply, kind string) error {
 	req.Header.Set("MCP-Protocol-Version", "2025-11-25")
 	req.Header.Set("X-Forwarding-Case", kind)
 	req.Header.Set("X-Forwarding-Reply", reply)
+	key := strconv.Itoa(id)
+	req.Header.Set("X-Forwarding-Key", key)
 	resp, err := client.Do(req)
 	var status int
 	var replyBody []byte
@@ -131,14 +138,14 @@ func run(id int, sent []byte, framing, reply, kind string) error {
 		// reach the upstream as a complete request. A chunked client body has
 		// no length to go stale, so that case is checked like the others.
 		// Either outcome is safe: the upstream read a cut-off body, or nothing
-		// of this request reached it. What the upstream saw must be known.
-		last, readErr := lastReceived()
+		// of this request reached it. The upstream records a request once its
+		// read ends, so the probe waits briefly for this request's record.
+		last, readErr := waitReceived(key)
 		if readErr != nil {
 			return fmt.Errorf("reading what the upstream saw: %v", readErr)
 		}
-		delivered := last != nil && last.ReadError == "" && isID(last.Body, id)
-		fmt.Printf("     stale: status=%d clientErr=%v upstreamSaw=%s\n", status, err, describe(last, id))
-		if delivered {
+		fmt.Printf("     stale: status=%d clientErr=%v upstreamSaw=%s\n", status, err, describe(last))
+		if last != nil && last.ReadError == "" {
 			return fmt.Errorf("a body with a stale length reached the upstream intact")
 		}
 		if status < 500 {
@@ -174,6 +181,11 @@ func run(id int, sent []byte, framing, reply, kind string) error {
 	}
 	if got.ReadError != "" {
 		return fmt.Errorf("upstream read error: %s", got.ReadError)
+	}
+	// The upstream received exactly the bytes the plug-in set, whatever Tyk
+	// did to the body before the plug-in ran.
+	if sum := sha256.Sum256([]byte(got.Body)); got.Digest == "" || hex.EncodeToString(sum[:]) != got.Digest {
+		return fmt.Errorf("upstream received other bytes than the plug-in set: digest %s, plug-in %q", hex.EncodeToString(sum[:]), got.Digest)
 	}
 	if int64(len(got.Body)) != got.ContentLength && !(got.ContentLength == -1 && len(got.TransferEncoding) > 0) {
 		return fmt.Errorf("upstream got %d bytes with declared length %d", len(got.Body), got.ContentLength)
@@ -307,19 +319,23 @@ func transform(body []byte, kind string) []byte {
 	return v
 }
 
+// eventData returns the data of the first event the stream completes. An
+// event is complete at the blank line after it, so data the stream ends
+// before completing is not an event, as for any event-stream client.
 func eventData(stream []byte) ([]byte, error) {
 	var data []string
 	scanner := bufio.NewScanner(bytes.NewReader(stream))
 	scanner.Buffer(nil, 4<<20)
 	for scanner.Scan() {
-		if v, ok := strings.CutPrefix(scanner.Text(), "data:"); ok {
+		line := scanner.Text()
+		if line == "" && len(data) > 0 {
+			return []byte(strings.Join(data, "\n")), nil
+		}
+		if v, ok := strings.CutPrefix(line, "data:"); ok {
 			data = append(data, strings.TrimPrefix(v, " "))
 		}
 	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("event stream has no data: %s", truncate(stream))
-	}
-	return []byte(strings.Join(data, "\n")), nil
+	return nil, fmt.Errorf("event stream has no complete event: %s", truncate(stream))
 }
 
 // lastReceived returns the last request the upstream received, or nil when it
@@ -340,15 +356,24 @@ func lastReceived() (*received, error) {
 	return got, nil
 }
 
-func isID(body string, id int) bool {
-	var envelope struct {
-		ID int `json:"id"`
+// waitReceived returns the upstream's record of the request tagged key, or
+// nil when none appears within a few seconds.
+func waitReceived(key string) (*received, error) {
+	for range 20 {
+		last, err := lastReceived()
+		if err != nil {
+			return nil, err
+		}
+		if last != nil && last.Key == key {
+			return last, nil
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return json.Unmarshal([]byte(body), &envelope) == nil && envelope.ID == id
+	return nil, nil
 }
 
-func describe(got *received, id int) string {
-	if got == nil || !strings.Contains(got.Body, fmt.Sprintf(`"id":%d`, id)) && !strings.Contains(got.Body, fmt.Sprintf(`"id" : %d`, id)) {
+func describe(got *received) string {
+	if got == nil {
 		return "nothing for this request"
 	}
 	return fmt.Sprintf("%d bytes, length %d, readError=%q", len(got.Body), got.ContentLength, got.ReadError)

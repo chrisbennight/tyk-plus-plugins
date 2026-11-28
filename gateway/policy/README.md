@@ -292,7 +292,7 @@ Format-1 sets load and decide exactly as before, and converting one to format 2 
 
 ### Upgrading to the integer limit
 
-A declared `long` argument outside -(2^53-1) to 2^53-1 is now refused (see [Argument names](#argument-names)), and activation checks are decided the same way. A set published by an earlier build whose activation checks send such a value therefore fails validation here. A gateway that restarts on that set has no valid set and denies every tool call. Before upgrading, validate the active set with the new image: run `cedar-policy show` for its fingerprint, then `cedar-policy activate -store <store> <fingerprint>`. A set that fails is not activated and `active` is left as it was; change the failing checks, for example to values inside the range, and publish the result with `promote`.
+A declared `long` argument outside -(2^53-1) to 2^53-1 is now refused (see [Argument names](#argument-names)), and activation checks are decided the same way. A set published by an earlier build whose activation checks send such a value therefore fails validation here. A gateway that restarts on that set has no valid set and denies every tool call. Before upgrading, run `cedar-policy show -store <store>` from the new image. It validates the active set with the new code, without changing the store, and reports any failure in its `error` field. If a check fails, change it, for example to a value inside the range, and publish the result with `promote`.
 
 ### Upgrading from the three-file layout
 

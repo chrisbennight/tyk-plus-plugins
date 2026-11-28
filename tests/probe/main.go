@@ -31,6 +31,7 @@ func main() {
 		driftSuite(k, version)
 		exchangeSuite(k, version)
 	}
+	sessionSuite(k)
 	leaveRejectedSet(k)
 }
 

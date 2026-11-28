@@ -61,8 +61,13 @@ var checkedMethods = map[string]bool{"tools/list": true, "initialize": true, "se
 // streamed, so only approved definitions and instructions reach clients, and
 // records what the upstream declared for its tools. Without a valid policy
 // set the gateway cannot tell what is approved, so it withholds lists and
-// removes instructions; calls are refused in that state anyway.
+// removes instructions; calls are refused in that state anyway. On every
+// proxy, it first ties a session an initialize reply opens to the caller and
+// proxy, as bindSession describes.
 func CheckResponse(w http.ResponseWriter, res *http.Response, req *http.Request) {
+	if bindSession(res, req) {
+		return
+	}
 	method := ctx.GetMCPMethod(req)
 	if !checkedMethods[method] {
 		return

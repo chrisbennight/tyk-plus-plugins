@@ -36,6 +36,8 @@ services:
       MCP_TOKEN_AUDIENCE: examples-gateway
       TYK_GW_SECRET: ${TYK_GW_SECRET:?Set a random local gateway admin secret}
       TYK_GW_NODESECRET: ${TYK_GW_NODESECRET:?Set a random secret shared by gateways that use the same Redis}
+      SESSION_BINDING_KEY: ${SESSION_BINDING_KEY:?Set a random key for MCP sessions}
+      SESSION_BINDING_PREVIOUS_KEY: ${SESSION_BINDING_PREVIOUS_KEY:-}
     volumes:
       # These replace the image's own API definitions and token policy, so only
       # the example proxies load.

@@ -190,6 +190,12 @@ func run(id int, sent []byte, framing, reply, kind string) error {
 	if int64(len(got.Body)) != got.ContentLength && !(got.ContentLength == -1 && len(got.TransferEncoding) > 0) {
 		return fmt.Errorf("upstream got %d bytes with declared length %d", len(got.Body), got.ContentLength)
 	}
+	// The cases are named for what they do to the body's length. With
+	// tracing on, Tyk lengthens the body before the plug-in runs, so only the
+	// longer case is compared with the body sent.
+	if (kind == "shorter" && !tracing && len(got.Body) >= len(sent)) || (kind == "longer" && len(got.Body) <= len(sent)) {
+		return fmt.Errorf("case %s forwarded %d bytes for %d sent", kind, len(got.Body), len(sent))
+	}
 	if (kind == "shorter" || kind == "longer") && (got.ContentLength != int64(len(got.Body)) || len(got.TransferEncoding) > 0) {
 		return fmt.Errorf("replaced body not sent with its own length: length %d, transfer encoding %v", got.ContentLength, got.TransferEncoding)
 	}

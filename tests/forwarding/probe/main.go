@@ -16,9 +16,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
+	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
 )
 
@@ -26,7 +28,18 @@ var (
 	gateway  = env("GATEWAY_URL", "http://gateway:8080")
 	upstream = env("UPSTREAM_URL", "http://echo:8000")
 	tracing  = os.Getenv("TRACING_ENABLED") == "true"
+	// client bounds every request, so a stalled connection fails the run
+	// instead of holding it until the CI job times out.
+	client = &http.Client{Timeout: 20 * time.Second}
+	// traceparent is the W3C trace context header format Tyk writes into
+	// params._meta when tracing is on.
+	traceparent = regexp.MustCompile(`^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
 )
+
+// numbers are the arguments whose text a re-encoding must keep exactly. They
+// are checked by their literal text, not through the formatter the plug-in
+// uses, so a formatter that rewrote them would fail the run.
+var numbers = map[string]string{"a": "1e2", "b": "-0", "c": "1.0", "d": "9007199254740993", "e": "1E+02", "f": "0.10"}
 
 func env(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {
@@ -103,12 +116,13 @@ func run(id int, sent []byte, framing, reply, kind string) error {
 	req.Header.Set("MCP-Protocol-Version", "2025-11-25")
 	req.Header.Set("X-Forwarding-Case", kind)
 	req.Header.Set("X-Forwarding-Reply", reply)
-	client := &http.Client{Timeout: 20 * time.Second}
 	resp, err := client.Do(req)
 	var status int
 	var replyBody []byte
+	var contentType string
 	if err == nil {
 		status = resp.StatusCode
+		contentType = resp.Header.Get("Content-Type")
 		replyBody, err = io.ReadAll(resp.Body)
 		resp.Body.Close()
 	}
@@ -116,7 +130,12 @@ func run(id int, sent []byte, framing, reply, kind string) error {
 		// A body shorter than the length the request still declares must not
 		// reach the upstream as a complete request. A chunked client body has
 		// no length to go stale, so that case is checked like the others.
-		last := lastReceived()
+		// Either outcome is safe: the upstream read a cut-off body, or nothing
+		// of this request reached it. What the upstream saw must be known.
+		last, readErr := lastReceived()
+		if readErr != nil {
+			return fmt.Errorf("reading what the upstream saw: %v", readErr)
+		}
 		delivered := last != nil && last.ReadError == "" && isID(last.Body, id)
 		fmt.Printf("     stale: status=%d clientErr=%v upstreamSaw=%s\n", status, err, describe(last, id))
 		if delivered {
@@ -132,6 +151,10 @@ func run(id int, sent []byte, framing, reply, kind string) error {
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("status %d: %s", status, truncate(replyBody))
+	}
+	wantType := map[string]string{"json": "application/json", "sse": "text/event-stream"}[reply]
+	if contentType != wantType {
+		return fmt.Errorf("reply has content type %q, want %q", contentType, wantType)
 	}
 	if reply == "sse" {
 		if replyBody, err = eventData(replyBody); err != nil {
@@ -158,9 +181,10 @@ func run(id int, sent []byte, framing, reply, kind string) error {
 	if (kind == "shorter" || kind == "longer") && (got.ContentLength != int64(len(got.Body)) || len(got.TransferEncoding) > 0) {
 		return fmt.Errorf("replaced body not sent with its own length: length %d, transfer encoding %v", got.ContentLength, got.TransferEncoding)
 	}
-	// The gateway's plug-in replaces the body once, so it must run once.
-	if len(got.Passes) != 1 {
-		return fmt.Errorf("post plug-in ran %d times: %v", len(got.Passes), got.Passes)
+	// The gateway's plug-in replaces the body once, so it must run once, on
+	// the listen path rather than one of Tyk's internal per-method routes.
+	if len(got.Passes) != 1 || got.Passes[0] != "/forwarding/" {
+		return fmt.Errorf("post plug-in ran on %v, want once on /forwarding/", got.Passes)
 	}
 	fmt.Printf("     sent=%d received=%d length=%d header=%q te=%v passes=%v\n", len(sent), len(got.Body), got.ContentLength, got.LengthHeader, got.TransferEncoding, got.Passes)
 	return check([]byte(got.Body), sent, kind)
@@ -168,6 +192,9 @@ func run(id int, sent []byte, framing, reply, kind string) error {
 
 // check compares the forwarded body with what the plug-in should have sent.
 func check(forwarded, sent []byte, kind string) error {
+	if err := checkNumbers(forwarded); err != nil {
+		return err
+	}
 	if !tracing {
 		want := transform(sent, kind)
 		if !bytes.Equal(forwarded, want) {
@@ -189,8 +216,11 @@ func check(forwarded, sent []byte, kind string) error {
 	if err := json.Unmarshal(forwarded, &doc); err != nil {
 		return fmt.Errorf("forwarded body: %v", err)
 	}
-	if _, ok := doc.Params.Meta["traceparent"]; !ok {
+	if tp, _ := doc.Params.Meta["traceparent"].(string); !traceparent.MatchString(tp) {
 		return fmt.Errorf("forwarded body lacks Tyk's trace context: %s", truncate(forwarded))
+	}
+	if err := sameEnvelope(forwarded, sent); err != nil {
+		return err
 	}
 	var want struct {
 		Params struct {
@@ -201,6 +231,67 @@ func check(forwarded, sent []byte, kind string) error {
 	a, b := jsontext.Value(bytes.Clone(doc.Params.Arguments)), jsontext.Value(bytes.Clone(want.Params.Arguments))
 	if a.Format() != nil || b.Format() != nil || !bytes.Equal(a, b) {
 		return fmt.Errorf("arguments changed:\n got %s\nwant %s", truncate(a), truncate(b))
+	}
+	return nil
+}
+
+// sameEnvelope checks that the forwarded call is the call sent, apart from
+// the _meta member Tyk adds to params when tracing is on: the same members at
+// the top level and in params, and the same jsonrpc, id, method and tool name.
+func sameEnvelope(forwarded, sent []byte) error {
+	type params struct {
+		Name    string                    `json:"name"`
+		Members map[string]jsontext.Value `json:",inline"`
+	}
+	type envelope struct {
+		JSONRPC string                    `json:"jsonrpc"`
+		ID      jsontext.Value            `json:"id"`
+		Method  string                    `json:"method"`
+		Params  params                    `json:"params"`
+		Members map[string]jsontext.Value `json:",inline"`
+	}
+	var got, want envelope
+	if err := jsonv2.Unmarshal(forwarded, &got); err != nil {
+		return fmt.Errorf("forwarded body: %v", err)
+	}
+	if err := jsonv2.Unmarshal(sent, &want); err != nil {
+		return fmt.Errorf("sent body: %v", err)
+	}
+	delete(got.Params.Members, "_meta")
+	if got.JSONRPC != want.JSONRPC || string(got.ID) != string(want.ID) || got.Method != want.Method || got.Params.Name != want.Params.Name ||
+		!sameNames(got.Members, want.Members) || !sameNames(got.Params.Members, want.Params.Members) {
+		return fmt.Errorf("forwarded call is not the call sent:\n got %s\nsent %s", truncate(forwarded), truncate(sent))
+	}
+	return nil
+}
+
+func sameNames(a, b map[string]jsontext.Value) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name := range a {
+		if _, ok := b[name]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// checkNumbers reads the forwarded arguments and checks that each number in
+// numbers kept its exact text.
+func checkNumbers(forwarded []byte) error {
+	var doc struct {
+		Params struct {
+			Arguments map[string]jsontext.Value `json:"arguments"`
+		} `json:"params"`
+	}
+	if err := jsonv2.Unmarshal(forwarded, &doc); err != nil {
+		return fmt.Errorf("forwarded body: %v", err)
+	}
+	for name, text := range numbers {
+		if got := strings.TrimSpace(string(doc.Params.Arguments[name])); got != text {
+			return fmt.Errorf("argument %s arrived as %q, sent as %q", name, got, text)
+		}
 	}
 	return nil
 }
@@ -231,15 +322,22 @@ func eventData(stream []byte) ([]byte, error) {
 	return []byte(strings.Join(data, "\n")), nil
 }
 
-func lastReceived() *received {
-	resp, err := http.Get(upstream + "/last")
+// lastReceived returns the last request the upstream received, or nil when it
+// has received none.
+func lastReceived() (*received, error) {
+	resp, err := client.Get(upstream + "/last")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
 	var got *received
-	_ = json.NewDecoder(resp.Body).Decode(&got)
-	return got
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		return nil, err
+	}
+	return got, nil
 }
 
 func isID(body string, id int) bool {
@@ -260,7 +358,7 @@ func describe(got *received, id int) string {
 // notYet.
 func waitFor(url string, notYet int) {
 	for range 120 {
-		if resp, err := http.Get(url); err == nil {
+		if resp, err := client.Get(url); err == nil {
 			resp.Body.Close()
 			if resp.StatusCode < 500 && resp.StatusCode != notYet {
 				return

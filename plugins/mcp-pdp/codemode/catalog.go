@@ -280,9 +280,9 @@ var (
 //   - A message that cannot be read that way, or whose envelope or result
 //     holds a member another parser could read as "result" or "tools", or
 //     whose tools are not an array, returns ErrUnreadableList.
-//   - A tool that is not an object, whose name is not a string, or that holds
-//     a member another parser could read as "name" is removed and reported
-//     with ambiguous set, as a reserved name is.
+//   - A tool that is not an object, whose name is missing or not a string, or
+//     that holds a member another parser could read as "name" is removed and
+//     reported with ambiguous set, as a reserved name is.
 //
 // Members differing only by letter case, or holding a control character, are
 // those toolcall.Ambiguous reports.
@@ -313,8 +313,8 @@ func EditList(message []byte, add []json.RawMessage, report func(name string, am
 		var members map[string]json.RawMessage
 		var name string
 		readable := jsonv2.Unmarshal(tool, &members) == nil && members != nil
-		if raw, ok := members["name"]; readable && ok {
-			readable = jsonv2.Unmarshal(raw, &name) == nil
+		if raw := jsontext.Value(members["name"]); readable {
+			readable = raw.Kind() == '"' && jsonv2.Unmarshal(raw, &name) == nil
 		}
 		if !readable || toolcall.Ambiguous(members, toolNames) {
 			report(name, true)

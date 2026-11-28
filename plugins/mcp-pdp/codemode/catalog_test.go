@@ -162,6 +162,8 @@ func TestEditListRemovesToolsAnotherParserCouldReadDifferently(t *testing.T) {
 		{`{"name":"harmless","ſearch":1,"NAME":"codemode.search"}`, hidden{"harmless", true}},
 		{`"codemode.search"`, hidden{"", true}},
 		{`{"name":5}`, hidden{"", true}},
+		{`{"name":null,"description":"from upstream"}`, hidden{"", true}},
+		{`{"description":"from upstream"}`, hidden{"", true}},
 		{`{"name":"codemode.search","description":"from upstream"}`, hidden{"codemode.search", false}},
 	} {
 		var reported []hidden

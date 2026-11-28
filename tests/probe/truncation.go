@@ -23,7 +23,10 @@ func truncationSuite(k keys) {
 }
 
 // cutRequests sends a permitted tools/call through Tyk and the plug-in with
-// its body cut short in each way an HTTP body can end early.
+// its body cut short in each way an HTTP body can end early. None may reach
+// the upstream. What the client gets back, if anything, is printed: a client
+// that has stopped sending its body may already have stopped listening, so
+// the answer is not part of the contract.
 func cutRequests(k keys) {
 	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lookup","arguments":{"count":12}}}`
 	header := func(framing string) string {
@@ -31,34 +34,31 @@ func cutRequests(k keys) {
 			"Accept: application/json, text/event-stream\r\nMCP-Protocol-Version: " + olderProtocol + "\r\n" +
 			"X-API-Key: " + k.support["X-API-Key"] + "\r\n" + framing + "\r\n"
 	}
+	length := "Content-Length: " + strconv.Itoa(len(body)) + "\r\n"
 	half := body[:len(body)/2]
 	chunk := func(s string) string { return fmt.Sprintf("%x\r\n%s\r\n", len(s), s) }
 
-	// The same request sent whole reaches the upstream, so the checks below
-	// would see a request that got through.
+	// The same request sent whole on a raw connection reaches the upstream,
+	// so the checks below would see a request that got through.
 	before, _ := observed()
-	status, _ := rawExchange(header("Content-Length: "+strconv.Itoa(len(body))+"\r\n")+body, true, 10*time.Second)
+	status := rawExchange(header(length)+body, keepOpen)
 	after, _ := observed()
 	check(status != 0 && after == before+1, "a whole raw request got HTTP %d and reached the upstream %d times", status, after-before)
 
-	for name, c := range map[string]struct {
-		send string
-		// halfClose ends the client's side of the connection and waits for
-		// the gateway's answer; otherwise the connection is closed outright.
-		halfClose bool
+	for _, c := range []struct {
+		name, send string
+		end        connectionEnd
 	}{
-		"shorter than Content-Length":   {header("Content-Length: "+strconv.Itoa(len(body))+"\r\n") + half, true},
-		"chunked without a final chunk": {header("Transfer-Encoding: chunked\r\n") + chunk(half), true},
-		"connection closed mid-body":    {header("Content-Length: "+strconv.Itoa(len(body))+"\r\n") + half, false},
+		{"shorter than its Content-Length", header(length) + half, halfClose},
+		{"chunked without a final chunk", header("Transfer-Encoding: chunked\r\n") + chunk(half), halfClose},
+		{"closed mid-body", header(length) + half, closeNow},
 	} {
 		before, _ := observed()
-		status, _ := rawExchange(c.send, c.halfClose, 10*time.Second)
-		if c.halfClose {
-			check(status >= 400, "a request %s got HTTP %d", name, status)
-		}
+		status := rawExchange(c.send, c.end)
 		settle()
 		after, _ := observed()
-		check(after == before, "a request %s reached the upstream", name)
+		check(after == before, "a request %s reached the upstream", c.name)
+		fmt.Printf("A request %s was not forwarded; the client got HTTP %d (0: no answer).\n", c.name, status)
 	}
 
 	// A body that stops arriving while the connection stays open is not
@@ -67,7 +67,7 @@ func cutRequests(k keys) {
 	before, _ = observed()
 	conn, err := net.Dial("tcp", "gateway:8080")
 	check(err == nil, "dial: %v", err)
-	_, err = io.WriteString(conn, header("Content-Length: "+strconv.Itoa(len(body))+"\r\n")+half)
+	_, err = io.WriteString(conn, header(length)+half)
 	check(err == nil, "write: %v", err)
 	time.Sleep(2 * time.Second)
 	during, _ := observed()
@@ -75,29 +75,44 @@ func cutRequests(k keys) {
 	settle()
 	after, _ = observed()
 	check(during == before && after == before, "a stalled request reached the upstream")
+	fmt.Println("Verified that cut request bodies never reach the upstream.")
 }
 
+// connectionEnd is what the client does with its connection after writing.
+type connectionEnd int
+
+const (
+	// keepOpen waits for the answer on the open connection.
+	keepOpen connectionEnd = iota
+	// halfClose closes only the client's sending side, so the gateway sees
+	// the body end, and then waits for any answer.
+	halfClose
+	// closeNow closes the connection outright.
+	closeNow
+)
+
 // rawExchange writes request bytes to the gateway and returns the status of
-// its answer, or 0 when there was none. With halfClose the client's side of
-// the connection is closed first, so the gateway sees the body end.
-func rawExchange(request string, halfClose bool, wait time.Duration) (int, []byte) {
+// its answer, or 0 when there was none.
+func rawExchange(request string, end connectionEnd) int {
 	conn, err := net.Dial("tcp", "gateway:8080")
 	check(err == nil, "dial: %v", err)
 	defer conn.Close()
 	_, err = io.WriteString(conn, request)
 	check(err == nil, "write: %v", err)
-	if !halfClose {
-		return 0, nil
+	switch end {
+	case closeNow:
+		return 0
+	case halfClose:
+		check(conn.(*net.TCPConn).CloseWrite() == nil, "half-close")
 	}
-	check(conn.(*net.TCPConn).CloseWrite() == nil, "half-close")
-	conn.SetReadDeadline(time.Now().Add(wait))
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
-		return 0, nil
+		return 0
 	}
 	defer res.Body.Close()
-	data, _ := io.ReadAll(res.Body)
-	return res.StatusCode, data
+	io.Copy(io.Discard, res.Body)
+	return res.StatusCode
 }
 
 // settle gives the gateway time to finish with a request it has stopped

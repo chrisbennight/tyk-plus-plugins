@@ -18,6 +18,10 @@ import (
 // answerCodeMode answers a call to a Code Mode tool the caller's rules
 // permit.
 func answerCodeMode(w http.ResponseWriter, r *http.Request, id json.RawMessage, name string, arguments, meta json.RawMessage, who policy.Caller, method identity.Method, proxy string) {
+	if codemode.AmbiguousArguments(name, arguments) {
+		writeToolError(w, id, "invalid", "argument names must match the tool's input schema exactly, including letter case", nil)
+		return
+	}
 	switch name {
 	case codemode.ExecuteTool:
 		execute(w, r, id, arguments, meta, who, method, proxy)

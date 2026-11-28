@@ -149,3 +149,28 @@ func TestSearchResumesAfterTheLastTool(t *testing.T) {
 		t.Fatalf("next page %+v", tools)
 	}
 }
+
+// A member named like a declared argument apart from letter case would be
+// ignored by the exact reading, so a limit the caller set could silently not
+// apply. Such calls are refused; other undeclared members are not.
+func TestAmbiguousArguments(t *testing.T) {
+	for _, c := range []struct {
+		tool, args string
+		want       bool
+	}{
+		{ExecuteTool, `{"source":"x","limits":{"calls":2}}`, false},
+		{ExecuteTool, `{"source":"x","extra":1,"limits":{"other":1}}`, false},
+		{ExecuteTool, `{"source":"x","limits":{"Calls":2}}`, true},
+		{ExecuteTool, `{"source":"x","Limits":{"calls":2}}`, true},
+		{ExecuteTool, `{"source":"x","Source":"y"}`, true},
+		{ExecuteTool, "{\"source\":\"x\",\"input\\u0000\":1}", true},
+		{SearchTool, `{"query":"a","Limit":3}`, true},
+		{SearchTool, ``, false},
+		{DescribeTool, `{"proxy":"p","name":"n"}`, false},
+		{ExecuteTool, `"not an object"`, false},
+	} {
+		if got := AmbiguousArguments(c.tool, json.RawMessage(c.args)); got != c.want {
+			t.Errorf("%s %s: got %v", c.tool, c.args, got)
+		}
+	}
+}

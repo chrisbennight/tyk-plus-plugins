@@ -162,13 +162,14 @@ func CheckResponse(w http.ResponseWriter, res *http.Response, req *http.Request)
 	if mediaType, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type")); mediaType == "text/event-stream" {
 		// The reply that answers the request ends the stream, as MCP servers
 		// do, so a second reply cannot replace what the first recorded. What
-		// the gateway sends is classified rather than what it received: a
-		// rebuilt message is either a request or notification, or a reply.
+		// the gateway sends is classified rather than what it received, by
+		// the rule the rewriter uses to tell whether the request was
+		// answered, so a stream is never ended before its answer.
 		var stream *drift.EventRewriter
 		stream = drift.NewEventRewriter(res.Body, maxReply, requestID(req), func(message []byte) []byte {
 			received, receivedAt := observed.ReceivedAt()
 			out := check(received, receivedAt, message)
-			if !drift.CarriesMethod(out) {
+			if drift.Answers(out, requestID(req)) {
 				stream.End()
 			}
 			return out

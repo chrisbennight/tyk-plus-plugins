@@ -107,7 +107,7 @@ func (r *EventRewriter) readEvent() ([]byte, error) {
 				out.WriteString("data:\n")
 			default:
 				transformed := r.transform(joined)
-				r.answered = r.answered || answers(transformed, r.request)
+				r.answered = r.answered || Answers(transformed, r.request)
 				out.Write(dataLines(transformed))
 			}
 			out.WriteString("\n")
@@ -134,11 +134,11 @@ func (r *EventRewriter) readEvent() ([]byte, error) {
 	}
 }
 
-// answers reports whether a message the rewriter passes on is the reply to
+// Answers reports whether a message the rewriter passes on is the reply to
 // request: a JSON-RPC response, with no method and exactly one of a result or
 // an error, carrying the request's ID. With no known request ID, any message
 // that is not a request or notification answers.
-func answers(message []byte, request jsontext.Value) bool {
+func Answers(message []byte, request jsontext.Value) bool {
 	if request == nil {
 		return !CarriesMethod(message)
 	}

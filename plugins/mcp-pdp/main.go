@@ -60,16 +60,26 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	// Every request needs an identifiable caller, not only tool calls, so a
 	// credential the plug-in rejects cannot reach any other MCP method. Tool
 	// calls are refused below, through the logged decision. Other requests
-	// pass through without their bodies being read.
+	// are not decided, so only their envelope is read.
 	if ctx.GetMCPMethod(r) != "tools/call" {
+		body, readErr := readBody(r)
+		var envelope struct {
+			ID json.RawMessage `json:"id"`
+		}
+		_ = json.Unmarshal(body, &envelope)
 		if callerErr != nil {
-			var envelope struct {
-				ID json.RawMessage `json:"id"`
-			}
-			body, _ := readBody(r)
-			_ = json.Unmarshal(body, &envelope)
 			slog.Info("Caller refused", "identity", method, "method", ctx.GetMCPMethod(r), "reason", "invalid_caller")
 			refuse(w, envelope.ID, "Caller not identified")
+			return
+		}
+		// Tyk routes on its own reading of the method. An upstream reading
+		// another, such as "method\u0000", could run a tool call that was
+		// never decided, so a body another parser could read differently is
+		// refused. Requests without a body, such as a stream's GET, have no
+		// method to misread.
+		if readErr != nil || (len(body) > 0 && toolcall.CheckEnvelope(body) != nil) {
+			slog.Info("Request refused", "identity", method, "method", ctx.GetMCPMethod(r), "proxy", proxyOf(r), "reason", "ambiguous_request")
+			refuse(w, envelope.ID, "Request denied")
 			return
 		}
 		// CheckResponse reads some replies on proxies under drift
@@ -115,8 +125,9 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	case oas == nil || oas.GetTykExtension() == nil:
 		reason = "missing_proxy"
 	case readErr == nil && errors.Is(parseErr, toolcall.ErrAmbiguous):
-		// An upstream matching names regardless of letter case could read
-		// another member in place of the one decided on.
+		// An upstream matching names regardless of letter case, or dropping
+		// control characters from them, could read another member in place
+		// of the one decided on.
 		reason = "ambiguous_call"
 	case isNested && isCodeModeTool(name):
 		reason = "code_mode_recursion"

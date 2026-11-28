@@ -72,6 +72,12 @@ func baseline(k keys, version string) {
 	malformedUnknown := call(c, k.support, "unknown", args("count", "wrong"))
 	check(sameRefusal(malformedHidden, malformedUnknown) && sameRefusal(malformedHidden, denied), "%s: malformed hidden %v, unknown %v", version, malformedHidden, malformedUnknown)
 	call(c, k.operator, "change", args("count", 2), "updated")
+	if c.version == newerProtocol {
+		// A header naming a permitted tool cannot carry a call to another,
+		// nor the reverse.
+		mismatchedName(c, k.support, "lookup", "change")
+		mismatchedName(c, k.support, "change", "lookup")
+	}
 	supportToken := bearerCred(token("published", args("app_roles", []string{"support"})))
 	call(c, supportToken, "lookup", args(), "found")
 	tokenDenied := call(c, supportToken, "change", args("count", 2))

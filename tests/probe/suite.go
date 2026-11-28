@@ -216,7 +216,29 @@ permit (principal, action, resource) when {
 	refusedRequest(c, k.guest, "change", map[string]any{"params": withParams("argumentſ", args("count", 2))}, true)
 	refusedRequest(c, k.guest, "change", map[string]any{"params": permittedParams, "Params": withParams("arguments", args("count", 2))}, false)
 	refusedRequest(c, k.guest, "change", map[string]any{"params": permittedParams, "paramſ": withParams("arguments", args("count", 2))}, false)
+	// Some parsers have dropped a trailing NUL from a member name, so an
+	// upstream could read the tool, the arguments or the method from a member
+	// the gateway skipped. Tyk passes these on; the plug-in refuses them.
+	refusedRequest(c, k.guest, "change", map[string]any{"params": withParams("name\u0000", "lookup")}, true)
+	refusedRequest(c, k.guest, "change", map[string]any{"params": withParams("arguments\u001f", args("count", 2))}, true)
+	refusedRequest(c, k.guest, "change", map[string]any{"params": permittedParams, "method\u0000": "tools/list"}, true)
+	// The reverse: a request Tyk routes as tools/list is not decided, so an
+	// upstream reading "method\u0000" as tools/call would run an undecided
+	// call. Every request's envelope is checked.
+	refusedEnvelope(c, k.guest, "tools/list", map[string]any{"method\u0000": "tools/call", "params": c.params(map[string]any{"name": "change", "arguments": args("count", 2)})})
 	call(c, k.guest, "change", args("count", 3), "updated")
+	// Cedar reads a declared integer exactly, but a JavaScript upstream reads
+	// 9007199254740993 as 9007199254740992. A declared integer beyond 2^53-1 is
+	// refused even where a rule permits it; the largest exact integer is not.
+	publish("activated", map[string]string{"rules.cedar": delegated + `
+permit (principal, action, resource) when {
+  principal.roles.contains("guest") && resource.name == "change" &&
+  (context.numbers.contains({name: "count", value: 9007199254740991}) ||
+   context.numbers.contains({name: "count", value: 9007199254740993}))
+};
+`})
+	call(c, k.guest, "change", args("count", 9007199254740991), "updated")
+	call(c, k.guest, "change", args("count", 9007199254740993))
 	publish("activated", map[string]string{"rules.cedar": delegated + `
 forbid (principal, action, resource)
 when { resource.name == "change" && (9223372036854775807 + 1 > 0) };

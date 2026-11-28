@@ -65,6 +65,10 @@ func argumentFacts(selected map[string]string, raw json.RawMessage) (cedar.Recor
 		return cedar.Record{}, errAmbiguous
 	}
 	sets := scalarFacts{}
+	// An ambiguous value is reported ahead of a mistyped one whatever the
+	// order the arguments are read in, because only the first can never
+	// satisfy an activation check that expects a denial.
+	var mistyped error
 	for name, kind := range selected {
 		data, exists := args[name]
 		if !exists {
@@ -75,19 +79,22 @@ func argumentFacts(selected map[string]string, raw json.RawMessage) (cedar.Recor
 		case "string":
 			var s *string
 			if json.Unmarshal(data, &s) != nil || s == nil {
-				return cedar.Record{}, fmt.Errorf("expected string")
+				mistyped = fmt.Errorf("expected string")
+				continue
 			}
 			v = cedar.String(*s)
 		case "boolean":
 			var b *bool
 			if json.Unmarshal(data, &b) != nil || b == nil {
-				return cedar.Record{}, fmt.Errorf("expected boolean")
+				mistyped = fmt.Errorf("expected boolean")
+				continue
 			}
 			v = cedar.Boolean(*b)
 		case "long":
 			var n *int64
 			if json.Unmarshal(data, &n) != nil || n == nil {
-				return cedar.Record{}, fmt.Errorf("expected integer")
+				mistyped = fmt.Errorf("expected integer")
+				continue
 			}
 			if *n < -maxSafeInteger || *n > maxSafeInteger {
 				return cedar.Record{}, errAmbiguous
@@ -95,6 +102,9 @@ func argumentFacts(selected map[string]string, raw json.RawMessage) (cedar.Recor
 			v = cedar.Long(*n)
 		}
 		sets.add(kind, name, v)
+	}
+	if mistyped != nil {
+		return cedar.Record{}, mistyped
 	}
 	return cedar.NewRecord(sets.fields()), nil
 }

@@ -222,6 +222,10 @@ permit (principal, action, resource) when {
 	refusedRequest(c, k.guest, "change", map[string]any{"params": withParams("name\u0000", "lookup")}, true)
 	refusedRequest(c, k.guest, "change", map[string]any{"params": withParams("arguments\u001f", args("count", 2))}, true)
 	refusedRequest(c, k.guest, "change", map[string]any{"params": permittedParams, "method\u0000": "tools/list"}, true)
+	// The reverse: a request Tyk routes as tools/list is not decided, so an
+	// upstream reading "method\u0000" as tools/call would run an undecided
+	// call. Every request's envelope is checked.
+	refusedEnvelope(c, k.guest, "tools/list", map[string]any{"method\u0000": "tools/call", "params": c.params(map[string]any{"name": "change", "arguments": args("count", 2)})})
 	call(c, k.guest, "change", args("count", 3), "updated")
 	// Cedar reads a declared integer exactly, but a JavaScript upstream reads
 	// 9007199254740993 as 9007199254740992. A declared integer beyond 2^53-1 is

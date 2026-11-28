@@ -78,6 +78,28 @@ func Parse(body []byte) (Call, error) {
 	return c, nil
 }
 
+// CheckEnvelope reads the top level of any MCP request body, whatever its
+// method. Tyk routes a request on its own reading of the method, and the
+// plug-in decides only what Tyk reads as a tools/call, so an upstream that
+// read "method\u0000" as the method could run a call Cedar never decided.
+// It returns ErrAmbiguous when a top-level member name holds a control
+// character, and another error when the body is not an object with unique
+// member names and valid UTF-8, since a repeated name could otherwise carry
+// a second reading past the check.
+func CheckEnvelope(body []byte) error {
+	var members map[string]json.RawMessage
+	if err := jsonv2.Unmarshal(body, &members); err != nil {
+		return err
+	}
+	if members == nil {
+		return errors.New("the request is not a JSON object")
+	}
+	if ambiguous(members, nil) {
+		return ErrAmbiguous
+	}
+	return nil
+}
+
 // ambiguous reports whether a member name is not exactly a known name but
 // equals one under Unicode case folding, which also matches "ſ" to "s" and
 // the Kelvin sign to "k", or whether any member name holds a control

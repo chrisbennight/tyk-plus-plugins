@@ -74,6 +74,40 @@ func TestParseRefusesControlCharactersInNames(t *testing.T) {
 	}
 }
 
+// Every request is checked, whatever method Tyk read: an upstream reading
+// "method\u0000" as the method could otherwise run an undecided tool call.
+func TestCheckEnvelope(t *testing.T) {
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"a\u0000b"}}`,
+	} {
+		if err := CheckEnvelope([]byte(body)); err != nil {
+			t.Errorf("%s: got %v", body, err)
+		}
+	}
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","method\u0000":"tools/call","params":{"name":"t","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params\u001f":{}}`,
+	} {
+		if err := CheckEnvelope([]byte(body)); !errors.Is(err, ErrAmbiguous) {
+			t.Errorf("%s: got %v", body, err)
+		}
+	}
+	// A repeated name could hide a second reading, so it is refused too.
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","x":1,"x":2}`,
+		"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"m\xff\":1}",
+		`null`,
+		`[]`,
+		`not json`,
+	} {
+		if err := CheckEnvelope([]byte(body)); err == nil || errors.Is(err, ErrAmbiguous) {
+			t.Errorf("%s: got %v", body, err)
+		}
+	}
+}
+
 func TestParseRejectsMalformed(t *testing.T) {
 	for _, body := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"a":1,"a":2}}}`,

@@ -92,6 +92,26 @@ func TestActivationChecksRefuseAmbiguousArguments(t *testing.T) {
 	}
 }
 
+// An ambiguous value is reported ahead of a mistyped one in any read order,
+// so the same call always gets the same reason.
+func TestAmbiguousValueOutranksMistypedArgument(t *testing.T) {
+	tools := `{"p": {"upstream": "https://u.example/mcp", "tools": {"t": {"arguments": {"a": "long", "b": "string", "c": "long", "d": "boolean"}}}}}`
+	s, err := Compile(Inputs{Rules: []byte(`permit (principal, action, resource);`), Tools: []byte(tools), Instructions: []byte("{}"), Checks: []byte("[]")}, "v")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		for args, want := range map[string]string{
+			`{"a": 9007199254740993, "b": 1, "c": "x", "d": "y"}`: "ambiguous_call",
+			`{"a": 1, "b": 1}`: "invalid_argument",
+		} {
+			if got, _ := s.Decide(Caller{Issuer: "i", Subject: "s"}, "p", "https://u.example/mcp", "t", []byte(args)); got != want {
+				t.Fatalf("%s: got %s, want %s", args, got, want)
+			}
+		}
+	}
+}
+
 // An activation check with an integer beyond 2^53-1 fails like a live call,
 // and one at the boundary is decided.
 func TestActivationChecksRefuseInexactIntegers(t *testing.T) {

@@ -196,7 +196,7 @@ func TestUnfinishedEventsAreDropped(t *testing.T) {
 		"event: other\ndata: " + string(reply(approvedLookup)) + "\n",
 	} {
 		seen := false
-		out, err := io.ReadAll(NewEventRewriter(io.NopCloser(strings.NewReader(stream)), 1<<20, Failed(jsontext.Value(`7`)), func(data []byte) []byte {
+		out, err := io.ReadAll(NewEventRewriter(io.NopCloser(strings.NewReader(stream)), 1<<20, jsontext.Value(`7`), func(data []byte) []byte {
 			seen = true
 			return data
 		}))
@@ -231,9 +231,13 @@ func TestStreamsEndingBeforeTheReplyAnswerTheRequest(t *testing.T) {
 		"only a notification":         {strings.NewReader(notification), notification, true, false},
 		"read error before the reply": {io.MultiReader(strings.NewReader(notification+"data: {"), errReader{}), notification, true, false},
 		"ended after the reply":       {strings.NewReader(answer), answer, false, false},
-		"read error after the reply":  {io.MultiReader(strings.NewReader(answer), errReader{}), answer, false, true},
+		// Only a reply carrying the request's ID answers it.
+		"an empty object":            {strings.NewReader("data: {}\n\n"), "data: {}\n\n", true, false},
+		"neither result nor error":   {strings.NewReader("data: {\"jsonrpc\":\"2.0\",\"id\":7}\n\n"), "data: {\"jsonrpc\":\"2.0\",\"id\":7}\n\n", true, false},
+		"another request's reply":    {strings.NewReader(strings.Replace(answer, `"id":7`, `"id":8`, 1)), strings.Replace(answer, `"id":7`, `"id":8`, 1), true, false},
+		"read error after the reply": {io.MultiReader(strings.NewReader(answer), errReader{}), answer, false, true},
 	} {
-		out, err := io.ReadAll(NewEventRewriter(io.NopCloser(c.body), 1<<20, Failed(jsontext.Value(`7`)), pass))
+		out, err := io.ReadAll(NewEventRewriter(io.NopCloser(c.body), 1<<20, jsontext.Value(`7`), pass))
 		ok := string(out) == c.sent
 		if c.failure {
 			ok = endsWithFailure(t, string(out), c.sent)
@@ -604,7 +608,7 @@ func TestResultsForOtherRequestsAreRefusedAndNotRecorded(t *testing.T) {
 
 func TestOversizedEventsAnswerTheRequest(t *testing.T) {
 	stream := "data: " + strings.Repeat("x", 64) + "\n\n"
-	out, _ := io.ReadAll(NewEventRewriter(io.NopCloser(strings.NewReader(stream)), 16, Failed(jsontext.Value(`7`)), func(b []byte) []byte { return b }))
+	out, _ := io.ReadAll(NewEventRewriter(io.NopCloser(strings.NewReader(stream)), 16, jsontext.Value(`7`), func(b []byte) []byte { return b }))
 	if !strings.Contains(string(out), `"id":7`) {
 		t.Fatalf("sent %s", out)
 	}

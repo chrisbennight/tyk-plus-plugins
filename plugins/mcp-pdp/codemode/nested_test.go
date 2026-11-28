@@ -345,8 +345,9 @@ func TestStreamedRepliesAreFramedAsTheStandardDefines(t *testing.T) {
 		"LF":   {"data: " + reply + "\n\n", true},
 		"CRLF": {"data: " + reply + "\r\n\r\n", true},
 		"CR":   {"data: " + reply + "\r\r", true},
-		// A data field with no colon adds an empty line to the data, which
-		// JSON reads as white space.
+		// A data field with no colon does not break reading. It adds an
+		// empty line to the data, which JSON reads as white space, so the
+		// reply alone cannot show it was read; package sse tests the field.
 		"field without a colon": {"data: {\"jsonrpc\":\"2.0\",\ndata\ndata: \"id\":\"c1\",\"result\":{}}\n\n", true},
 		// The stream ended before the blank line that completes the event,
 		// so the event was never delivered.
@@ -362,5 +363,11 @@ func TestStreamedRepliesAreFramedAsTheStandardDefines(t *testing.T) {
 	}
 	if _, err := streamedReply(strings.NewReader("data: "+reply+"\n\n"), "c1", 16); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("an event over the limit gave %v", err)
+	}
+	// readReply caps the raw bytes it reads, and a CRLF stream reaches that
+	// cap before the line count does; running out of it is still too large.
+	crlf := strings.Repeat(": keepalive\r\n", 8) + "data: " + reply + "\r\n\r\n"
+	if _, err := streamedReply(io.LimitReader(strings.NewReader(crlf), 101), "c1", 100); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("a stream cut off by the byte cap gave %v", err)
 	}
 }

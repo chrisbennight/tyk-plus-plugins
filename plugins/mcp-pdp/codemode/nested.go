@@ -369,6 +369,11 @@ func streamedReply(r io.Reader, id string, limit int) ([]byte, error) {
 		case errors.Is(err, sse.ErrTooLong):
 			return nil, ErrTooLarge
 		case err == io.EOF:
+			// A stream cut off by the caller's byte limit was too large,
+			// not missing its reply.
+			if l, ok := r.(*io.LimitedReader); ok && l.N <= 0 {
+				return nil, ErrTooLarge
+			}
 			return nil, nil
 		case err != nil:
 			return nil, err

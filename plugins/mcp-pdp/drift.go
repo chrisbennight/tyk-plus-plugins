@@ -165,7 +165,7 @@ func CheckResponse(w http.ResponseWriter, res *http.Response, req *http.Request)
 		// the gateway sends is classified rather than what it received: a
 		// rebuilt message is either a request or notification, or a reply.
 		var stream *drift.EventRewriter
-		stream = drift.NewEventRewriter(res.Body, maxReply, drift.Failed(requestID(req)), func(message []byte) []byte {
+		stream = drift.NewEventRewriter(res.Body, maxReply, requestID(req), func(message []byte) []byte {
 			received, receivedAt := observed.ReceivedAt()
 			out := check(received, receivedAt, message)
 			if !drift.CarriesMethod(out) {
@@ -293,7 +293,7 @@ func editList(res *http.Response, req *http.Request) {
 	if mediaType, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type")); mediaType == "text/event-stream" {
 		// If drift review starts while the stream is open, it ends rather
 		// than deliver an unchecked list.
-		res.Body = drift.UntilReview(drift.NewEventRewriter(res.Body, maxReply, drift.Failed(requestID(req)), edit), func() bool { return underDriftReview(req) })
+		res.Body = drift.UntilReview(drift.NewEventRewriter(res.Body, maxReply, requestID(req), edit), func() bool { return underDriftReview(req) })
 		res.Header.Del("Content-Length")
 		res.ContentLength = -1
 		return

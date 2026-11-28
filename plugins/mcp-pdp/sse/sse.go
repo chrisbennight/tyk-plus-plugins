@@ -29,8 +29,9 @@ func NewLines(r io.Reader) *Lines {
 }
 
 // Next returns the next line without its ending, and the number of bytes it
-// read. It returns ErrTooLong when the line would take more than max bytes,
-// so a line without an end cannot grow without limit. At the end of the
+// counts for the line, including its ending. It returns ErrTooLong when the
+// line would take more than max bytes, so a line without an end cannot grow
+// without limit. At the end of the
 // stream it returns io.EOF: a final line the stream ended before its line
 // ending is not a line, and is not returned, so an event can only ever be
 // completed by a blank line that was actually sent. Any other read error is
@@ -43,16 +44,17 @@ func (l *Lines) Next(max int) ([]byte, int, error) {
 		if err != nil {
 			return nil, n, err
 		}
-		n++
 		if l.afterCR {
 			l.afterCR = false
 			if b == '\n' {
 				// The LF of a CRLF whose CR ended the previous line. It is
 				// skipped when it arrives rather than waited for, so a
-				// CR-ended line is not held back.
+				// CR-ended line is not held back, and it counts toward
+				// neither line.
 				continue
 			}
 		}
+		n++
 		if n > max {
 			return nil, n, ErrTooLong
 		}

@@ -128,3 +128,11 @@ func Expiry(context map[string]any) (time.Time, bool) {
 	}
 	return time.Unix(int64(exp), 0), true
 }
+
+// ClientID returns the OAuth client a validated token names in its client_id
+// claim (RFC 9068 section 2.2), or "" when no token identified the caller or
+// the token names no client.
+func ClientID(context map[string]any) string {
+	id, _ := context[claimPrefix+"client_id"].(string)
+	return id
+}

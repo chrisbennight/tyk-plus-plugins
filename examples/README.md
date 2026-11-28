@@ -20,6 +20,7 @@ The examples run only on demand; CI does not run them. They are separate from [`
 cd examples
 export TYK_GW_SECRET="$(openssl rand -hex 32)"
 export TYK_GW_NODESECRET="$(openssl rand -hex 32)"
+export SESSION_BINDING_KEY="$(openssl rand -hex 32)"
 docker compose up --build -d
 docker compose run --build --rm runner
 ```
@@ -43,7 +44,7 @@ The gateway and the sandbox host trust each other through certificates `sandbox-
 
 The gateway listens on `127.0.0.1:8080` (`GATEWAY_PORT`) and the issuer on `127.0.0.1:8090` (`ISSUER_PORT`). Stop everything with `docker compose down -v`.
 
-To start only some parts, name them, for example `docker compose up -d notes` or `docker compose up -d gateway directory`. Compose reads every service's settings even when starting one, so set the two secrets first; any values do when the gateway is not among the parts.
+To start only some parts, name them, for example `docker compose up -d notes` or `docker compose up -d gateway directory`. Compose reads every service's settings even when starting one, so set the three secrets first; any values do when the gateway is not among the parts.
 
 ## What each server shows
 

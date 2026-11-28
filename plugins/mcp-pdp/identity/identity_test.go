@@ -80,3 +80,22 @@ func TestKeyMetadataIdentifiesServiceAccounts(t *testing.T) {
 		}
 	}
 }
+
+func TestClientID(t *testing.T) {
+	for _, c := range []struct {
+		context map[string]any
+		want    string
+	}{
+		{map[string]any{"jwt_claims_iss": "i", "jwt_claims_sub": "s", "jwt_claims_client_id": "app-one"}, "app-one"},
+		// A token without the claim, or with a value that is not a string,
+		// names no client; nor does a key caller, which has no claims.
+		{map[string]any{"jwt_claims_iss": "i", "jwt_claims_sub": "s"}, ""},
+		{map[string]any{"jwt_claims_iss": "i", "jwt_claims_sub": "s", "jwt_claims_client_id": 7.0}, ""},
+		{map[string]any{"client_id": "not-a-claim"}, ""},
+		{nil, ""},
+	} {
+		if got := ClientID(c.context); got != c.want {
+			t.Errorf("ClientID(%v) = %q, want %q", c.context, got, c.want)
+		}
+	}
+}

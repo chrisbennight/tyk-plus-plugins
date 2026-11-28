@@ -75,6 +75,7 @@ To see the gateway working with an example policy, a local token issuer, five Fa
 cd examples
 export TYK_GW_SECRET="$(openssl rand -hex 32)"
 export TYK_GW_NODESECRET="$(openssl rand -hex 32)"
+export SESSION_BINDING_KEY="$(openssl rand -hex 32)"
 docker compose up --build -d
 docker compose run --build --rm runner
 ```
@@ -90,10 +91,11 @@ At the repository root, [`compose.yaml`](compose.yaml) runs Tyk and Redis with t
 ```sh
 export TYK_GW_SECRET="$(openssl rand -hex 32)"
 export TYK_GW_NODESECRET="$(openssl rand -hex 32)"
+export SESSION_BINDING_KEY="$(openssl rand -hex 32)"
 docker compose up --build -d
 ```
 
-Docker Compose refuses to start the gateway without both secrets. `TYK_GW_SECRET` authorizes Tyk's control API, which creates keys. `TYK_GW_NODESECRET` signs the notifications that gateways exchange through Redis, such as reload and key-change signals, so a client that can write to Redis cannot forge them. Every gateway that shares a Redis instance needs the same node secret. Supply both from your secret store rather than writing them into files, and keep Redis reachable only from the gateways.
+Docker Compose refuses to start the gateway without these three secrets. `TYK_GW_SECRET` authorizes Tyk's control API, which creates keys. `TYK_GW_NODESECRET` signs the notifications that gateways exchange through Redis, such as reload and key-change signals, so a client that can write to Redis cannot forge them. Every gateway that shares a Redis instance needs the same node secret. `SESSION_BINDING_KEY` ties each MCP session on the older protocol versions to the caller that opened it, so no other caller can use it; every gateway needs the same key (see [sessions](gateway/policy/README.md#sessions)). Supply all three from your secret store rather than writing them into files, and keep Redis reachable only from the gateways.
 
 In the same shell, stop the stack with `docker compose down`.
 

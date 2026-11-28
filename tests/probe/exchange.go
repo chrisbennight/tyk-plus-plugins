@@ -85,7 +85,7 @@ func exchangeSuite(k keys, version string) {
 		// The event stream and the session teardown carry the exchanged
 		// token too; the teardown comes last, as it ends the session.
 		for _, method := range []string{http.MethodGet, http.MethodDelete} {
-			allIssued(method+" in the session", func() { c.bare(tok, method, nil, c.session) })
+			allIssued(method+" in the session", func() { c.bare(tok, method, nil, c.sessionFor(tok)) })
 		}
 	}
 	exchangesAfter, _ := exchanged()
@@ -134,7 +134,9 @@ func exchangeSuite(k keys, version string) {
 		}{{"notification", http.MethodPost, notification}, {"event stream", http.MethodGet, nil}, {"session teardown", http.MethodDelete, nil}} {
 			before, _ := observed()
 			exchangesBefore, _ := exchanged()
-			status, body := failed.bare(refused, request.method, request.body, "never-forwarded")
+			// No session: a session ID this caller did not open would be
+			// refused before the exchange this checks.
+			status, body := failed.bare(refused, request.method, request.body, "")
 			after, _ := observed()
 			exchangesAfter, _ := exchanged()
 			check(status == http.StatusServiceUnavailable && strings.TrimSpace(body) == "" && after == before && exchangesAfter == exchangesBefore+1,

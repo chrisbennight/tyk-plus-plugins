@@ -32,6 +32,16 @@ var httpClient = &http.Client{Timeout: 10 * time.Second}
 // bearer credentials and keys in their own header; a caller may send both.
 type credential map[string]string
 
+// id is the same for, and only for, credentials with the same headers.
+func (c credential) id() string {
+	keys := make([]string, 0, len(c))
+	for k, v := range c {
+		keys = append(keys, k+"="+v)
+	}
+	slices.Sort(keys)
+	return strings.Join(keys, "\n")
+}
+
 func keyCred(key string) credential      { return credential{"X-API-Key": key} }
 func bearerCred(token string) credential { return credential{"Authorization": "Bearer " + token} }
 func (c credential) with(other credential) credential {
@@ -64,11 +74,21 @@ type response struct {
 // conn is a JSON-RPC client for exact checks. It speaks either protocol
 // version, carries the older protocol's session, and reads plain or
 // streamed replies.
+//
+// A session belongs to the caller and proxy that opened it, so another caller
+// sending the connection's session is refused with 404, as for an unknown
+// session. As the specification tells clients to, such a caller then opens
+// its own session, which it uses from then on, and the request is sent again.
 type conn struct {
 	url     string // the gateway endpoint this connection uses
 	version string // the version actually in use after negotiation
-	session string
-	lastID  int
+	session string // the session of the caller that opened the connection
+	// sessions holds the sessions other callers opened on this connection.
+	sessions map[string]string
+	// fixed connections never open another session, for checks of how the
+	// gateway treats the session they carry.
+	fixed  bool
+	lastID int
 	// lastStreamed records whether the last reply arrived as a stream.
 	lastStreamed bool
 	// discovery records what server/discover did for a newer client: the
@@ -155,8 +175,8 @@ func (c *conn) headers(cred credential, method, name string) http.Header {
 		if name != "" {
 			h.Set("Mcp-Name", name)
 		}
-	} else if c.session != "" {
-		h.Set("Mcp-Session-Id", c.session)
+	} else if session := c.sessionFor(cred); session != "" {
+		h.Set("Mcp-Session-Id", session)
 	}
 	for k, v := range cred {
 		h.Set(k, v)
@@ -179,16 +199,72 @@ func (c *conn) params(params map[string]any) map[string]any {
 	return out
 }
 
+// sessionFor returns the session a caller sends on this connection.
+func (c *conn) sessionFor(cred credential) string {
+	if session, ok := c.sessions[cred.id()]; ok {
+		return session
+	}
+	return c.session
+}
+
+// handshakeRequests counts the requests that reached the upstream while a
+// caller opened its own session on a connection another caller opened. They
+// are not dispatches of the request being checked, so observed leaves them out.
+var handshakeRequests int
+
+// reopen opens a session for a caller the gateway refused the connection's
+// session, and reports whether it did. A caller already using its own
+// session, or a fixed connection, does not open another.
+func (c *conn) reopen(cred credential) bool {
+	if c.fixed || c.version != olderProtocol || c.session == "" {
+		return false
+	}
+	if _, own := c.sessions[cred.id()]; own {
+		return false
+	}
+	c.lastID++
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": c.lastID, "method": "initialize", "params": map[string]any{
+		"protocolVersion": olderProtocol, "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "probe", "version": "1"}}})
+	req, _ := http.NewRequest(http.MethodPost, c.url, bytes.NewReader(body))
+	req.Header = c.headers(cred, "initialize", "")
+	req.Header.Del("Mcp-Session-Id")
+	res, err := httpClient.Do(req)
+	check(err == nil, "initialize: %v", err)
+	io.Copy(io.Discard, res.Body)
+	res.Body.Close()
+	session := res.Header.Get("Mcp-Session-Id")
+	if res.StatusCode != http.StatusOK || session == "" {
+		return false
+	}
+	handshakeRequests++
+	if c.sessions == nil {
+		c.sessions = map[string]string{}
+	}
+	c.sessions[cred.id()] = session
+	if c.notifyStatus(cred, "notifications/initialized") < 300 {
+		handshakeRequests++
+	}
+	return true
+}
+
 // rpc sends one request with a fresh ID. A JSON-RPC reply must echo that ID.
 func (c *conn) rpc(cred credential, method string, params map[string]any) response {
 	name, _ := params["name"].(string)
 	c.lastID++
 	id := c.lastID
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": c.params(params)})
-	req, _ := http.NewRequest(http.MethodPost, c.url, bytes.NewReader(body))
-	req.Header = c.headers(cred, method, name)
-	res, err := httpClient.Do(req)
-	check(err == nil, "%s: %v", method, err)
+	send := func() *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, c.url, bytes.NewReader(body))
+		req.Header = c.headers(cred, method, name)
+		res, err := httpClient.Do(req)
+		check(err == nil, "%s: %v", method, err)
+		return res
+	}
+	res := send()
+	if res.StatusCode == http.StatusNotFound && method != "initialize" && c.reopen(cred) {
+		res.Body.Close()
+		res = send()
+	}
 	defer res.Body.Close()
 	if id := res.Header.Get("Mcp-Session-Id"); id != "" && method == "initialize" {
 		c.session = id
@@ -209,13 +285,20 @@ func (c *conn) notify(cred credential, method string) {
 // notifyStatus sends a notification and returns the HTTP status.
 func (c *conn) notifyStatus(cred credential, method string) int {
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method, "params": c.params(map[string]any{})})
-	req, _ := http.NewRequest(http.MethodPost, c.url, bytes.NewReader(body))
-	req.Header = c.headers(cred, method, "")
-	res, err := httpClient.Do(req)
-	check(err == nil, "%s: %v", method, err)
-	io.Copy(io.Discard, res.Body)
-	res.Body.Close()
-	return res.StatusCode
+	send := func() int {
+		req, _ := http.NewRequest(http.MethodPost, c.url, bytes.NewReader(body))
+		req.Header = c.headers(cred, method, "")
+		res, err := httpClient.Do(req)
+		check(err == nil, "%s: %v", method, err)
+		io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		return res.StatusCode
+	}
+	status := send()
+	if status == http.StatusNotFound && c.reopen(cred) {
+		status = send()
+	}
+	return status
 }
 
 // decode reads a plain JSON reply, or the message in a stream that answers

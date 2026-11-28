@@ -114,8 +114,9 @@ func publishInventory(tools map[string]any, upstreamURL, expect string) {
 	publish(expect, map[string]string{"approved_tools.json": string(data)})
 }
 
-// observed reports how many requests reached the upstream and the arguments
-// of the last tool it ran.
+// observed reports how many requests reached the upstream, other than those
+// that opened a caller's own session on a shared connection, and the
+// arguments of the last tool it ran.
 func observed() (int, any) {
 	res, err := httpClient.Get("http://upstream:8000/requests")
 	check(err == nil, "upstream: %v", err)
@@ -125,7 +126,7 @@ func observed() (int, any) {
 		Arguments any `json:"arguments"`
 	}
 	check(json.NewDecoder(res.Body).Decode(&body) == nil, "upstream reply")
-	return body.Requests, body.Arguments
+	return body.Requests - handshakeRequests, body.Arguments
 }
 
 func key(role string) string {

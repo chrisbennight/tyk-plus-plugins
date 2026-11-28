@@ -1,6 +1,7 @@
 package drift
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"github.com/go-json-experiment/json/jsontext"
@@ -551,6 +552,59 @@ func TestResultsForOtherRequestsAreRefusedAndNotRecorded(t *testing.T) {
 	// The matching ID, spelled differently but equal, is accepted.
 	if !SameID(jsontext.Value(`"a"`), jsontext.Value(`"\u0061"`)) || SameID(jsontext.Value(`1`), jsontext.Value(`"1"`)) {
 		t.Fatal("IDs compared wrongly")
+	}
+}
+
+func TestIDsMatchOnlyWhenExactlyEqual(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		// Beyond 2^53 a double cannot tell these apart; the IDs differ.
+		{`9007199254740993`, `9007199254740992`, false},
+		{`-9007199254740993`, `-9007199254740992`, false},
+		{`123456789012345678901234567890`, `123456789012345678901234567891`, false},
+		{`9007199254740993`, `9007199254740993`, true},
+		// Equal values written differently are the same ID.
+		{`1`, `1.0`, true},
+		{`10`, `1e1`, true},
+		{`100`, `1.00E+2`, true},
+		{`0.5`, `5e-1`, true},
+		{`0`, `-0`, true},
+		{`0`, `0.0e5`, true},
+		{`-1`, `1`, false},
+		{`1`, `1.5`, false},
+		{`"a"`, `"a"`, true},
+		{`"a"`, `"A"`, false},
+		// Only strings and numbers are IDs, and they never match each other.
+		{`1`, `"1"`, false},
+		{`null`, `null`, false},
+		{`true`, `true`, false},
+		{`[1]`, `[1]`, false},
+		{``, ``, false},
+		// An exponent no sender uses matches nothing, even itself, rather
+		// than costing time or memory to compare.
+		{`1e99999999`, `1e99999999`, false},
+		// Zero is zero whatever its exponent.
+		{`0`, `0e99999999`, true},
+	} {
+		if got := SameID(jsontext.Value(c.a), jsontext.Value(c.b)); got != c.same {
+			t.Errorf("SameID(%s, %s) = %v", c.a, c.b, got)
+		}
+	}
+}
+
+func TestReplyIDBeyondDoublePrecisionIsNotTheRequest(t *testing.T) {
+	seen := map[string]string{}
+	answer := bytes.Replace(reply(approvedLookup), []byte(`"id":7`), []byte(`"id":9007199254740992`), 1)
+	out := FilterToolsList(answer, view(t, `{}`), testLimits, jsontext.Value(`9007199254740993`), all, func(n, fp string, _ bool, _ jsontext.Value) { seen[n] = fp })
+	if len(seen) != 0 || !strings.Contains(string(out), "could not be checked") || !strings.Contains(string(out), `"id":9007199254740993`) {
+		t.Fatalf("recorded %v, sent %s", seen, out)
+	}
+	// The same reply answering its own ID is checked as usual.
+	out = FilterToolsList(answer, view(t, `{}`), testLimits, jsontext.Value(`9007199254740992`), all, func(n, fp string, _ bool, _ jsontext.Value) { seen[n] = fp })
+	if strings.Contains(string(out), "could not be checked") {
+		t.Fatalf("its own reply was refused: %s", out)
 	}
 }
 

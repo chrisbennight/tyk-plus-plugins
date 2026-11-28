@@ -129,7 +129,7 @@ func execute(w http.ResponseWriter, r *http.Request, id json.RawMessage, argumen
 		args.Input = nil
 	}
 
-	origin := codemode.Origin{Proxy: proxy, Version: r.Header.Get("MCP-Protocol-Version"), Session: r.Header.Get("Mcp-Session-Id"),
+	origin := codemode.Origin{Proxy: proxy, Version: r.Header.Get("MCP-Protocol-Version"), Session: clientSession(r),
 		Meta: meta, NamedHeaders: r.Header.Get("Mcp-Method") != "", Credential: http.Header{}}
 	// Only the credential that identified the caller is presented again.
 	if method == identity.Token {

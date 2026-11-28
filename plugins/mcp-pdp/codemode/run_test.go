@@ -414,7 +414,7 @@ func TestAmbiguousResultNeverReachesTheProgram(t *testing.T) {
 		switch {
 		case f != nil:
 			t.Errorf("%s: the run ended: %v", result, f)
-		case !want.readable && (reply.Type != protocol.TypeError || reply.Error == nil || reply.Result != nil || outcome != "failed"):
+		case !want.readable && (reply.Type != protocol.TypeError || reply.Error == nil || reply.Result != nil || outcome != "unknown"):
 			t.Errorf("%s: an ambiguous result reached the program: %+v, %s", result, reply, outcome)
 		case want.readable && (reply.Type != protocol.TypeResult || string(reply.Result) != result):
 			t.Errorf("%s: a readable result did not reach the program: %+v", result, reply)

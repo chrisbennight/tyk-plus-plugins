@@ -328,7 +328,8 @@ func (r *Runner) call(ctx context.Context, call Call, m protocol.Message, limits
 		// The program would read the result with its own parser, so none of
 		// it is passed on: the call rejects as one whose result is unusable.
 		reply.Error = &protocol.Error{Code: -32603, Message: "the tool's result could be read more than one way, so it is not passed on"}
-		return reply, "failed", nil
+		// Whether the tool failed cannot be told from such a result.
+		return reply, "unknown", nil
 	}
 	reply.Type, reply.Result = protocol.TypeResult, result
 	if isError {

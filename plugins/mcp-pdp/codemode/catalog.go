@@ -259,10 +259,11 @@ func LimitsReport(s *Settings) map[string]any {
 // one way only. Such a message must not be passed on.
 var ErrUnreadableList = errors.New("the tool list could be read more than one way")
 
-// The members of a tools/list reply EditList reads: the envelope's result,
-// the result's tools, and each tool's name.
+// The members of a tools/list reply EditList reads or that decide what the
+// reply answers: the envelope's JSON-RPC members, the result's tools, and
+// each tool's name.
 var (
-	envelopeNames = []string{"result"}
+	envelopeNames = []string{"jsonrpc", "id", "method", "result", "error"}
 	resultNames   = []string{"tools"}
 	toolNames     = []string{"name"}
 )
@@ -277,9 +278,10 @@ var (
 // requests: names match exactly, and a repeated name or invalid UTF-8 is an
 // error. EditList never acts on a guess about how a client will read a
 // message:
-//   - A message that cannot be read that way, or whose envelope or result
-//     holds a member another parser could read as "result" or "tools", or
-//     whose tools are not an array, returns ErrUnreadableList.
+//   - A message that cannot be read that way, or whose envelope holds a
+//     member another parser could read as one of its JSON-RPC members, such
+//     as "ID" beside "id", or whose result holds one it could read as
+//     "tools", or whose tools are not an array, returns ErrUnreadableList.
 //   - A tool that is not an object, whose name is missing or not a string, or
 //     that holds a member another parser could read as "name" is removed and
 //     reported with ambiguous set, as a reserved name is.

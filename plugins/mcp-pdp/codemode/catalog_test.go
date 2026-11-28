@@ -195,6 +195,10 @@ func TestEditListWithholdsListsItCannotReadOneWay(t *testing.T) {
 		// A second list another parser could read in place of tools.
 		`{"jsonrpc":"2.0","id":1,"result":{"tools":[],"Tools":[{"name":"codemode.search"}]}}`,
 		`{"jsonrpc":"2.0","id":1,"Result":{"tools":[{"name":"codemode.search"}]},"result":{"tools":[]}}`,
+		// An ID another parser could read in place of id would let the two
+		// disagree about which request the list answers.
+		`{"jsonrpc":"2.0","id":1,"ID":2,"result":{"tools":[]}}`,
+		`{"jsonrpc":"2.0","id":1,"Error":{"code":1,"message":"x"},"result":{"tools":[]}}`,
 		`{"jsonrpc":"2.0","id":1,"result":{"tools":[],"tool\u0000s":[{"name":"codemode.search"}]}}`,
 		`{"jsonrpc":"2.0","id":1,"result":{"tools":{"name":"codemode.search"}}}`,
 		`{"jsonrpc":"2.0","id":1,"result":"tools"}`,

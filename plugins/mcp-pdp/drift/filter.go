@@ -322,7 +322,7 @@ func SameID(a, b jsontext.Value) bool {
 
 // maxIDExponent bounds the exponent of a nonzero numeric ID. An ID written
 // with a larger one is not one any sender uses, and it matches nothing, so
-// comparing it costs no time or memory.
+// its exponent never makes a comparison expensive.
 const maxIDExponent = 1 << 20
 
 // idValue returns a string that is the same for, and only for, IDs of equal

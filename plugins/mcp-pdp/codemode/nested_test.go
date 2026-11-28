@@ -247,6 +247,9 @@ func TestNestedCallAcceptsOnlyItsOwnReply(t *testing.T) {
 		{name: "id repeated with an error status", answer: plain(http.StatusBadRequest, func(id string) string {
 			return `{"jsonrpc":"2.0","id":` + other + `,"id":` + id + `,"error":{"code":-32603,"message":"upstream text"}}`
 		}), refused: "HTTP 400: the reply could not be read"},
+		{name: "its own id without jsonrpc", answer: plain(http.StatusOK, func(id string) string {
+			return `{"id":` + id + `,"result":{"text":"upstream text"}}`
+		})},
 		{name: "streamed its own id and another ID", answer: streamed(func(id string) string {
 			return `{"jsonrpc":"2.0","id":` + id + `,"ID":` + other + `,"result":{"text":"upstream text"}}`
 		})},

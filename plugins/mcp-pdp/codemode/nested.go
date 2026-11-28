@@ -326,9 +326,10 @@ func readReply(res *http.Response, id string, limit int) (json.RawMessage, *prot
 		return nil, nil, err
 	}
 	var reply struct {
-		ID     jsontext.Value `json:"id"`
-		Result jsontext.Value `json:"result"`
-		Error  *struct {
+		JSONRPC string         `json:"jsonrpc"`
+		ID      jsontext.Value `json:"id"`
+		Result  jsontext.Value `json:"result"`
+		Error   *struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
@@ -340,16 +341,16 @@ func readReply(res *http.Response, id string, limit int) (json.RawMessage, *prot
 		if ambiguousReply(data) {
 			return nil, nil, errors.New("the gateway's reply did not answer the call")
 		}
-		// A reply answers this call only if it carries this call's ID, and
-		// exactly one of a result or an error. An error may instead carry no
+		// A reply answers this call only if it is JSON-RPC 2.0, carries this
+		// call's ID, and exactly one of a result or an error. An error may instead carry no
 		// ID or a null one, which JSON-RPC and MCP use when the request's ID
 		// could not be read. Anything else answers some other request, and
 		// its text is not passed on as this call's.
-		mine := isID(reply.ID, id)
+		mine := isID(reply.ID, id) && reply.JSONRPC == "2.0"
 		switch {
 		case reply.Result != nil && reply.Error == nil && mine:
 			return json.RawMessage(reply.Result), nil, nil
-		case reply.Error != nil && reply.Result == nil && (mine || len(reply.ID) == 0 || string(reply.ID) == "null"):
+		case reply.Error != nil && reply.Result == nil && reply.JSONRPC == "2.0" && (mine || len(reply.ID) == 0 || string(reply.ID) == "null"):
 			return nil, &protocol.Error{Code: reply.Error.Code, Message: reply.Error.Message}, nil
 		}
 		return nil, nil, errors.New("the gateway's reply did not answer the call")

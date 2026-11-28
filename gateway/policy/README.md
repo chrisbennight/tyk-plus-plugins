@@ -83,14 +83,18 @@ A fact or tag that a tool does not have contributes nothing to a rule. Write rul
 
 ### Argument names
 
-Arguments are matched by their exact names. The gateway passes the client's request to the upstream unchanged, and some upstreams, such as Go servers built on `encoding/json`, match names regardless of letter case. So a call to an upstream tool is refused, and logged with the reason `ambiguous_call`, when the upstream could read it differently from the gateway:
+Arguments are matched by their exact names. The gateway passes the client's request to the upstream unchanged, and upstream parsers differ: some, such as Go servers built on `encoding/json`, match names regardless of letter case, some have dropped a trailing NUL character from a name, and JavaScript servers read every number as a double. So a call to an upstream tool is refused, and logged with the reason `ambiguous_call`, when the upstream could read it differently from the gateway:
 
 - two top-level argument names are equal apart from letter case, such as `environment` and `Environment`. This applies to every argument, declared or not, so a tool that genuinely takes both `id` and `Id` cannot be called through the gateway;
 - an argument name equals a declared argument apart from letter case, such as `Environment` alone when `environment` is declared, or equals two declared arguments apart from letter case, such as `id` when both `id` and `Id` are declared;
-- an argument name contains a control character, such as a trailing `\u0000`;
-- a member of the request or of its `params` equals one the gateway reads apart from letter case, such as `Params` or `Arguments`.
+- an argument name contains a control character (below U+0020, or U+007F), such as a trailing `\u0000`;
+- a member of the request or of its `params` equals one the gateway reads apart from letter case, such as `Params` or `Arguments`;
+- any member name of the request or of its `params` contains a control character, such as `name\u0000` beside `name`;
+- a declared `long` argument lies outside -(2^53-1) to 2^53-1, the range in which every integer has its own IEEE 754 double and which RFC 8259 calls interoperable. A JavaScript upstream reads `9007199254740993` as `9007199254740992`, while rules would see the exact value. A tool that needs larger integers should take them as strings.
 
-Letter case is compared as Go's `strings.EqualFold` compares it, so `ſ` matches `s` and the Kelvin sign matches `k`. The envelope check also applies to [Code Mode](#code-mode) tools; their arguments are read only by the plug-in and are never facts, so their names are not checked.
+Requests other than tool calls are not decided, but Tyk routes every request on its own reading of `method`, and the plug-in decides only what Tyk reads as `tools/call`. So any other request with a body is refused before it reaches the upstream, and logged with the reason `ambiguous_request`, when a top-level member name contains a control character, such as `method\u0000` beside `method`, or when its body is not a JSON object with unique member names and valid UTF-8. Otherwise an upstream reading `method\u0000` as the method could run a tool call that was never decided.
+
+Letter case is compared as Go's `strings.EqualFold` compares it, so `ſ` matches `s` and the Kelvin sign matches `k`. Activation checks are decided the same way, so a check whose arguments are ambiguous fails whatever it expects. The envelope checks also apply to [Code Mode](#code-mode) tools; their arguments are read only by the plug-in and are never facts, so their names are not checked.
 
 An argument the call does not send is not a fact, so **a forbid that tests an argument's value does not apply when the argument is missing**. An upstream that supplies a default for a missing argument may act on a value your rules never saw. Instead of only forbidding the unsafe value, permit only the safe one, for example `context.strings.contains({name: "environment", value: "test"})`, or make sure the approved tool definition's `inputSchema` requires the argument and the upstream enforces it.
 
@@ -286,6 +290,10 @@ Earlier builds published sets with `tools.json` instead of `approved_tools.json`
 Upgrade every gateway that shares a store before publishing with the new `cedar-policy`, because it always publishes format 2 and older gateways cannot read it. Until upgraded, an older gateway treats a format-2 set as not ready: if it is running, it keeps enforcing its current set; if it restarts, it has no valid set and denies every tool call. To roll back while older gateways remain, activate the previous format-1 set with `cedar-policy activate`.
 
 Format-1 sets load and decide exactly as before, and converting one to format 2 changes no decision: both formats read definitions the same way.
+
+### Upgrading to the integer limit
+
+A declared `long` argument outside -(2^53-1) to 2^53-1 is now refused (see [Argument names](#argument-names)), and activation checks are decided the same way. A set published by an earlier build whose activation checks send such a value therefore fails validation here. A gateway that restarts on that set has no valid set and denies every tool call. Before upgrading, run `cedar-policy show -store <store>` from the new image. It validates the active set with the new code, without changing the store, and reports any failure in its `error` field. If a check fails, change it, for example to a value inside the range, and publish the result with `promote`.
 
 ### Upgrading from the three-file layout
 

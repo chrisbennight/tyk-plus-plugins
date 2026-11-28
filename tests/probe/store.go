@@ -219,6 +219,51 @@ func refusedRequest(c *conn, cred credential, name string, members map[string]an
 	check(r.Status >= 400 && r.Error != nil, "%s: expected a refusal, got %v", data, r)
 }
 
+// refusedEnvelope sends a request that Tyk routes as method, with extra
+// top-level members, and checks that the plug-in refuses it before the
+// upstream sees it.
+func refusedEnvelope(c *conn, cred credential, method string, members map[string]any) {
+	before, _ := observed()
+	c.lastID++
+	id := c.lastID
+	body := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": c.params(map[string]any{})}
+	for k, v := range members {
+		body[k] = v
+	}
+	data, _ := json.Marshal(body)
+	req, _ := http.NewRequest(http.MethodPost, c.url, bytes.NewReader(data))
+	req.Header = c.headers(cred, method, "")
+	res, err := httpClient.Do(req)
+	check(err == nil, "%s: %v", data, err)
+	defer res.Body.Close()
+	r := decode(res, id)
+	after, _ := observed()
+	check(r.Status == http.StatusForbidden && r.Error != nil && r.Error.Code == -32002 && r.Error.Message == "Request denied" && after == before,
+		"%s: expected the plug-in's refusal with no dispatch, got %v (requests %d -> %d)", data, r, before, after)
+}
+
+// mismatchedName sends a tools/call for one tool whose Mcp-Name header names
+// another, and checks that Tyk refuses it with HTTP 400 and -32020 before it
+// reaches the upstream. Tyk makes this check before any plug-in runs, so the
+// header, Tyk's reading and Cedar's reading always name the same tool; this
+// keeps a Tyk upgrade from dropping it unnoticed.
+func mismatchedName(c *conn, cred credential, name, header string) {
+	before, _ := observed()
+	c.lastID++
+	id := c.lastID
+	data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call",
+		"params": c.params(map[string]any{"name": name, "arguments": map[string]any{}})})
+	req, _ := http.NewRequest(http.MethodPost, c.url, bytes.NewReader(data))
+	req.Header = c.headers(cred, "tools/call", header)
+	res, err := httpClient.Do(req)
+	check(err == nil, "%s: %v", data, err)
+	defer res.Body.Close()
+	r := decode(res, id)
+	after, _ := observed()
+	check(r.Status == http.StatusBadRequest && r.Error != nil && r.Error.Code == -32020 && after == before,
+		"tools/call %s with Mcp-Name %s: expected 400 and -32020 with no dispatch, got %v (requests %d -> %d)", name, header, r, before, after)
+}
+
 func sameJSON(a, b any) bool {
 	ja, _ := json.Marshal(a)
 	jb, _ := json.Marshal(b)

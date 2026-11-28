@@ -108,8 +108,9 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	case oas == nil || oas.GetTykExtension() == nil:
 		reason = "missing_proxy"
 	case readErr == nil && errors.Is(parseErr, toolcall.ErrAmbiguous):
-		// An upstream matching names regardless of letter case could read
-		// another member in place of the one decided on.
+		// An upstream matching names regardless of letter case, or dropping
+		// control characters from them, could read another member in place
+		// of the one decided on.
 		reason = "ambiguous_call"
 	case isNested && isCodeModeTool(name):
 		reason = "code_mode_recursion"

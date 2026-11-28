@@ -83,14 +83,16 @@ A fact or tag that a tool does not have contributes nothing to a rule. Write rul
 
 ### Argument names
 
-Arguments are matched by their exact names. The gateway passes the client's request to the upstream unchanged, and some upstreams, such as Go servers built on `encoding/json`, match names regardless of letter case. So a call to an upstream tool is refused, and logged with the reason `ambiguous_call`, when the upstream could read it differently from the gateway:
+Arguments are matched by their exact names. The gateway passes the client's request to the upstream unchanged, and upstream parsers differ: some, such as Go servers built on `encoding/json`, match names regardless of letter case, some have dropped a trailing NUL character from a name, and JavaScript servers read every number as a double. So a call to an upstream tool is refused, and logged with the reason `ambiguous_call`, when the upstream could read it differently from the gateway:
 
 - two top-level argument names are equal apart from letter case, such as `environment` and `Environment`. This applies to every argument, declared or not, so a tool that genuinely takes both `id` and `Id` cannot be called through the gateway;
 - an argument name equals a declared argument apart from letter case, such as `Environment` alone when `environment` is declared, or equals two declared arguments apart from letter case, such as `id` when both `id` and `Id` are declared;
-- an argument name contains a control character, such as a trailing `\u0000`;
-- a member of the request or of its `params` equals one the gateway reads apart from letter case, such as `Params` or `Arguments`.
+- an argument name contains a control character (below U+0020, or U+007F), such as a trailing `\u0000`;
+- a member of the request or of its `params` equals one the gateway reads apart from letter case, such as `Params` or `Arguments`;
+- any member name of the request or of its `params` contains a control character, such as `name\u0000` beside `name`;
+- a declared `long` argument lies outside -(2^53-1) to 2^53-1, the range in which every integer has its own IEEE 754 double and which RFC 8259 calls interoperable. A JavaScript upstream reads `9007199254740993` as `9007199254740992`, while rules would see the exact value. A tool that needs larger integers should take them as strings.
 
-Letter case is compared as Go's `strings.EqualFold` compares it, so `ſ` matches `s` and the Kelvin sign matches `k`. The envelope check also applies to [Code Mode](#code-mode) tools; their arguments are read only by the plug-in and are never facts, so their names are not checked.
+Letter case is compared as Go's `strings.EqualFold` compares it, so `ſ` matches `s` and the Kelvin sign matches `k`. Activation checks are decided the same way, so a check whose arguments are ambiguous fails whatever it expects. The envelope checks also apply to [Code Mode](#code-mode) tools; their arguments are read only by the plug-in and are never facts, so their names are not checked.
 
 An argument the call does not send is not a fact, so **a forbid that tests an argument's value does not apply when the argument is missing**. An upstream that supplies a default for a missing argument may act on a value your rules never saw. Instead of only forbidding the unsafe value, permit only the safe one, for example `context.strings.contains({name: "environment", value: "test"})`, or make sure the approved tool definition's `inputSchema` requires the argument and the upstream enforces it.
 

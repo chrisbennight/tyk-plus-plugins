@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -91,9 +93,16 @@ func openSession(w http.ResponseWriter, r *http.Request, owner session.Owner, me
 		}
 	}
 	slog.Info("Session refused", "identity", method, "issuer", owner.Issuer, "subject", owner.Subject,
-		"method", ctx.GetMCPMethod(r), "proxy", proxyOf(r), "reason", reason)
+		"method", ctx.GetMCPMethod(r), "proxy", proxyOf(r), "session", sessionHash(values[0]), "reason", reason)
 	http.Error(w, "Session not found", http.StatusNotFound)
 	return false
+}
+
+// sessionHash identifies a session ID in logs without recording it, so
+// refusals for one session can be told apart from another's.
+func sessionHash(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:8])
 }
 
 // bindSession ties the session an upstream opens in its initialize reply to

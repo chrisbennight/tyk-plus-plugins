@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -105,6 +108,9 @@ func main() {
 			http.Error(w, "unexpected Code Mode header", http.StatusBadRequest)
 			return
 		}
+		if cutReply(w, r) {
+			return
+		}
 		handler.ServeHTTP(w, r)
 	})
 	http.HandleFunc("/requests", func(w http.ResponseWriter, _ *http.Request) {
@@ -129,4 +135,57 @@ func subjectOf(token string) string {
 		return ""
 	}
 	return claims.Sub
+}
+
+// cutReply answers a tools/list whose cursor names a way to cut the reply
+// short, so the gateway's handling of a reply that ends early can be tested,
+// and reports whether it did. Any other request is left to the MCP server.
+func cutReply(w http.ResponseWriter, r *http.Request) bool {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var request struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params struct {
+			Cursor string `json:"cursor"`
+		} `json:"params"`
+	}
+	if err != nil || json.Unmarshal(body, &request) != nil || request.Method != "tools/list" || !strings.HasPrefix(request.Params.Cursor, "cut-") {
+		return false
+	}
+	reply := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"lookup","description":"Find a record","inputSchema":{"type":"object"}}]}}`, request.ID)
+	notification := `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"working"}}`
+	stream := func(text string) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, text)
+		w.(http.Flusher).Flush()
+	}
+	switch request.Params.Cursor {
+	case "cut-inside-event":
+		// The stream ends partway through the reply's data.
+		stream("data: " + reply[:len(reply)/2])
+	case "cut-before-reply":
+		// A complete notification, then the stream ends with no reply.
+		stream("data: " + notification + "\n\n")
+	case "cut-unended-event":
+		// The whole reply, but the stream ends before the blank line that
+		// completes its event, so the event is never delivered.
+		stream("data: " + reply + "\n")
+	case "cut-connection":
+		// Part of the reply, then the connection drops without ending the
+		// stream.
+		stream("data: " + reply[:len(reply)/2])
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	case "cut-plain":
+		// A plain reply shorter than its declared length.
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", fmt.Sprint(len(reply)))
+		io.WriteString(w, reply[:len(reply)/2])
+	default:
+		return false
+	}
+	return true
 }

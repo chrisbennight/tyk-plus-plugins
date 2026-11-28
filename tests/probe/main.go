@@ -28,6 +28,10 @@ func main() {
 	codeModeSuite(k)
 	for _, version := range []string{olderProtocol, newerProtocol} {
 		baseline(k, version)
+		if version == olderProtocol {
+			// Run while the baseline's set, which permits lookup, is active.
+			truncationSuite(k)
+		}
 		driftSuite(k, version)
 		exchangeSuite(k, version)
 	}

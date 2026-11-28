@@ -387,23 +387,37 @@ func TestLimitsWithin(t *testing.T) {
 	}
 }
 
-func TestIsErrorResultNeverActsOnOneReadingOfSeveral(t *testing.T) {
-	for result, want := range map[string]bool{
-		`{"content":[],"isError":true}`:  true,
-		`{"content":[],"isError":false}`: false,
-		`{"content":[]}`:                 false,
+func TestAmbiguousResultNeverReachesTheProgram(t *testing.T) {
+	type read struct{ isError, readable bool }
+	for result, want := range map[string]read{
+		`{"content":[],"isError":true}`:  {true, true},
+		`{"content":[],"isError":false}`: {false, true},
+		`{"content":[]}`:                 {false, true},
 		// encoding/json read the last of these, regardless of letter case.
-		`{"isError":false,"IsError":true}`:       true,
-		`{"isError":true,"IsError":false}`:       true,
-		`{"isError":true,"isError":false}`:       true,
-		`{"isError":false,"isError":false}`:      true,
-		`{"isError":false,"isError\u0000":true}`: true,
-		`{"isError":"false"}`:                    true,
-		`"isError"`:                              true,
-		"{\"isError\":false,\"text\":\"\xff\"}":  true,
+		`{"isError":false,"IsError":true}`:       {},
+		`{"isError":true,"IsError":false}`:       {},
+		`{"isError":true,"isError":false}`:       {},
+		`{"isError":false,"isError":false}`:      {},
+		`{"isError":false,"isError\u0000":true}`: {},
+		`{"isError":"false"}`:                    {},
+		`"isError"`:                              {},
+		"{\"isError\":false,\"text\":\"\xff\"}":  {},
 	} {
-		if got := isErrorResult(json.RawMessage(result)); got != want {
-			t.Errorf("isErrorResult(%s) = %v, want %v", result, got, want)
+		isError, readable := readResult(json.RawMessage(result))
+		if (read{isError, readable}) != want {
+			t.Errorf("readResult(%s) = %v, %v, want %+v", result, isError, readable, want)
+		}
+		upstream := func(context.Context, string, string, json.RawMessage) (json.RawMessage, *protocol.Error, error) {
+			return json.RawMessage(result), nil, nil
+		}
+		reply, outcome, f := (&Runner{}).call(context.Background(), upstream, protocol.Message{ID: 1, Proxy: "a", Tool: "lookup"}, DefaultLimits)
+		switch {
+		case f != nil:
+			t.Errorf("%s: the run ended: %v", result, f)
+		case !want.readable && (reply.Type != protocol.TypeError || reply.Error == nil || reply.Result != nil || outcome != "failed"):
+			t.Errorf("%s: an ambiguous result reached the program: %+v, %s", result, reply, outcome)
+		case want.readable && (reply.Type != protocol.TypeResult || string(reply.Result) != result):
+			t.Errorf("%s: a readable result did not reach the program: %+v", result, reply)
 		}
 	}
 }

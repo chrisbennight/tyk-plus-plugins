@@ -109,7 +109,11 @@ func CheckResponse(w http.ResponseWriter, res *http.Response, req *http.Request)
 		view, enforcing := state.Drift(proxy)
 		if !enforcing {
 			// The proxy left drift review while the reply was streaming; its
-			// remaining messages pass as they would for any other proxy.
+			// remaining messages pass as they would for any other proxy, where
+			// tool lists are still edited to hide reserved names.
+			if method == "tools/list" {
+				return editListMessage(message, codeModeListing(req, state, proxy, upstream), req, proxy)
+			}
 			return message
 		}
 		if view.Upstream() != upstream {

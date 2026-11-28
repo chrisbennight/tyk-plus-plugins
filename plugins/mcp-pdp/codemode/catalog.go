@@ -227,11 +227,12 @@ func Search(entries []Entry, query, detail string, limit int, after, version str
 			item["description"] = a.Description
 			if len(a.InputSchema) > 0 {
 				item["inputSchema"] = a.InputSchema
-			} else if a.unreadable {
-				item["note"] = a.note()
 			}
 		} else {
 			item["description"], _, _ = strings.Cut(a.Description, "\n")
+		}
+		if a.unreadable {
+			item["note"] = a.note()
 		}
 		tools = append(tools, item)
 	}

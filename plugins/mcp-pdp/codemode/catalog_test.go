@@ -247,13 +247,15 @@ func TestDescribeShowsNothingFromADefinitionReadMoreThanOneWay(t *testing.T) {
 		if d["description"] != "" || d["inputSchema"] != nil || !strings.Contains(d["note"].(string), "more than one way") {
 			t.Errorf("%s: described %+v", definition, d)
 		}
-		found, err := Search([]Entry{e}, "", "full", 0, "", "v")
-		if err != nil {
-			t.Fatal(err)
-		}
-		item := found["tools"].([]map[string]any)[0]
-		if item["description"] != "" || item["inputSchema"] != nil || item["note"] == nil {
-			t.Errorf("%s: search found %+v", definition, item)
+		for _, detail := range []string{"summary", "full"} {
+			found, err := Search([]Entry{e}, "", detail, 0, "", "v")
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := found["tools"].([]map[string]any)[0]
+			if item["description"] != "" || item["inputSchema"] != nil || item["note"] == nil {
+				t.Errorf("%s: %s search found %+v", definition, detail, item)
+			}
 		}
 	}
 }

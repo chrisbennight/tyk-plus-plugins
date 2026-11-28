@@ -323,28 +323,35 @@ func (r *Runner) call(ctx context.Context, call Call, m protocol.Message, limits
 	case len(result) > limits.ValueBytes:
 		return reply, "result", failed(protocol.KindLimit, "tool call %s on %s returned more than the value size limit of %d bytes", m.Tool, m.Proxy, limits.ValueBytes)
 	}
+	isError, readable := readResult(result)
+	if !readable {
+		// The program would read the result with its own parser, so none of
+		// it is passed on: the call rejects as one whose result is unusable.
+		reply.Error = &protocol.Error{Code: -32603, Message: "the tool's result could be read more than one way, so it is not passed on"}
+		return reply, "failed", nil
+	}
 	reply.Type, reply.Result = protocol.TypeResult, result
-	if isErrorResult(result) {
+	if isError {
 		return reply, "failed", nil
 	}
 	return reply, "result", nil
 }
 
-// isErrorResult reports a tool result the tool itself marked as an error.
-// The result is read with the strict settings the plug-in uses for requests.
-// A result that cannot be read that way, or that holds a member another
-// parser could read as "isError", is reported as an error: the program is
-// never told a call succeeded on one reading when another says it failed.
-func isErrorResult(result json.RawMessage) bool {
+// readResult reads whether a tool marked its result as an error, with the
+// strict settings the plug-in uses for requests. readable is false for a
+// result that cannot be read that way, or that holds a member another parser
+// could read as "isError", so the gateway never decides on one reading of a
+// result while the program reads another.
+func readResult(result json.RawMessage) (isError, readable bool) {
 	var members map[string]json.RawMessage
 	var r struct {
 		IsError bool `json:"isError"`
 	}
 	if jsonv2.Unmarshal(result, &members) != nil || toolcall.Ambiguous(members, resultErrorNames) ||
 		jsonv2.Unmarshal(result, &r) != nil {
-		return true
+		return false, false
 	}
-	return r.IsError
+	return r.IsError, true
 }
 
 // resultErrorNames is the member of a tool result that marks it an error.

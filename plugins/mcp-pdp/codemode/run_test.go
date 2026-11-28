@@ -386,3 +386,24 @@ func TestLimitsWithin(t *testing.T) {
 		t.Fatalf("limits %+v", got)
 	}
 }
+
+func TestIsErrorResultNeverActsOnOneReadingOfSeveral(t *testing.T) {
+	for result, want := range map[string]bool{
+		`{"content":[],"isError":true}`:  true,
+		`{"content":[],"isError":false}`: false,
+		`{"content":[]}`:                 false,
+		// encoding/json read the last of these, regardless of letter case.
+		`{"isError":false,"IsError":true}`:       true,
+		`{"isError":true,"IsError":false}`:       true,
+		`{"isError":true,"isError":false}`:       true,
+		`{"isError":false,"isError":false}`:      true,
+		`{"isError":false,"isError\u0000":true}`: true,
+		`{"isError":"false"}`:                    true,
+		`"isError"`:                              true,
+		"{\"isError\":false,\"text\":\"\xff\"}":  true,
+	} {
+		if got := isErrorResult(json.RawMessage(result)); got != want {
+			t.Errorf("isErrorResult(%s) = %v, want %v", result, got, want)
+		}
+	}
+}

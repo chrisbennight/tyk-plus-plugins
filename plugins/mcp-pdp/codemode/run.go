@@ -10,6 +10,9 @@ import (
 	"sync"
 	"time"
 
+	jsonv2 "github.com/go-json-experiment/json"
+
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
 	"github.com/chrisbennight/tyk-plus-plugins/sandbox/protocol"
 )
 
@@ -328,12 +331,24 @@ func (r *Runner) call(ctx context.Context, call Call, m protocol.Message, limits
 }
 
 // isErrorResult reports a tool result the tool itself marked as an error.
+// The result is read with the strict settings the plug-in uses for requests.
+// A result that cannot be read that way, or that holds a member another
+// parser could read as "isError", is reported as an error: the program is
+// never told a call succeeded on one reading when another says it failed.
 func isErrorResult(result json.RawMessage) bool {
+	var members map[string]json.RawMessage
 	var r struct {
 		IsError bool `json:"isError"`
 	}
-	return json.Unmarshal(result, &r) == nil && r.IsError
+	if jsonv2.Unmarshal(result, &members) != nil || toolcall.Ambiguous(members, resultErrorNames) ||
+		jsonv2.Unmarshal(result, &r) != nil {
+		return true
+	}
+	return r.IsError
 }
+
+// resultErrorNames is the member of a tool result that marks it an error.
+var resultErrorNames = []string{"isError"}
 
 // validToolName accepts names that are not empty, not too long and free of
 // control characters.

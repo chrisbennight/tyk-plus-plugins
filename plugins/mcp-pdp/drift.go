@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"mime"
@@ -138,7 +139,7 @@ func CheckResponse(w http.ResponseWriter, res *http.Response, req *http.Request)
 		out := drift.FilterToolsList(message, view, limits, requestID(req), isVisible, func(tool, fingerprint string, approved bool, definition jsontext.Value) {
 			declared = append(declared, drift.Observation{Tool: tool, Fingerprint: fingerprint, Approved: approved})
 			if isCodeModeTool(tool) {
-				reportReserved(proxy)(tool)
+				reportHidden(proxy)(tool, false)
 			}
 			approvedFingerprint, _, _ := view.Approved(tool)
 			shared.Saw(proxy, upstream, tool, fingerprint, approved, receivedAt)
@@ -147,7 +148,7 @@ func CheckResponse(w http.ResponseWriter, res *http.Response, req *http.Request)
 			}
 		})
 		observed.RecordAt(drift.ObservedProxy(proxy, upstream), received, receivedAt, declared, limits.MaxUnapprovedPerProxy)
-		return codemode.EditList(out, codeModeListing(req, state, proxy, upstream), reportReserved(proxy))
+		return editListMessage(out, codeModeListing(req, state, proxy, upstream), req, proxy)
 	}
 	plainReceived, plainReceivedAt := observed.ReceivedAt()
 	// The reply now depends on the gateway's approvals as well as the
@@ -291,7 +292,7 @@ func editList(res *http.Response, req *http.Request) {
 		return
 	}
 	add := codeModeListing(req, current(), proxy, upstream)
-	edit := func(message []byte) []byte { return codemode.EditList(message, add, reportReserved(proxy)) }
+	edit := func(message []byte) []byte { return editListMessage(message, add, req, proxy) }
 	res.Header.Del("ETag")
 	res.Header.Del("Last-Modified")
 	res.Header.Set("Cache-Control", "private, no-cache")
@@ -310,6 +311,19 @@ func editList(res *http.Response, req *http.Request) {
 		return
 	}
 	replaceBody(res, edit(body))
+}
+
+// editListMessage edits one message of a tools/list reply with
+// codemode.EditList. A message EditList cannot read one way only is not
+// passed on: it is answered with the gateway's error for the request, as drift
+// review answers a list it cannot check.
+func editListMessage(message []byte, add []json.RawMessage, req *http.Request, proxy string) []byte {
+	out, err := codemode.EditList(message, add, reportHidden(proxy))
+	if err != nil {
+		slog.Warn("Refused a tool list that could be read more than one way", "proxy", proxy, "error", err)
+		return drift.Failed(requestID(req))
+	}
+	return out
 }
 
 // requestID returns the ID rememberRequestID recorded, or nil.

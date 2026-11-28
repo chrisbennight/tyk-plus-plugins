@@ -125,8 +125,9 @@ func codeModeListing(req *http.Request, state *policy.Snapshot, proxy, upstream 
 	return tools
 }
 
-// reservedReported keeps the upstream tools already reported for using the
-// reserved prefix, so each is logged once, up to maxReserved tools.
+// reservedReported keeps the upstream tools already reported as hidden, for
+// using the reserved prefix or for a definition that could be read more than
+// one way, so each is logged once, up to maxReserved tools.
 var (
 	reservedReported sync.Map
 	reservedCount    atomic.Int64
@@ -134,19 +135,26 @@ var (
 
 const maxReserved = 1024
 
-func reportReserved(proxy string) func(name string) {
-	return func(name string) {
+func reportHidden(proxy string) func(name string, ambiguous bool) {
+	return func(name string, ambiguous bool) {
 		key := proxy + "\x00" + name
+		if ambiguous {
+			key += "\x00ambiguous"
+		}
 		if _, seen := reservedReported.Load(key); seen {
 			return
 		}
 		switch n := reservedCount.Add(1); {
 		case n <= maxReserved:
 			if _, seen := reservedReported.LoadOrStore(key, true); !seen {
-				slog.Warn("Upstream tool hidden: its name uses the reserved Code Mode prefix", "proxy", proxy, "tool", name)
+				if ambiguous {
+					slog.Warn("Upstream tool hidden: its definition could be read more than one way", "proxy", proxy, "tool", name)
+				} else {
+					slog.Warn("Upstream tool hidden: its name uses the reserved Code Mode prefix", "proxy", proxy, "tool", name)
+				}
 			}
 		case n == maxReserved+1:
-			slog.Warn("Upstream tools hidden for using the reserved Code Mode prefix are no longer reported", "reported", maxReserved)
+			slog.Warn("Upstream tools hidden from tool lists are no longer reported", "reported", maxReserved)
 		default:
 			reservedCount.Add(-1)
 		}

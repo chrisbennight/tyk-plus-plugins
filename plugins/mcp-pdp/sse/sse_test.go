@@ -69,7 +69,8 @@ func TestLinesAreBounded(t *testing.T) {
 	if _, n, err := l.Next(4); err != nil || n != 4 {
 		t.Fatalf("%d %v", n, err)
 	}
-	if _, n, err := l.Next(4); err != nil || n != 3 {
+	// The LF that completes the first CRLF counts toward neither line.
+	if _, n, err := l.Next(4); err != nil || n != 2 {
 		t.Fatalf("%d %v", n, err)
 	}
 }

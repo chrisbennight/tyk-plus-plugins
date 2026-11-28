@@ -6,6 +6,9 @@ import (
 	"io"
 	"log/slog"
 
+	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
+
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/sse"
 )
 
@@ -22,6 +25,7 @@ type EventRewriter struct {
 	lines     *sse.Lines
 	body      io.Closer
 	transform func([]byte) []byte
+	request   jsontext.Value
 	failure   []byte
 	limit     int
 	pending   []byte
@@ -29,14 +33,12 @@ type EventRewriter struct {
 	done      bool
 }
 
-// NewEventRewriter wraps a streamed body. limit bounds the bytes of one event,
-// and failure is the message sent in place of an event that exceeds it or of
-// a reply the stream ended without; nil sends an error without a request ID.
-func NewEventRewriter(body io.ReadCloser, limit int, failure []byte, transform func([]byte) []byte) *EventRewriter {
-	if failure == nil {
-		failure = CheckFailed(nil)
-	}
-	return &EventRewriter{lines: sse.NewLines(body), body: body, transform: transform, failure: failure, limit: limit}
+// NewEventRewriter wraps the streamed reply to request, the request's ID, or
+// nil when it is unknown. limit bounds the bytes of one event. The failure
+// sent in place of an event that exceeds it, or of a reply the stream ended
+// without, is the gateway's "could not be checked" error for the request.
+func NewEventRewriter(body io.ReadCloser, limit int, request jsontext.Value, transform func([]byte) []byte) *EventRewriter {
+	return &EventRewriter{lines: sse.NewLines(body), body: body, transform: transform, request: request, failure: Failed(request), limit: limit}
 }
 
 var errEventTooLarge = errors.New("event too large")
@@ -105,8 +107,7 @@ func (r *EventRewriter) readEvent() ([]byte, error) {
 				out.WriteString("data:\n")
 			default:
 				transformed := r.transform(joined)
-				// A message that is not a request or notification is a reply.
-				r.answered = r.answered || !CarriesMethod(transformed)
+				r.answered = r.answered || answers(transformed, r.request)
 				out.Write(dataLines(transformed))
 			}
 			out.WriteString("\n")
@@ -131,6 +132,20 @@ func (r *EventRewriter) readEvent() ([]byte, error) {
 			// client that loses the stream lists again, through the check.
 		}
 	}
+}
+
+// answers reports whether a message the rewriter passes on is the reply to
+// request: not a request or notification, and carrying the request's ID. With
+// no known request ID, any reply answers.
+func answers(message []byte, request jsontext.Value) bool {
+	if request == nil {
+		return !CarriesMethod(message)
+	}
+	var envelope struct {
+		ID     jsontext.Value `json:"id"`
+		Method jsontext.Value `json:"method"`
+	}
+	return jsonv2.Unmarshal(message, &envelope) == nil && envelope.Method == nil && SameID(envelope.ID, request)
 }
 
 // dataLines writes a message as data lines, one per line of the message.

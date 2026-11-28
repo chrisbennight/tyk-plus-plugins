@@ -12,6 +12,7 @@ import (
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/codemode"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/identity"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
+	jsonv2 "github.com/go-json-experiment/json"
 )
 
 // answerCodeMode answers a call to a Code Mode tool the caller's rules
@@ -29,7 +30,7 @@ func answerCodeMode(w http.ResponseWriter, r *http.Request, id json.RawMessage, 
 			Limit  int    `json:"limit"`
 			Cursor string `json:"cursor"`
 		}
-		if len(arguments) > 0 && json.Unmarshal(arguments, &args) != nil {
+		if len(arguments) > 0 && jsonv2.Unmarshal(arguments, &args) != nil {
 			writeToolError(w, id, "invalid", "codemode.search takes an optional query, detail, limit and cursor", nil)
 			return
 		}
@@ -45,7 +46,7 @@ func answerCodeMode(w http.ResponseWriter, r *http.Request, id json.RawMessage, 
 			Proxy string `json:"proxy"`
 			Name  string `json:"name"`
 		}
-		if json.Unmarshal(arguments, &args) != nil || args.Proxy == "" || args.Name == "" {
+		if jsonv2.Unmarshal(arguments, &args) != nil || args.Proxy == "" || args.Name == "" {
 			writeToolError(w, id, "invalid", "codemode.describe takes a proxy and a tool name", nil)
 			return
 		}

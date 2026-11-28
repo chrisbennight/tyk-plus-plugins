@@ -18,6 +18,7 @@ import (
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/identity"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
 	"github.com/chrisbennight/tyk-plus-plugins/sandbox/protocol"
+	jsonv2 "github.com/go-json-experiment/json"
 )
 
 // Code Mode state, set once when the plug-in loads.
@@ -113,7 +114,7 @@ func execute(w http.ResponseWriter, r *http.Request, id json.RawMessage, argumen
 		return
 	}
 	var args executeArguments
-	if err := json.Unmarshal(arguments, &args); err != nil || args.Source == "" {
+	if err := jsonv2.Unmarshal(arguments, &args); err != nil || args.Source == "" {
 		writeToolError(w, id, "invalid", "codemode.execute needs a source string, and optional input, timeout_seconds and limits", nil)
 		return
 	}

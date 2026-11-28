@@ -27,18 +27,14 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	// A nested call from a Code Mode run carries the plug-in's own header,
 	// which is removed here so it never reaches an upstream.
 	nested, isNested := takeNested(r)
+	req := readRequest(r)
 	if isNested {
 		// Every nested request, including a session's handshake and teardown,
 		// must arrive at the proxy the plug-in sent it to. Otherwise the listen
 		// path Code Mode was given for that proxy leads elsewhere.
 		if oas := ctx.GetOASDefinition(r); oas == nil || oas.GetTykExtension() == nil || oas.GetTykExtension().Info.ID != nested.Proxy {
-			var envelope struct {
-				ID json.RawMessage `json:"id"`
-			}
-			body, _ := readBody(r)
-			_ = json.Unmarshal(body, &envelope)
 			slog.Warn("Code Mode request refused", "code_mode_run", nested.Run, "method", ctx.GetMCPMethod(r), "reason", "code_mode_wrong_proxy")
-			refuse(w, envelope.ID, "Tool call denied")
+			refuse(w, req.id, "Tool call denied")
 			return
 		}
 	}
@@ -47,22 +43,17 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	// plug-in answers itself.
 	if callerErr == nil && method != identity.Token && exchangeOn(r) {
 		slog.Info("Caller refused", "identity", method, "method", ctx.GetMCPMethod(r), "proxy", proxyOf(r), "reason", "token_required")
-		refuse(w, jsonRPCID(r, nil), "This proxy accepts token callers only")
+		refuse(w, req.id, "This proxy accepts token callers only")
 		return
 	}
 	// Every request needs an identifiable caller, not only tool calls, so a
 	// credential the plug-in rejects cannot reach any other MCP method. Tool
 	// calls are refused below, through the logged decision. Other requests
 	// are not decided, so only their envelope is read.
-	if ctx.GetMCPMethod(r) != "tools/call" {
-		body, readErr := readBody(r)
-		var envelope struct {
-			ID json.RawMessage `json:"id"`
-		}
-		_ = json.Unmarshal(body, &envelope)
+	if !req.toolCall {
 		if callerErr != nil {
 			slog.Info("Caller refused", "identity", method, "method", ctx.GetMCPMethod(r), "reason", "invalid_caller")
-			refuse(w, envelope.ID, "Caller not identified")
+			refuse(w, req.id, "Caller not identified")
 			return
 		}
 		// Tyk routes on its own reading of the method. An upstream reading
@@ -70,9 +61,9 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		// never decided, so a body another parser could read differently is
 		// refused. Requests without a body, such as a stream's GET, have no
 		// method to misread.
-		if readErr != nil || (len(body) > 0 && toolcall.CheckEnvelope(body) != nil) {
+		if req.readErr != nil || (len(req.body) > 0 && req.envelopeErr != nil) {
 			slog.Info("Request refused", "identity", method, "method", ctx.GetMCPMethod(r), "proxy", proxyOf(r), "reason", "ambiguous_request")
-			refuse(w, envelope.ID, "Request denied")
+			refuse(w, req.id, "Request denied")
 			return
 		}
 		// CheckResponse reads some replies on proxies under drift
@@ -83,7 +74,7 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 			// Drift review can start before the reply arrives, so the ID of
 			// every request whose reply may be checked is kept for the
 			// gateway's own errors.
-			rememberRequestID(r)
+			rememberRequestID(r, req.envelope)
 			rememberCaller(r, who)
 			// Every tools/list reply is read, to keep reserved names out
 			// and add Code Mode's tools.
@@ -93,16 +84,15 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		// The request is forwarded, so it carries the upstream's own
 		// credential, or is refused.
-		upstreamCredential(w, r, data, nil)
+		upstreamCredential(w, r, data, req.id)
 		return
 	}
 	// builtIn is set when the plug-in answers the call itself.
 	builtIn := false
-	body, readErr := readBody(r)
 	// The call is read once, and the decision and any built-in tool use only
 	// this reading.
-	call, parseErr := toolcall.Parse(body)
-	validBody := readErr == nil && parseErr == nil
+	call, parseErr := req.call, req.callErr
+	validBody := req.readErr == nil && parseErr == nil
 	name := ctx.GetMCPPrimitiveName(r)
 	oas := ctx.GetOASDefinition(r)
 	state := current()
@@ -117,7 +107,7 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		reason = "invalid_caller"
 	case oas == nil || oas.GetTykExtension() == nil:
 		reason = "missing_proxy"
-	case readErr == nil && errors.Is(parseErr, toolcall.ErrAmbiguous):
+	case req.readErr == nil && errors.Is(parseErr, toolcall.ErrAmbiguous):
 		// An upstream matching names regardless of letter case, or dropping
 		// control characters from them, could read another member in place
 		// of the one decided on.
@@ -158,10 +148,51 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	if reason == "permitted" {
 		// Only a permitted call reaches the identity provider.
-		upstreamCredential(w, r, data, call.ID)
+		upstreamCredential(w, r, data, req.id)
 		return
 	}
-	refuse(w, call.ID, "Tool call denied")
+	refuse(w, req.id, "Tool call denied")
+}
+
+// request is one reading of a request body. The body is read once, with the
+// strict settings of package toolcall: a tools/call, as Tyk routed it, with
+// toolcall.Parse, and any other request with toolcall.ReadEnvelope. Every use
+// of the request in a hook, including the ID a refusal echoes, comes from
+// this reading.
+type request struct {
+	toolCall bool
+	body     []byte
+	readErr  error
+	call     toolcall.Call
+	callErr  error
+	envelope toolcall.Envelope
+	// envelopeErr is set only for a request other than a tools/call that
+	// has a body.
+	envelopeErr error
+	// id is the request's JSON-RPC ID from the reading, or nil when it has
+	// none or the body could not be read: a reading that failed part way
+	// cannot show that the body holds only one ID, and JSON-RPC 2.0
+	// section 5 requires a null ID when the ID could not be detected.
+	id json.RawMessage
+}
+
+// readRequest reads the request body once. Requests without a body, such as
+// a stream's GET, are read as having no envelope and no ID.
+func readRequest(r *http.Request) request {
+	req := request{toolCall: ctx.GetMCPMethod(r) == "tools/call"}
+	req.body, req.readErr = readBody(r)
+	switch {
+	case req.toolCall:
+		req.call, req.callErr = toolcall.Parse(req.body)
+		req.id = req.call.ID
+	case len(req.body) > 0:
+		req.envelope, req.envelopeErr = toolcall.ReadEnvelope(req.body)
+		req.id = req.envelope.ID
+	}
+	if req.readErr != nil {
+		req.id = nil
+	}
+	return req
 }
 
 // driftReason returns why a tool on a proxy under drift enforcement may not

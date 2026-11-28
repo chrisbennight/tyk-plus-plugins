@@ -15,6 +15,7 @@ import (
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/codemode"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/drift"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
 	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
 )
@@ -233,25 +234,21 @@ func requestCaller(r *http.Request) policy.Caller {
 // result answers it.
 type requestIDKey struct{}
 
-// rememberRequestID records the request's JSON-RPC ID for CheckResponse. Tyk
-// passes response hooks the request its middleware updated, so the request is
-// replaced in place as Tyk's own context helpers do.
-func rememberRequestID(r *http.Request) {
-	body, err := readBody(r)
-	if err != nil {
+// rememberRequestID records the request's JSON-RPC ID, from Authorize's one
+// reading of the body, for CheckResponse. Tyk passes response hooks the
+// request its middleware updated, so the request is replaced in place as
+// Tyk's own context helpers do.
+func rememberRequestID(r *http.Request, envelope toolcall.Envelope) {
+	if len(envelope.ID) == 0 {
 		return
 	}
-	var envelope struct {
-		ID     jsontext.Value `json:"id"`
-		Params struct {
-			Cursor jsontext.Value `json:"cursor"`
-		} `json:"params"`
+	remembered := context.WithValue(r.Context(), requestIDKey{}, jsontext.Value(envelope.ID))
+	// The cursor is read from the params value of that reading, which the
+	// envelope check has already found well formed.
+	var params struct {
+		Cursor jsontext.Value `json:"cursor"`
 	}
-	if jsonv2.Unmarshal(body, &envelope) != nil || len(envelope.ID) == 0 {
-		return
-	}
-	remembered := context.WithValue(r.Context(), requestIDKey{}, envelope.ID)
-	if len(envelope.Params.Cursor) > 0 && string(envelope.Params.Cursor) != "null" {
+	if jsonv2.Unmarshal(envelope.Params, &params) == nil && len(params.Cursor) > 0 && string(params.Cursor) != "null" {
 		remembered = context.WithValue(remembered, laterPageKey{}, true)
 	}
 	*r = *r.WithContext(remembered)

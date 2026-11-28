@@ -1,5 +1,5 @@
-// Package toolcall reads a tools/call request the one way the plug-in
-// decides it.
+// Package toolcall reads an MCP request the one way the plug-in uses it: a
+// tools/call with Parse, and any other request with ReadEnvelope.
 //
 // The upstream receives the client's original bytes and parses them with its
 // own JSON parser, which may match member names regardless of letter case or
@@ -38,9 +38,11 @@ var (
 
 // Parse reads a tools/call request with exact member names, rejecting
 // duplicate names and invalid UTF-8. It returns ErrAmbiguous for an envelope
-// or params that another parser could read differently. On any error the
-// returned call still holds the request ID when it could be read, for the
-// refusal.
+// or params that another parser could read differently, and then the call
+// holds what was read, including the ID for the refusal. On any other error
+// the call is empty: a reading that stopped part way cannot show that the
+// body holds only one ID, so the refusal carries a null ID, as JSON-RPC 2.0
+// section 5 requires when the ID could not be detected.
 func Parse(body []byte) (Call, error) {
 	var envelope struct {
 		ID     json.RawMessage `json:"id"`
@@ -51,17 +53,16 @@ func Parse(body []byte) (Call, error) {
 			Meta      json.RawMessage `json:"_meta"`
 		} `json:"params"`
 	}
-	err := jsonv2.Unmarshal(body, &envelope)
+	if err := jsonv2.Unmarshal(body, &envelope); err != nil {
+		return Call{}, err
+	}
 	c := Call{ID: envelope.ID, Method: envelope.Method}
 	if envelope.Params != nil {
 		c.Name, c.Arguments, c.Meta = envelope.Params.Name, envelope.Params.Arguments, envelope.Params.Meta
 	}
-	if err != nil {
-		return c, err
-	}
 	var members map[string]json.RawMessage
 	if err := jsonv2.Unmarshal(body, &members); err != nil {
-		return c, err
+		return Call{}, err
 	}
 	if ambiguous(members, envelopeNames) {
 		return c, ErrAmbiguous
@@ -69,7 +70,7 @@ func Parse(body []byte) (Call, error) {
 	if envelope.Params != nil {
 		var params map[string]json.RawMessage
 		if err := jsonv2.Unmarshal(members["params"], &params); err != nil {
-			return c, err
+			return Call{}, err
 		}
 		if ambiguous(params, paramsNames) {
 			return c, ErrAmbiguous
@@ -78,26 +79,37 @@ func Parse(body []byte) (Call, error) {
 	return c, nil
 }
 
-// CheckEnvelope reads the top level of any MCP request body, whatever its
-// method. Tyk routes a request on its own reading of the method, and the
-// plug-in decides only what Tyk reads as a tools/call, so an upstream that
-// read "method\u0000" as the method could run a call Cedar never decided.
-// It returns ErrAmbiguous when a top-level member name holds a control
-// character, and another error when the body is not an object with unique
-// member names and valid UTF-8, since a repeated name could otherwise carry
-// a second reading past the check.
-func CheckEnvelope(body []byte) error {
+// Envelope is the top level of a request other than a tools/call, as the
+// plug-in reads it.
+type Envelope struct {
+	// ID is the request's JSON-RPC ID, or nil when it has none.
+	ID json.RawMessage
+	// Params is the params member as sent, or nil when it has none.
+	Params json.RawMessage
+}
+
+// ReadEnvelope reads the top level of any MCP request body, whatever its
+// method, once and with the settings Parse uses. Tyk routes a request on its
+// own reading of the method, and the plug-in decides only what Tyk reads as a
+// tools/call, so an upstream that read "method\u0000" as the method could run
+// a call Cedar never decided. It returns ErrAmbiguous when a top-level member
+// name holds a control character, and then the envelope holds what was read.
+// It returns another error, with an empty envelope, when the body is not an
+// object with unique member names and valid UTF-8, since a repeated name
+// could otherwise carry a second reading past the check.
+func ReadEnvelope(body []byte) (Envelope, error) {
 	var members map[string]json.RawMessage
 	if err := jsonv2.Unmarshal(body, &members); err != nil {
-		return err
+		return Envelope{}, err
 	}
 	if members == nil {
-		return errors.New("the request is not a JSON object")
+		return Envelope{}, errors.New("the request is not a JSON object")
 	}
+	e := Envelope{ID: members["id"], Params: members["params"]}
 	if ambiguous(members, nil) {
-		return ErrAmbiguous
+		return e, ErrAmbiguous
 	}
-	return nil
+	return e, nil
 }
 
 // ambiguous reports whether a member name is not exactly a known name but

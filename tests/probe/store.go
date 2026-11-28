@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -212,8 +213,8 @@ func refusedRequest(c *conn, cred credential, name string, members map[string]an
 	after, _ := observed()
 	check(after == before, "%s: reached the upstream (requests %d -> %d)", data, before, after)
 	if byPlugin {
-		check(r.Status == http.StatusForbidden && r.Error != nil && r.Error.Code == -32002 && r.Error.Message == "Tool call denied",
-			"%s: expected the plug-in's refusal, got %v", data, r)
+		check(r.Status == http.StatusForbidden && r.Error != nil && r.Error.Code == -32002 && r.Error.Message == "Tool call denied" && string(r.ID) == strconv.Itoa(id),
+			"%s: expected the plug-in's refusal with the request's ID, got %s", data, r.Raw)
 		return
 	}
 	check(r.Status >= 400 && r.Error != nil, "%s: expected a refusal, got %v", data, r)
@@ -238,8 +239,34 @@ func refusedEnvelope(c *conn, cred credential, method string, members map[string
 	defer res.Body.Close()
 	r := decode(res, id)
 	after, _ := observed()
-	check(r.Status == http.StatusForbidden && r.Error != nil && r.Error.Code == -32002 && r.Error.Message == "Request denied" && after == before,
-		"%s: expected the plug-in's refusal with no dispatch, got %v (requests %d -> %d)", data, r, before, after)
+	check(r.Status == http.StatusForbidden && r.Error != nil && r.Error.Code == -32002 && r.Error.Message == "Request denied" && string(r.ID) == strconv.Itoa(id) && after == before,
+		"%s: expected the plug-in's refusal with the request's ID and no dispatch, got %s (requests %d -> %d)", data, r.Raw, before, after)
+}
+
+// refusedUnreadable sends a request whose body repeats a member Tyk does not
+// read, so Tyk passes it on and the plug-in's strict reading rejects it. The
+// refusal carries a null ID: a reading that stopped part way cannot show that
+// the body holds only one ID, and JSON-RPC 2.0 section 5 requires a null ID
+// when the ID could not be detected.
+func refusedUnreadable(c *conn, cred credential, method, name, message string) {
+	before, _ := observed()
+	c.lastID++
+	id := c.lastID
+	params := map[string]any{}
+	if name != "" {
+		params = map[string]any{"name": name, "arguments": map[string]any{}}
+	}
+	data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": c.params(params)})
+	data = append(data[:len(data)-1], `,"x":1,"x":2}`...)
+	req, _ := http.NewRequest(http.MethodPost, c.url, bytes.NewReader(data))
+	req.Header = c.headers(cred, method, name)
+	res, err := httpClient.Do(req)
+	check(err == nil, "%s: %v", data, err)
+	defer res.Body.Close()
+	r := decode(res, id)
+	after, _ := observed()
+	check(r.Status == http.StatusForbidden && r.Error != nil && r.Error.Code == -32002 && r.Error.Message == message && string(r.ID) == "null" && after == before,
+		"%s: expected the plug-in's refusal with a null ID and no dispatch, got %s (requests %d -> %d)", data, r.Raw, before, after)
 }
 
 // mismatchedName sends a tools/call for one tool whose Mcp-Name header names

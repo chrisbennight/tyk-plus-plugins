@@ -18,6 +18,7 @@ import (
 	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
 
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
 	"github.com/chrisbennight/tyk-plus-plugins/sandbox/protocol"
 )
 
@@ -336,6 +337,9 @@ func readReply(res *http.Response, id string, limit int) (json.RawMessage, *prot
 	// names match exactly and a repeated name is an error, so no second
 	// spelling or copy of "id" can decide which call a reply answers.
 	if jsonv2.Unmarshal(data, &reply) == nil && (reply.Result != nil || reply.Error != nil) {
+		if ambiguousReply(data) {
+			return nil, nil, errors.New("the gateway's reply did not answer the call")
+		}
 		// A reply answers this call only if it carries this call's ID, and
 		// exactly one of a result or an error. An error may instead carry no
 		// ID or a null one, which JSON-RPC and MCP use when the request's ID
@@ -350,13 +354,19 @@ func readReply(res *http.Response, id string, limit int) (json.RawMessage, *prot
 		}
 		return nil, nil, errors.New("the gateway's reply did not answer the call")
 	}
-	// Tyk's own refusals, such as a missing access right, are not JSON-RPC.
+	// Tyk's own refusals, such as a missing access right, are not JSON-RPC:
+	// they are {"error": "..."}, and their message is passed on. Other JSON,
+	// such as a JSON-RPC reply that could not be read strictly, may answer
+	// another call, so its text is not.
 	var gateway struct {
 		Error string `json:"error"`
 	}
 	message := strings.TrimSpace(string(data))
-	if jsonv2.Unmarshal(data, &gateway) == nil && gateway.Error != "" {
+	switch {
+	case jsonv2.Unmarshal(data, &gateway) == nil && gateway.Error != "":
 		message = gateway.Error
+	case json.Valid(data):
+		message = "the reply could not be read"
 	}
 	if res.StatusCode >= 300 {
 		return nil, &protocol.Error{Code: -32000, Message: fmt.Sprintf("HTTP %d: %s", res.StatusCode, message)}, nil
@@ -384,7 +394,7 @@ func streamedReply(r io.Reader, id string, limit int) ([]byte, error) {
 			var message struct {
 				ID jsontext.Value `json:"id"`
 			}
-			if jsonv2.Unmarshal([]byte(data), &message) == nil && isID(message.ID, id) {
+			if jsonv2.Unmarshal([]byte(data), &message) == nil && isID(message.ID, id) && !ambiguousReply([]byte(data)) {
 				return []byte(data), nil
 			}
 		case strings.HasPrefix(line, "data:"):
@@ -397,6 +407,17 @@ func streamedReply(r io.Reader, id string, limit int) ([]byte, error) {
 			return nil, err
 		}
 	}
+}
+
+// replyNames are the members of a JSON-RPC reply that decide what it answers.
+var replyNames = []string{"jsonrpc", "id", "result", "error"}
+
+// ambiguousReply reports whether a reply has a member whose name differs from
+// one of replyNames only by letter case, such as "ID", so a parser matching
+// names regardless of case could read it as answering a different call.
+func ambiguousReply(data []byte) bool {
+	var members map[string]json.RawMessage
+	return jsonv2.Unmarshal(data, &members) != nil || toolcall.Ambiguous(members, replyNames)
 }
 
 // isID reports whether a message's ID is the string id. The ID is compared

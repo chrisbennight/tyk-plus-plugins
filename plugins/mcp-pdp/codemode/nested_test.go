@@ -238,6 +238,18 @@ func TestNestedCallAcceptsOnlyItsOwnReply(t *testing.T) {
 		{name: "streamed error for another call", answer: streamed(func(string) string {
 			return `{"jsonrpc":"2.0","id":` + other + `,"error":{"code":-32603,"message":"upstream text"}}`
 		})},
+		{name: "its own id and another ID", answer: plain(http.StatusOK, func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"ID":` + other + `,"result":{"text":"upstream text"}}`
+		})},
+		{name: "error with only ID", answer: plain(http.StatusOK, func(string) string {
+			return `{"jsonrpc":"2.0","ID":` + other + `,"error":{"code":-32603,"message":"upstream text"}}`
+		})},
+		{name: "id repeated with an error status", answer: plain(http.StatusBadRequest, func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + other + `,"id":` + id + `,"error":{"code":-32603,"message":"upstream text"}}`
+		}), refused: "HTTP 400: the reply could not be read"},
+		{name: "streamed its own id and another ID", answer: streamed(func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"ID":` + other + `,"result":{"text":"upstream text"}}`
+		})},
 		{name: "streamed id and ID", answer: streamed(func(id string) string {
 			return `{"jsonrpc":"2.0","id":` + other + `,"ID":` + id + `,"result":{"text":"upstream text"}}`
 		})},

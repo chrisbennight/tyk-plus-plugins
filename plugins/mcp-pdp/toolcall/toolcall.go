@@ -61,7 +61,7 @@ func Parse(body []byte) (Call, error) {
 	if err := jsonv2.Unmarshal(body, &members); err != nil {
 		return c, err
 	}
-	if ambiguous(members, envelopeNames) {
+	if Ambiguous(members, envelopeNames) {
 		return c, ErrAmbiguous
 	}
 	if envelope.Params != nil {
@@ -69,17 +69,18 @@ func Parse(body []byte) (Call, error) {
 		if err := jsonv2.Unmarshal(members["params"], &params); err != nil {
 			return c, err
 		}
-		if ambiguous(params, paramsNames) {
+		if Ambiguous(params, paramsNames) {
 			return c, ErrAmbiguous
 		}
 	}
 	return c, nil
 }
 
-// ambiguous reports whether a member name is not exactly a known name but
+// Ambiguous reports whether a member name is not exactly a known name but
 // equals one under Unicode case folding, which also matches "ſ" to "s" and
-// the Kelvin sign to "k".
-func ambiguous(members map[string]json.RawMessage, known []string) bool {
+// the Kelvin sign to "k". A parser matching names regardless of case could
+// read such a member in place of the known one.
+func Ambiguous(members map[string]json.RawMessage, known []string) bool {
 	for name := range members {
 		for _, k := range known {
 			if name != k && strings.EqualFold(name, k) {

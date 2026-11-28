@@ -320,8 +320,9 @@ func SameID(a, b jsontext.Value) bool {
 	return ok && x == y
 }
 
-// maxIDExponent bounds the exponent of a numeric ID. An ID needing more is
-// not one any sender uses, and it matches nothing.
+// maxIDExponent bounds the exponent of a nonzero numeric ID. An ID written
+// with a larger one is not one any sender uses, and it matches nothing, so
+// comparing it costs no time or memory.
 const maxIDExponent = 1 << 20
 
 // idValue returns a string that is the same for, and only for, IDs of equal
@@ -350,6 +351,11 @@ func exactNumber(number string) (string, bool) {
 		sign, number = "-", number[1:]
 	}
 	mantissa, exponentText, _ := strings.Cut(strings.ToLower(number), "e")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return "n0", true
+	}
 	exponent := 0
 	if exponentText != "" {
 		e, err := strconv.Atoi(exponentText)
@@ -358,12 +364,7 @@ func exactNumber(number string) (string, bool) {
 		}
 		exponent = e
 	}
-	whole, fraction, _ := strings.Cut(mantissa, ".")
-	digits := strings.TrimLeft(whole+fraction, "0")
 	exponent -= len(fraction)
-	if digits == "" {
-		return "n0", true
-	}
 	trimmed := strings.TrimRight(digits, "0")
 	exponent += len(digits) - len(trimmed)
 	return "n" + sign + trimmed + "e" + strconv.Itoa(exponent), true

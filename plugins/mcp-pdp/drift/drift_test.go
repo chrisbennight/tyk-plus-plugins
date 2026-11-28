@@ -585,6 +585,8 @@ func TestIDsMatchOnlyWhenExactlyEqual(t *testing.T) {
 		// An exponent no sender uses matches nothing, even itself, rather
 		// than costing time or memory to compare.
 		{`1e99999999`, `1e99999999`, false},
+		// Zero is zero whatever its exponent.
+		{`0`, `0e99999999`, true},
 	} {
 		if got := SameID(jsontext.Value(c.a), jsontext.Value(c.b)); got != c.same {
 			t.Errorf("SameID(%s, %s) = %v", c.a, c.b, got)

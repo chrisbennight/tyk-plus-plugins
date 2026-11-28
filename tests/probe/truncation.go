@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +20,17 @@ import (
 // request is answered with the gateway's error instead.
 func truncationSuite(k keys) {
 	cutRequests(k)
-	cutReplies(k)
+	// Outside drift review the plug-in edits tools/list replies; under it,
+	// the response hook checks them. Both rewrite the reply stream.
+	cutReplies(k, "edited")
+	before := copyStaged()
+	defer func() { publish("activated", before) }()
+	data, _ := json.Marshal(map[string]any{"governed": map[string]any{"upstream": upstream, "drift": map[string]any{}, "tools": map[string]any{
+		"lookup": map[string]any{"facts": args("readOnly", true), "arguments": args("count", "long")},
+		"change": map[string]any{"arguments": args("count", "long")},
+	}}})
+	publish("activated", map[string]string{"approved_tools.json": string(data)})
+	cutReplies(k, "checked under drift review")
 }
 
 // cutRequests sends a permitted tools/call through Tyk and the plug-in with
@@ -47,6 +58,8 @@ func cutRequests(k keys) {
 	after, _ := observed()
 	check(status != 0 && after == before+1, "a whole raw request got HTTP %d and reached the upstream %d times", status, after-before)
 
+	// A request forwarded between two cases is counted too.
+	start, _ := observed()
 	for _, c := range []struct {
 		name, send string
 		end        connectionEnd
@@ -77,6 +90,7 @@ func cutRequests(k keys) {
 	settle()
 	after, _ = observed()
 	check(during == before && after == before, "a stalled request reached the upstream")
+	check(after == start, "a cut request reached the upstream")
 	fmt.Println("Verified that cut request bodies never reach the upstream.")
 }
 
@@ -126,7 +140,7 @@ func settle() { time.Sleep(500 * time.Millisecond) }
 // case the client must get no part of the cut reply and exactly one answer to
 // its request: the gateway's "could not be checked" error, as the last event
 // of a stream or as a plain reply.
-func cutReplies(k keys) {
+func cutReplies(k keys, path string) {
 	c := connect(k.support, olderProtocol)
 	for _, cut := range []string{"cut-inside-event", "cut-before-reply", "cut-unended-event", "cut-connection", "cut-plain"} {
 		streamed := cut != "cut-plain"
@@ -142,8 +156,9 @@ func cutReplies(k keys) {
 		check(err == nil, "%s: the gateway's reply was itself cut: %v", cut, err)
 		// No text of the cut reply reaches the client, in a complete event or
 		// in any fragment after one.
-		// The cut point is mid-reply, so look for text from its first half.
-		check(!strings.Contains(string(data), `"tools"`) && !strings.Contains(string(data), "Find a record"), "%s: part of the cut reply reached the client: %q", cut, data)
+		// The cut point is mid-reply, so look for words from its first half,
+		// unquoted so that escaping cannot hide them.
+		check(!strings.Contains(string(data), "tools") && !strings.Contains(string(data), "lookup"), "%s: part of the cut reply reached the client: %q", cut, data)
 		check(strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") == streamed, "%s: answered as %q: %q", cut, res.Header.Get("Content-Type"), data)
 		messages := []string{string(data)}
 		if streamed {
@@ -163,11 +178,15 @@ func cutReplies(k keys) {
 				answers = append(answers, r)
 			}
 		}
-		var last response
-		check(len(messages) > 0 && json.Unmarshal([]byte(messages[len(messages)-1]), &last) == nil && last.JSONRPC == "2.0" && last.Result == nil && last.Error != nil, "%s: the last message is not the error: %q", cut, data)
+		// The last message is exactly the gateway's error for this request,
+		// with nothing else in it.
+		var last, want any
+		failure := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32603,"message":"Upstream reply could not be checked"}}`, id)
+		check(len(messages) > 0 && json.Unmarshal([]byte(messages[len(messages)-1]), &last) == nil && json.Unmarshal([]byte(failure), &want) == nil && reflect.DeepEqual(last, want),
+			"%s (%s): the last message is not the gateway's error: %q", cut, path, data)
 		check(len(answers) == 1 && answers[0].Error != nil && answers[0].Error.Code == -32603 &&
 			strings.Contains(answers[0].Error.Message, "could not be checked") && string(answers[0].ID) == strconv.Itoa(id),
-			"%s: the client got %q", cut, data)
+			"%s (%s): the client got %q", cut, path, data)
 	}
 }
 

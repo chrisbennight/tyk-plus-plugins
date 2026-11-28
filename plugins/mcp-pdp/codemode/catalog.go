@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
+	jsonv2 "github.com/go-json-experiment/json"
 )
 
 // The tools the plug-in answers on a Code Mode proxy, in the order they are
@@ -80,6 +83,41 @@ var definitions = map[string]any{
 			}},
 		}},
 	},
+}
+
+// AmbiguousArguments reports whether a Code Mode tool's arguments hold a
+// member whose name differs from one its input schema declares only by letter
+// case, such as "Calls" inside "limits", or holds a control character. The
+// arguments are read by exact name, so such a member would be ignored and a
+// limit the caller meant to set would silently not apply; the call is
+// refused instead, as a call to an upstream tool would be. Members inside
+// declared objects are checked the same way. Arguments that are not an
+// object are left to the tool's own reading, which reports them.
+func AmbiguousArguments(tool string, arguments json.RawMessage) bool {
+	definition, _ := definitions[tool].(map[string]any)
+	schema, _ := definition["inputSchema"].(map[string]any)
+	return ambiguousMembers(schema, arguments)
+}
+
+func ambiguousMembers(schema map[string]any, raw json.RawMessage) bool {
+	var members map[string]json.RawMessage
+	if len(raw) == 0 || jsonv2.Unmarshal(raw, &members) != nil {
+		return false
+	}
+	properties, _ := schema["properties"].(map[string]any)
+	names := make([]string, 0, len(properties))
+	for name := range properties {
+		names = append(names, name)
+	}
+	if toolcall.Ambiguous(members, names) {
+		return true
+	}
+	for name, property := range properties {
+		if nested, ok := property.(map[string]any); ok && nested["type"] == "object" && ambiguousMembers(nested, members[name]) {
+			return true
+		}
+	}
+	return false
 }
 
 // Definition returns a Code Mode tool's definition as clients see it.
@@ -166,7 +204,7 @@ func Search(entries []Entry, query, detail string, limit int, after, version str
 	if after != "" {
 		data, err := base64.RawURLEncoding.DecodeString(after)
 		var c cursor
-		if err != nil || json.Unmarshal(data, &c) != nil || c.Version != version || c.Query != query {
+		if err != nil || jsonv2.Unmarshal(data, &c) != nil || c.Version != version || c.Query != query {
 			return nil, ErrCursor
 		}
 		resume = &c

@@ -76,13 +76,18 @@ func TestParseRefusesControlCharactersInNames(t *testing.T) {
 
 // Every request is checked, whatever method Tyk read: an upstream reading
 // "method\u0000" as the method could otherwise run an undecided tool call.
-func TestCheckEnvelope(t *testing.T) {
+// The same reading gives the ID a refusal echoes.
+func TestReadEnvelope(t *testing.T) {
+	e, err := ReadEnvelope([]byte(`{"jsonrpc":"2.0","id":"a","method":"tools/list","params":{"cursor":"c"}}`))
+	if err != nil || string(e.ID) != `"a"` || string(e.Params) != `{"cursor":"c"}` {
+		t.Fatalf("read %+v, %v", e, err)
+	}
 	for _, body := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"a\u0000b"}}`,
 	} {
-		if err := CheckEnvelope([]byte(body)); err != nil {
+		if _, err := ReadEnvelope([]byte(body)); err != nil {
 			t.Errorf("%s: got %v", body, err)
 		}
 	}
@@ -90,20 +95,32 @@ func TestCheckEnvelope(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","method\u0000":"tools/call","params":{"name":"t","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params\u001f":{}}`,
 	} {
-		if err := CheckEnvelope([]byte(body)); !errors.Is(err, ErrAmbiguous) {
+		e, err := ReadEnvelope([]byte(body))
+		if !errors.Is(err, ErrAmbiguous) {
 			t.Errorf("%s: got %v", body, err)
 		}
+		if string(e.ID) != "1" {
+			t.Errorf("%s: the refusal needs the request ID, got %q", body, e.ID)
+		}
 	}
-	// A repeated name could hide a second reading, so it is refused too.
+	// A repeated name could hide a second reading, so it is refused too. A
+	// reading that stopped part way cannot show the body holds one ID, so
+	// none is returned, whatever was read before the error.
 	for _, body := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","x":1,"x":2}`,
+		`{"x":1,"x":2,"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":1,"id":2,"method":"tools/list"}`,
 		"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"m\xff\":1}",
 		`null`,
 		`[]`,
 		`not json`,
 	} {
-		if err := CheckEnvelope([]byte(body)); err == nil || errors.Is(err, ErrAmbiguous) {
+		e, err := ReadEnvelope([]byte(body))
+		if err == nil || errors.Is(err, ErrAmbiguous) {
 			t.Errorf("%s: got %v", body, err)
+		}
+		if e.ID != nil {
+			t.Errorf("%s: a rejected body gave the ID %q", body, e.ID)
 		}
 	}
 }
@@ -115,9 +132,17 @@ func TestParseRejectsMalformed(t *testing.T) {
 		"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"a\":\"\xff\"}}}",
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]}`,
 		`not json`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t"},"x":1,"x":2}`,
+		`{"jsonrpc":"2.0","id":1,"id":2,"method":"tools/call","params":{"name":"t"}}`,
 	} {
-		if _, err := Parse([]byte(body)); err == nil || errors.Is(err, ErrAmbiguous) {
+		c, err := Parse([]byte(body))
+		if err == nil || errors.Is(err, ErrAmbiguous) {
 			t.Errorf("%s: got %v", body, err)
+		}
+		// The ID read before the error is not trusted: the refusal carries
+		// a null ID.
+		if c.ID != nil {
+			t.Errorf("%s: a rejected body gave the ID %q", body, c.ID)
 		}
 	}
 }

@@ -78,21 +78,21 @@ func argumentFacts(selected map[string]string, raw json.RawMessage) (cedar.Recor
 		switch kind {
 		case "string":
 			var s *string
-			if json.Unmarshal(data, &s) != nil || s == nil {
+			if jsonv2.Unmarshal(data, &s) != nil || s == nil {
 				mistyped = fmt.Errorf("expected string")
 				continue
 			}
 			v = cedar.String(*s)
 		case "boolean":
 			var b *bool
-			if json.Unmarshal(data, &b) != nil || b == nil {
+			if jsonv2.Unmarshal(data, &b) != nil || b == nil {
 				mistyped = fmt.Errorf("expected boolean")
 				continue
 			}
 			v = cedar.Boolean(*b)
 		case "long":
 			var n *int64
-			if json.Unmarshal(data, &n) != nil || n == nil {
+			if jsonv2.Unmarshal(data, &n) != nil || n == nil {
 				mistyped = fmt.Errorf("expected integer")
 				continue
 			}

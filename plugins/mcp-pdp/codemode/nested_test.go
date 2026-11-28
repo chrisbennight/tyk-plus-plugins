@@ -364,4 +364,10 @@ func TestStreamedRepliesAreFramedAsTheStandardDefines(t *testing.T) {
 	if _, err := streamedReply(strings.NewReader("data: "+reply+"\n\n"), "c1", 16); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("an event over the limit gave %v", err)
 	}
+	// readReply caps the raw bytes it reads, and a CRLF stream reaches that
+	// cap before the line count does; running out of it is still too large.
+	crlf := strings.Repeat(": keepalive\r\n", 8) + "data: " + reply + "\r\n\r\n"
+	if _, err := streamedReply(io.LimitReader(strings.NewReader(crlf), 101), "c1", 100); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("a stream cut off by the byte cap gave %v", err)
+	}
 }

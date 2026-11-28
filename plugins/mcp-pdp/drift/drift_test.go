@@ -233,6 +233,7 @@ func TestStreamsEndingBeforeTheReplyAnswerTheRequest(t *testing.T) {
 		"ended after the reply":       {strings.NewReader(answer), answer, false, false},
 		// Only a reply carrying the request's ID answers it.
 		"an empty object":            {strings.NewReader("data: {}\n\n"), "data: {}\n\n", true, false},
+		"neither result nor error":   {strings.NewReader("data: {\"jsonrpc\":\"2.0\",\"id\":7}\n\n"), "data: {\"jsonrpc\":\"2.0\",\"id\":7}\n\n", true, false},
 		"another request's reply":    {strings.NewReader(strings.Replace(answer, `"id":7`, `"id":8`, 1)), strings.Replace(answer, `"id":7`, `"id":8`, 1), true, false},
 		"read error after the reply": {io.MultiReader(strings.NewReader(answer), errReader{}), answer, false, true},
 	} {

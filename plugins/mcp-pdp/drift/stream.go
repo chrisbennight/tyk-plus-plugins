@@ -135,8 +135,9 @@ func (r *EventRewriter) readEvent() ([]byte, error) {
 }
 
 // answers reports whether a message the rewriter passes on is the reply to
-// request: not a request or notification, and carrying the request's ID. With
-// no known request ID, any reply answers.
+// request: a JSON-RPC response, with no method and exactly one of a result or
+// an error, carrying the request's ID. With no known request ID, any message
+// that is not a request or notification answers.
 func answers(message []byte, request jsontext.Value) bool {
 	if request == nil {
 		return !CarriesMethod(message)
@@ -144,8 +145,11 @@ func answers(message []byte, request jsontext.Value) bool {
 	var envelope struct {
 		ID     jsontext.Value `json:"id"`
 		Method jsontext.Value `json:"method"`
+		Result jsontext.Value `json:"result"`
+		Error  jsontext.Value `json:"error"`
 	}
-	return jsonv2.Unmarshal(message, &envelope) == nil && envelope.Method == nil && SameID(envelope.ID, request)
+	return jsonv2.Unmarshal(message, &envelope) == nil && envelope.Method == nil &&
+		(envelope.Result == nil) != (envelope.Error == nil) && SameID(envelope.ID, request)
 }
 
 // dataLines writes a message as data lines, one per line of the message.

@@ -1,6 +1,7 @@
 package codemode
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -65,6 +66,17 @@ func TestSearchPages(t *testing.T) {
 	}
 	if _, err := Search(entries(), "", "", 1, "not-a-cursor", "v1"); err != ErrCursor {
 		t.Errorf("a malformed cursor was accepted: %v", err)
+	}
+	// The cursor is part of the request, so it is read like the rest of the
+	// request: by exact names, so "V" is not read as "v", and with repeated
+	// names refused.
+	for _, text := range []string{
+		`{"v":"v2","q":"","p":"a","n":"lookup","V":"v1"}`,
+		`{"v":"v1","q":"","p":"a","n":"lookup","n":"plain"}`,
+	} {
+		if _, err := Search(entries(), "", "", 1, base64.RawURLEncoding.EncodeToString([]byte(text)), "v1"); err != ErrCursor {
+			t.Errorf("%s: a cursor another parser could read differently was accepted: %v", text, err)
+		}
 	}
 }
 
@@ -262,6 +274,31 @@ func TestDescribeShowsNothingFromADefinitionReadMoreThanOneWay(t *testing.T) {
 			if item["description"] != "" || item["inputSchema"] != nil || item["note"] == nil {
 				t.Errorf("%s: %s search found %+v", definition, detail, item)
 			}
+		}
+	}
+}
+
+// A member named like a declared argument apart from letter case would be
+// ignored by the exact reading, so a limit the caller set could silently not
+// apply. Such calls are refused; other undeclared members are not.
+func TestAmbiguousArguments(t *testing.T) {
+	for _, c := range []struct {
+		tool, args string
+		want       bool
+	}{
+		{ExecuteTool, `{"source":"x","limits":{"calls":2}}`, false},
+		{ExecuteTool, `{"source":"x","extra":1,"limits":{"other":1}}`, false},
+		{ExecuteTool, `{"source":"x","limits":{"Calls":2}}`, true},
+		{ExecuteTool, `{"source":"x","Limits":{"calls":2}}`, true},
+		{ExecuteTool, `{"source":"x","Source":"y"}`, true},
+		{ExecuteTool, "{\"source\":\"x\",\"input\\u0000\":1}", true},
+		{SearchTool, `{"query":"a","Limit":3}`, true},
+		{SearchTool, ``, false},
+		{DescribeTool, `{"proxy":"p","name":"n"}`, false},
+		{ExecuteTool, `"not an object"`, false},
+	} {
+		if got := AmbiguousArguments(c.tool, json.RawMessage(c.args)); got != c.want {
+			t.Errorf("%s %s: got %v", c.tool, c.args, got)
 		}
 	}
 }

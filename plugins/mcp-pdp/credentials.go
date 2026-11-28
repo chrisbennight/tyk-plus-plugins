@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http"
 
@@ -19,21 +18,18 @@ func OneCredential(w http.ResponseWriter, r *http.Request) {
 	if identity.Credentials(r.Header, credentialHeaders(r)) <= 1 {
 		return
 	}
-	var envelope struct {
-		ID     json.RawMessage `json:"id"`
-		Method string          `json:"method"`
-	}
-	body, _ := readBody(r)
-	_ = json.Unmarshal(body, &envelope)
 	// The method Tyk parsed is logged, never the caller's own string, which
 	// could be as long as the body.
 	slog.Info("Caller refused", "method", ctx.GetMCPMethod(r), "reason", "multiple_credentials")
-	// Tool calls get the one refusal every denied tool call gets.
+	// Tool calls get the one refusal every denied tool call gets. The
+	// method is the one Tyk routed on, as in Authorize, and the ID comes
+	// from the same strict reading Authorize makes.
+	req := readRequest(r)
 	message := "Caller not identified"
-	if envelope.Method == "tools/call" {
+	if req.toolCall {
 		message = "Tool call denied"
 	}
-	refuse(w, envelope.ID, message)
+	refuse(w, req.id, message)
 }
 
 // credentialHeaders lists the request headers that carry the proxy's

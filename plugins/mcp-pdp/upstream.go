@@ -71,7 +71,7 @@ func upstreamCredential(w http.ResponseWriter, r *http.Request, data map[string]
 		// caller's own credential, which MCP forbids.
 		if !credentialStripped(r) {
 			slog.Warn("Upstream credential unavailable", "proxy", proxyOf(r), "method", ctx.GetMCPMethod(r), "reason", "exchange_off_and_stripping_off")
-			unavailable(w, r, id)
+			unavailable(w, id)
 			return false
 		}
 		return true
@@ -95,7 +95,7 @@ func upstreamCredential(w http.ResponseWriter, r *http.Request, data map[string]
 	}
 	if reason != "" {
 		slog.Warn("Upstream credential unavailable", "proxy", proxy, "method", ctx.GetMCPMethod(r), "reason", reason)
-		unavailable(w, r, id)
+		unavailable(w, id)
 		return false
 	}
 	bearer, _ := r.Context().Value(bearerKey{}).(string)
@@ -103,20 +103,20 @@ func upstreamCredential(w http.ResponseWriter, r *http.Request, data map[string]
 	expiry, ok := identity.Expiry(data)
 	if subject == "" || !ok {
 		slog.Warn("Upstream credential unavailable", "proxy", proxy, "method", ctx.GetMCPMethod(r), "reason", "no_caller_token")
-		unavailable(w, r, id)
+		unavailable(w, id)
 		return false
 	}
 	token, err := exchanger.Exchange(r.Context(), proxy, subject, expiry)
 	if err != nil {
 		// The exchange logged why, without the tokens.
-		unavailable(w, r, id)
+		unavailable(w, id)
 		return false
 	}
 	// A provider, or an adapter in front of it, that hands back the caller's
 	// own token has issued nothing for the upstream.
 	if token == subject {
 		slog.Warn("Upstream credential unavailable", "proxy", proxy, "method", ctx.GetMCPMethod(r), "reason", "exchange_returned_caller_token")
-		unavailable(w, r, id)
+		unavailable(w, id)
 		return false
 	}
 	r.Header.Set("Authorization", "Bearer "+token)
@@ -249,10 +249,10 @@ func conflictingUpstreamAuth(def *oas.OAS) bool {
 
 // unavailable answers a request the gateway cannot forward because it has no
 // credential for the upstream: 503, with a JSON-RPC error when the request
-// has an ID. Notifications, and the GET and DELETE requests of the older
-// protocol, carry no ID, so they get the status alone.
-func unavailable(w http.ResponseWriter, r *http.Request, id json.RawMessage) {
-	id = jsonRPCID(r, id)
+// has an ID. id comes from Authorize's one reading of the body.
+// Notifications, and the GET and DELETE requests of the older protocol, carry
+// no ID, so they get the status alone.
+func unavailable(w http.ResponseWriter, id json.RawMessage) {
 	if len(bytes.TrimSpace(id)) == 0 || string(id) == "null" {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
@@ -260,18 +260,4 @@ func unavailable(w http.ResponseWriter, r *http.Request, id json.RawMessage) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32603, "message": "Upstream credentials unavailable"}})
-}
-
-// jsonRPCID returns id when it is known, and otherwise reads the request's
-// JSON-RPC ID from its body, which is put back for the upstream.
-func jsonRPCID(r *http.Request, id json.RawMessage) json.RawMessage {
-	if id != nil || r.Method != http.MethodPost {
-		return id
-	}
-	var envelope struct {
-		ID json.RawMessage `json:"id"`
-	}
-	body, _ := readBody(r)
-	_ = json.Unmarshal(body, &envelope)
-	return envelope.ID
 }

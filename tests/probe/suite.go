@@ -226,6 +226,10 @@ permit (principal, action, resource) when {
 	// upstream reading "method\u0000" as tools/call would run an undecided
 	// call. Every request's envelope is checked.
 	refusedEnvelope(c, k.guest, "tools/list", map[string]any{"method\u0000": "tools/call", "params": c.params(map[string]any{"name": "change", "arguments": args("count", 2)})})
+	// A body the strict reading rejects, here for a repeated member Tyk does
+	// not read, is refused with a null ID, whatever the method.
+	refusedUnreadable(c, k.guest, "tools/list", "", "Request denied")
+	refusedUnreadable(c, k.guest, "tools/call", "change", "Tool call denied")
 	call(c, k.guest, "change", args("count", 3), "updated")
 	// Cedar reads a declared integer exactly, but a JavaScript upstream reads
 	// 9007199254740993 as 9007199254740992. A declared integer beyond 2^53-1 is

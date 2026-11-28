@@ -1,7 +1,6 @@
 package codemode
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -15,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/sse"
 	"github.com/chrisbennight/tyk-plus-plugins/sandbox/protocol"
 )
 
@@ -352,21 +352,27 @@ func readReply(res *http.Response, id string, limit int) (json.RawMessage, *prot
 }
 
 // streamedReply reads a stream event by event and returns the data of the
-// event that answers request id, or nil if the stream ends without one. An
-// event's data may span several lines, which are joined as the event-stream
-// format requires.
+// event that answers request id, or nil if the stream ends without one. Lines
+// and fields are read with the plug-in's one event-stream reader (package
+// sse), as the gateway's response hook reads them, and an event's data may
+// span several lines, which are joined as the event-stream format requires.
+// An event the stream ended before completing is discarded.
 func streamedReply(r io.Reader, id string, limit int) ([]byte, error) {
 	want := jsonID(id)
-	reader := bufio.NewReader(r)
+	reader := sse.NewLines(r)
 	var lines []string
 	read := 0
 	for {
-		line, err := reader.ReadString('\n')
-		if read += len(line); read > limit {
+		line, n, err := reader.Next(limit - read)
+		read += n
+		switch {
+		case errors.Is(err, sse.ErrTooLong):
 			return nil, ErrTooLarge
-		}
-		switch line = strings.TrimRight(line, "\r\n"); {
-		case line == "" && len(lines) > 0:
+		case err == io.EOF:
+			return nil, nil
+		case err != nil:
+			return nil, err
+		case len(line) == 0 && len(lines) > 0:
 			data := strings.Join(lines, "\n")
 			lines = lines[:0]
 			var message struct {
@@ -375,14 +381,10 @@ func streamedReply(r io.Reader, id string, limit int) ([]byte, error) {
 			if json.Unmarshal([]byte(data), &message) == nil && string(message.ID) == want {
 				return []byte(data), nil
 			}
-		case strings.HasPrefix(line, "data:"):
-			lines = append(lines, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-		}
-		if err == io.EOF {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
+		case len(line) > 0:
+			if field, value := sse.Field(line); string(field) == "data" {
+				lines = append(lines, string(value))
+			}
 		}
 	}
 }

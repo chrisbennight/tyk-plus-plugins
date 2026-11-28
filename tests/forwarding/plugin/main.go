@@ -1,0 +1,70 @@
+// Package main is a test-only Tyk plug-in. It replaces the request body as a
+// post plug-in, as the gateway's own plug-in would to forward its encoding of
+// a tool call, so the tests can confirm which body Tyk sends upstream.
+//
+// The X-Forwarding-Case request header selects the replacement:
+//
+//   - same: the body is put back unchanged and its length left as it was, as
+//     the gateway's plug-in does today.
+//   - shorter: the body is written in its minimal form.
+//   - longer: the body is written indented, so it is longer than the client's.
+//   - stale: the minimal form, but the request keeps the client's length. This
+//     shows what a plug-in that forgets to update the length sends.
+//
+// Each run of the hook adds the request's path to X-Forwarding-Pass, so the
+// tests can see how often Tyk runs a post plug-in for one MCP request.
+package main
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"strconv"
+
+	"github.com/go-json-experiment/json/jsontext"
+)
+
+// Rewrite is the post plug-in.
+func Rewrite(w http.ResponseWriter, r *http.Request) {
+	r.Header.Add("X-Forwarding-Pass", r.URL.Path)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "unreadable body", http.StatusBadRequest)
+		return
+	}
+	out := jsontext.Value(bytes.Clone(body))
+	switch r.Header.Get("X-Forwarding-Case") {
+	case "shorter", "stale":
+		err = out.Format()
+	case "longer":
+		err = out.Format(jsontext.WithIndent("    "))
+	default:
+		// As the gateway's plug-in does today: the same bytes, length untouched.
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		return
+	}
+	if err != nil {
+		// A body the strict reading refuses is never forwarded.
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if r.Header.Get("X-Forwarding-Case") == "stale" {
+		r.Body = io.NopCloser(bytes.NewReader(out))
+		return
+	}
+	replaceBody(r, out)
+}
+
+// replaceBody sets the body the upstream receives. Go's HTTP client sends
+// the length in r.ContentLength, and sends a body of unknown length chunked;
+// the Content-Length header is set as well for any middleware that reads it,
+// as Tyk's own body rewrite does.
+func replaceBody(r *http.Request, body []byte) {
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	r.Header.Del("Transfer-Encoding")
+	r.TransferEncoding = nil
+}
+
+func main() {}

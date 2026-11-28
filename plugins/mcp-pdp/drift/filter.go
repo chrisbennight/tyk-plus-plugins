@@ -6,7 +6,7 @@
 package drift
 
 import (
-	"bytes"
+	"strconv"
 	"strings"
 
 	jsonv2 "github.com/go-json-experiment/json"
@@ -305,17 +305,69 @@ func CheckFailed(message []byte) []byte {
 // answering the request with this ID ("null" when it is unknown).
 func Failed(request jsontext.Value) []byte { return checkFailed(request) }
 
-// SameID reports whether two JSON-RPC IDs are the same value. IDs are strings
-// or numbers, compared by their canonical JSON.
+// SameID reports whether two JSON-RPC IDs are the same value, as JSON-RPC
+// requires of a reply and its request. Strings match when their decoded text
+// is equal. Numbers match when their exact decimal values are equal, so 1 and
+// 1.0 match, but integers beyond 2^53 are not rounded to the nearest double:
+// 9007199254740993 does not match 9007199254740992. Tyk reads request IDs
+// without rounding for the same reason. Anything else matches nothing.
 func SameID(a, b jsontext.Value) bool {
-	if len(a) == 0 || len(b) == 0 {
+	x, ok := idValue(a)
+	if !ok {
 		return false
 	}
-	x, y := a.Clone(), b.Clone()
-	if x.Canonicalize() != nil || y.Canonicalize() != nil {
-		return false
+	y, ok := idValue(b)
+	return ok && x == y
+}
+
+// maxIDExponent bounds the exponent of a nonzero numeric ID. An ID written
+// with a larger one is not one any sender uses, and it matches nothing, so
+// its exponent never makes a comparison expensive.
+const maxIDExponent = 1 << 20
+
+// idValue returns a string that is the same for, and only for, IDs of equal
+// value: "s" and the decoded text of a string, or "n" and the exact value of
+// a number as its significant digits and a power of ten.
+func idValue(id jsontext.Value) (string, bool) {
+	switch id.Kind() {
+	case '"':
+		var text string
+		if jsonv2.Unmarshal(id, &text) != nil {
+			return "", false
+		}
+		return "s" + text, true
+	case '0':
+		return exactNumber(string(id))
 	}
-	return bytes.Equal(x, y)
+	return "", false
+}
+
+// exactNumber writes a JSON number as its sign, significant digits and
+// exponent, with no leading or trailing zeros, without converting it to a
+// binary floating-point value. Zero is written the same whatever its sign.
+func exactNumber(number string) (string, bool) {
+	sign := ""
+	if strings.HasPrefix(number, "-") {
+		sign, number = "-", number[1:]
+	}
+	mantissa, exponentText, _ := strings.Cut(strings.ToLower(number), "e")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return "n0", true
+	}
+	exponent := 0
+	if exponentText != "" {
+		e, err := strconv.Atoi(exponentText)
+		if err != nil || e > maxIDExponent || e < -maxIDExponent {
+			return "", false
+		}
+		exponent = e
+	}
+	exponent -= len(fraction)
+	trimmed := strings.TrimRight(digits, "0")
+	exponent += len(digits) - len(trimmed)
+	return "n" + sign + trimmed + "e" + strconv.Itoa(exponent), true
 }
 
 // checkFailed is the error reply that replaces unchecked upstream text.

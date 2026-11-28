@@ -63,7 +63,7 @@ func Parse(body []byte) (Call, error) {
 	if err := jsonv2.Unmarshal(body, &members); err != nil {
 		return c, err
 	}
-	if ambiguous(members, envelopeNames) {
+	if Ambiguous(members, envelopeNames) {
 		return c, ErrAmbiguous
 	}
 	if envelope.Params != nil {
@@ -71,7 +71,7 @@ func Parse(body []byte) (Call, error) {
 		if err := jsonv2.Unmarshal(members["params"], &params); err != nil {
 			return c, err
 		}
-		if ambiguous(params, paramsNames) {
+		if Ambiguous(params, paramsNames) {
 			return c, ErrAmbiguous
 		}
 	}
@@ -94,18 +94,19 @@ func CheckEnvelope(body []byte) error {
 	if members == nil {
 		return errors.New("the request is not a JSON object")
 	}
-	if ambiguous(members, nil) {
+	if Ambiguous(members, nil) {
 		return ErrAmbiguous
 	}
 	return nil
 }
 
-// ambiguous reports whether a member name is not exactly a known name but
+// Ambiguous reports whether a member name is not exactly a known name but
 // equals one under Unicode case folding, which also matches "ſ" to "s" and
 // the Kelvin sign to "k", or whether any member name holds a control
 // character (below U+0020, or U+007F). Some parsers drop a trailing NUL from
-// a name, so "name\u0000" can replace "name" there.
-func ambiguous(members map[string]json.RawMessage, known []string) bool {
+// a name, so "name\u0000" can replace "name" there. A parser matching names
+// regardless of case could read such a member in place of the known one.
+func Ambiguous(members map[string]json.RawMessage, known []string) bool {
 	for name := range members {
 		if strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			return true

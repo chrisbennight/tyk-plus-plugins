@@ -40,6 +40,18 @@ func sessionOwner(who policy.Caller, data map[string]any) session.Owner {
 	return session.Owner{Issuer: who.Issuer, Subject: who.Subject, ClientID: identity.ClientID(data)}
 }
 
+// clientSessionKey keys the session ID the client sent, after openSession has
+// put the upstream's in the request header.
+type clientSessionKey struct{}
+
+// clientSession returns the session ID the client sent with a request.
+func clientSession(r *http.Request) string {
+	if id, ok := r.Context().Value(clientSessionKey{}).(string); ok {
+		return id
+	}
+	return r.Header.Get(sessionHeader)
+}
+
 // sessionOwnerKey keys the owner of an initialize request, so the response
 // hook can tie the session the upstream opens to it.
 type sessionOwnerKey struct{}
@@ -70,6 +82,10 @@ func openSession(w http.ResponseWriter, r *http.Request, owner session.Owner, me
 		reason = "session_binding_unavailable"
 	default:
 		if upstreamID, ok := sessionKeys.Open(owner, proxyOf(r), values[0]); ok {
+			// The upstream gets its own ID; a tool the plug-in answers itself
+			// keeps the client's, as Code Mode sends it back through the
+			// gateway on the caller's nested calls.
+			*r = *r.WithContext(context.WithValue(r.Context(), clientSessionKey{}, values[0]))
 			r.Header.Set(sessionHeader, upstreamID)
 			return true
 		}

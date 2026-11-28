@@ -188,18 +188,70 @@ func TestStreamedEventsAreRewritten(t *testing.T) {
 }
 
 func TestUnfinishedEventsAreDropped(t *testing.T) {
-	// Clients discard an event the stream ended before completing.
-	for _, stream := range []string{"data: " + string(reply(approvedLookup)), "data: " + string(reply(approvedLookup)) + "\n"} {
+	// Clients discard an event the stream ended before completing, so it is
+	// neither checked nor passed on; the request is answered with the failure.
+	for _, stream := range []string{
+		"data: " + string(reply(approvedLookup)),
+		"data: " + string(reply(approvedLookup)) + "\n",
+		"data: " + string(reply(approvedLookup)) + "\r",
+		"event: other\ndata: " + string(reply(approvedLookup)) + "\n",
+	} {
 		seen := false
-		out, err := io.ReadAll(NewEventRewriter(io.NopCloser(strings.NewReader(stream)), 1<<20, nil, func(data []byte) []byte {
+		out, err := io.ReadAll(NewEventRewriter(io.NopCloser(strings.NewReader(stream)), 1<<20, jsontext.Value(`7`), func(data []byte) []byte {
 			seen = true
 			return data
 		}))
-		if err != nil || strings.Contains(string(out), "data") || seen {
-			t.Fatalf("%q %v checked=%v", out, err, seen)
+		if err != nil || seen || !endsWithFailure(t, string(out), "") {
+			t.Fatalf("%q: sent %q %v checked=%v", stream, out, err, seen)
 		}
 	}
 }
+
+// endsWithFailure reports whether a rewritten stream is prefix followed by
+// one event carrying the failure for request 7.
+func endsWithFailure(t *testing.T, out, prefix string) bool {
+	t.Helper()
+	rest, ok := strings.CutPrefix(out, prefix)
+	data, ok2 := strings.CutPrefix(rest, "data: ")
+	data, ok3 := strings.CutSuffix(data, "\n\n")
+	var got, want any
+	return ok && ok2 && ok3 && json.Unmarshal([]byte(data), &got) == nil && json.Unmarshal(Failed(jsontext.Value(`7`)), &want) == nil && reflect.DeepEqual(got, want)
+}
+
+func TestStreamsEndingBeforeTheReplyAnswerTheRequest(t *testing.T) {
+	notification := "data: " + `{"jsonrpc":"2.0","method":"notifications/message","params":{}}` + "\n\n"
+	answer := "data: " + `{"jsonrpc":"2.0","id":7,"result":{}}` + "\n\n"
+	pass := func(b []byte) []byte { return b }
+	for name, c := range map[string]struct {
+		body    io.Reader
+		sent    string
+		failure bool
+		err     bool
+	}{
+		"empty":                       {strings.NewReader(""), "", true, false},
+		"only a notification":         {strings.NewReader(notification), notification, true, false},
+		"read error before the reply": {io.MultiReader(strings.NewReader(notification+"data: {"), errReader{}), notification, true, false},
+		"ended after the reply":       {strings.NewReader(answer), answer, false, false},
+		// Only a reply carrying the request's ID answers it.
+		"an empty object":            {strings.NewReader("data: {}\n\n"), "data: {}\n\n", true, false},
+		"neither result nor error":   {strings.NewReader("data: {\"jsonrpc\":\"2.0\",\"id\":7}\n\n"), "data: {\"jsonrpc\":\"2.0\",\"id\":7}\n\n", true, false},
+		"another request's reply":    {strings.NewReader(strings.Replace(answer, `"id":7`, `"id":8`, 1)), strings.Replace(answer, `"id":7`, `"id":8`, 1), true, false},
+		"read error after the reply": {io.MultiReader(strings.NewReader(answer), errReader{}), answer, false, true},
+	} {
+		out, err := io.ReadAll(NewEventRewriter(io.NopCloser(c.body), 1<<20, jsontext.Value(`7`), pass))
+		ok := string(out) == c.sent
+		if c.failure {
+			ok = endsWithFailure(t, string(out), c.sent)
+		}
+		if !ok || (err != nil) != c.err {
+			t.Errorf("%s: sent %q, %v", name, out, err)
+		}
+	}
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func TestObservationsAreSafeToReadWhileRecording(t *testing.T) {
 	var o Observations
@@ -610,7 +662,7 @@ func TestReplyIDBeyondDoublePrecisionIsNotTheRequest(t *testing.T) {
 
 func TestOversizedEventsAnswerTheRequest(t *testing.T) {
 	stream := "data: " + strings.Repeat("x", 64) + "\n\n"
-	out, _ := io.ReadAll(NewEventRewriter(io.NopCloser(strings.NewReader(stream)), 16, Failed(jsontext.Value(`7`)), func(b []byte) []byte { return b }))
+	out, _ := io.ReadAll(NewEventRewriter(io.NopCloser(strings.NewReader(stream)), 16, jsontext.Value(`7`), func(b []byte) []byte { return b }))
 	if !strings.Contains(string(out), `"id":7`) {
 		t.Fatalf("sent %s", out)
 	}

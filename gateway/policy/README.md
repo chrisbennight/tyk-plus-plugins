@@ -19,6 +19,20 @@ When a token identifies the caller, its claims are the whole identity; key metad
 
 Cedar decides which tools every caller may use. Do not give Tyk keys or policies per-tool MCP access rights, because tool access is controlled through Cedar alone.
 
+### Sessions
+
+On the MCP protocol versions before 2026-07-28, an upstream may give each client a session ID in the `MCP-Session-Id` header of its `initialize` reply, which the client then sends on every request ([Session Management](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management)). The specification asks servers to bind session IDs to the user, so that a caller who obtains another caller's session ID cannot use that session ([Session Hijacking](https://modelcontextprotocol.io/specification/2025-11-25/basic/security_best_practices#session-hijacking)). An upstream behind the gateway cannot do that unless it learns who the caller is, which without [token exchange](../token-exchange.md) it never does, and Tyk does not do it for proxies. So the gateway does it, on every proxy and whatever the upstream does:
+
+- A session belongs to the caller that opened it, identified as Cedar identifies callers: by the token's `iss` and `sub`, or by the key's `cedar.issuer` and `cedar.subject`. Issuer and subject together are the identifier [OpenID Connect Core 1.0 section 5.7](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability) makes stable and unique. When the token names an OAuth client in the `client_id` claim ([RFC 9068 section 2.2](https://www.rfc-editor.org/rfc/rfc9068#section-2.2)), the session also belongs to that client, so another application acting for the same person cannot use it. Tokens without `client_id`, and keys, are bound by issuer and subject alone. This is not Tyk's own identity for the caller, which Tyk uses for quotas, rate limits and analytics.
+- A session also belongs to the proxy it was opened on.
+- The gateway gives the client the upstream's session ID followed by `.` and a tag: an HMAC-SHA256 over the caller, client, proxy and upstream session ID, made with `SESSION_BINDING_KEY`. On each request carrying a session ID, including event streams and session teardown, the gateway checks the tag against the caller and proxy presenting it and sends the upstream its own ID. A request whose session ID belongs to anyone or anywhere else, or carries no valid tag, is answered `404 Session not found`, as for an unknown session, and never reaches the upstream. Clients then start a new session, as the specification requires. Sessions opened before the gateway checked them are refused the same way, once.
+- Nothing is stored, so every gateway with the same key gives the same answer. A session ID on any reply other than `initialize` is removed.
+- Each refusal is logged as `Session refused` with the caller, proxy and reason; no log records a session ID or tag.
+
+Set `SESSION_BINDING_KEY` on every gateway to the same random key of at least 32 bytes, written as hex: `openssl rand -hex 32`. Keep it in your secret store. Without a usable key the gateway logs the problem at startup, refuses every request carrying a session ID, and replaces any `initialize` reply that opens a session with the error `Session unavailable`, so it never hands out a session it would not check. Upstreams that keep no sessions, and every client on 2026-07-28, which has none, are unaffected.
+
+To change the key, set `SESSION_BINDING_PREVIOUS_KEY` to the current key and `SESSION_BINDING_KEY` to the new one on every gateway. Session IDs tagged with either key are accepted, and new ones are tagged with the new key. Once every gateway runs with the new key, remove `SESSION_BINDING_PREVIOUS_KEY` when you are ready for sessions still tagged with the old key to start again.
+
 ### Tokens
 
 Tyk verifies the token's signature against your identity provider's published keys, then checks its issuer, audience, and expiry. Set these variables on the gateway:

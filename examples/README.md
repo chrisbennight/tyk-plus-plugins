@@ -20,6 +20,7 @@ The examples run only on demand; CI does not run them. They are separate from [`
 cd examples
 export TYK_GW_SECRET="$(openssl rand -hex 32)"
 export TYK_GW_NODESECRET="$(openssl rand -hex 32)"
+export SESSION_BINDING_KEY="$(openssl rand -hex 32)"
 docker compose up --build -d
 docker compose run --build --rm runner
 ```

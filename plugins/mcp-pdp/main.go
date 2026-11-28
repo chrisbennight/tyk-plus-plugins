@@ -42,6 +42,13 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A session belongs to the caller and proxy that opened it, so a caller
+	// cannot use another's session, even through a tool the plug-in answers
+	// itself, such as Code Mode, whose nested calls use the caller's session.
+	// A request whose caller is not identified is refused below anyway.
+	if callerErr == nil && !openSession(w, r, sessionOwner(who, data), method) {
+		return
+	}
 	// A key caller has no token to exchange, so a proxy with exchange on
 	// refuses every request it makes, including calls to the tools the
 	// plug-in answers itself.

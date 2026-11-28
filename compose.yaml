@@ -62,6 +62,11 @@ services:
       CEDAR_GATEWAY_ID: ${CEDAR_GATEWAY_ID:-gateway}
       TYK_GW_SECRET: ${TYK_GW_SECRET:?Set a random local gateway admin secret}
       TYK_GW_NODESECRET: ${TYK_GW_NODESECRET:?Set a random secret shared by gateways that use the same Redis}
+      # Ties each MCP session on the older protocol versions to the caller
+      # that opened it; every gateway needs the same key. See
+      # gateway/policy/README.md#sessions.
+      SESSION_BINDING_KEY: ${SESSION_BINDING_KEY:?Set a random key shared by gateways, for MCP sessions}
+      SESSION_BINDING_PREVIOUS_KEY: ${SESSION_BINDING_PREVIOUS_KEY:-}
     ports:
       - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     # The policy store and the drift directory are volumes, so approvals and

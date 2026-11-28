@@ -117,7 +117,7 @@ An argument the call does not send is not a fact, so **a forbid that tests an ar
 
 A permitted call to an upstream tool reaches the upstream as the gateway writes it from the reading it decided on, not as the client's bytes, so the upstream's JSON parser cannot read a different call:
 
-- Every member the client sent is kept, in order, at every level, including members the gateway does not read, such as `task` or keys in `_meta`.
+- Every member the client sent is kept, at every level, including members the gateway does not read, such as `task` or keys in `_meta`. Members keep the order of the body the plug-in reads; with Tyk's tracing on, that is Tyk's rewrite (below), which has already reordered them.
 - Whitespace is dropped, and every string and member name is written with its shortest escaping: `"\u006eame"` arrives as `"name"`, and `"x\/y"` as `"x/y"`.
 - Number text is kept exactly as sent: `1e2`, `-0`, `1.0` and `9007199254740993` arrive unchanged.
 - The forwarded request carries the new body's length.
@@ -125,7 +125,7 @@ A permitted call to an upstream tool reaches the upstream as the gateway writes 
 Calls the plug-in answers itself, such as [Code Mode](#code-mode) tools, and refused calls reach no upstream. Requests other than tool calls are forwarded as the client sent them, once their envelope passes the check above.
 
 - With Tyk's OpenTelemetry tracing on, Tyk writes its trace context into `params._meta` before the plug-in runs. The plug-in reads, decides and forwards that body, so the trace context reaches the upstream.
-- Tyk's MCP analytics record the body the client sent. The plug-in's decision log records the decision on the call the upstream received.
+- When Tyk's analytics are on (`enable_analytics`, off in the shipped `tyk.conf`), its MCP analytics record the body the client sent, not the one forwarded. The plug-in's decision log records each decision, made on the call as it is forwarded. A permitted call that then cannot be given an upstream credential is not forwarded, and is logged separately as `Upstream credential unavailable`.
 - Only integers that rules read are limited to -(2^53-1) to 2^53-1 (see [argument names](#argument-names)). Other numbers, such as undeclared arguments and values inside objects, are forwarded with their text unchanged, and a JavaScript upstream may round integers beyond 2^53.
 
 ## Rules

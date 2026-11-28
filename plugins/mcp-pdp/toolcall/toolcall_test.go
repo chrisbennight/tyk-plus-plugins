@@ -27,10 +27,12 @@ func TestParse(t *testing.T) {
 
 // The upstream receives the call written from the gateway's reading: every
 // member kept in order, whitespace dropped, each string and name in its
-// shortest escaping, and number text exactly as sent.
+// shortest escaping, and number text exactly as sent. The expected bytes are
+// written out here, not produced by the formatter Encode uses, so escaped
+// member names such as "name" must arrive as plain names.
 func TestEncode(t *testing.T) {
 	body := `{ "jsonrpc" : "2.0" , "id" : "1" , "method" : "tools/call" ,
-	  "params" : { "name" : "t" , "arguments" : { "a" : 1e2 , "b" : -0 , "c" : 1.0 , "d" : 9007199254740993 ,
+	  "params" : { "\u006eame" : "t" , "arguments" : { "\u0063ount" : 3 , "a" : 1e2 , "b" : -0 , "c" : 1.0 , "d" : 9007199254740993 ,
 	  "e" : 1E+02 , "f" : 0.10 , "g" : 123456789012345678901234567890 , "s" : "x\/y é <&>" ,
 	  "nested" : { "list" : [ 1 , 2.50 , true , null , { "k" : "v" } ] } } ,
 	  "_meta" : { "traceparent" : "00-x" } , "task" : { } } , "extra" : [ ] }`
@@ -38,7 +40,7 @@ func TestEncode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"t","arguments":{"a":1e2,"b":-0,"c":1.0,"d":9007199254740993,` +
+	want := `{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"t","arguments":{"count":3,"a":1e2,"b":-0,"c":1.0,"d":9007199254740993,` +
 		`"e":1E+02,"f":0.10,"g":123456789012345678901234567890,"s":"x/y é <&>","nested":{"list":[1,2.50,true,null,{"k":"v"}]}},` +
 		`"_meta":{"traceparent":"00-x"},"task":{}},"extra":[]}`
 	if string(encoded) != want {

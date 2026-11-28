@@ -142,7 +142,8 @@ func subjectOf(token string) string {
 // and reports whether it did. Any other request is left to the MCP server.
 func cutReply(w http.ResponseWriter, r *http.Request) bool {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	r.Body = io.NopCloser(bytes.NewReader(body))
+	// The MCP server reads the body whole: the bytes read here, then the rest.
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), r.Body))
 	var request struct {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`

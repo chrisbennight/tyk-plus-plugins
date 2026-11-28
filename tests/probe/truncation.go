@@ -23,8 +23,9 @@ func truncationSuite(k keys) {
 }
 
 // cutRequests sends a permitted tools/call through Tyk and the plug-in with
-// its body cut short in each way an HTTP body can end early. None may reach
-// the upstream. What the client gets back, if anything, is printed: a client
+// its body cut short in each way an HTTP body can end early. Each carries the
+// whole, valid JSON document and is cut only in its HTTP framing, so only the
+// framing can stop it. None may reach the upstream. What the client gets back, if anything, is printed: a client
 // that has stopped sending its body may already have stopped listening, so
 // the answer is not part of the contract.
 func cutRequests(k keys) {
@@ -35,7 +36,8 @@ func cutRequests(k keys) {
 			"X-API-Key: " + k.support["X-API-Key"] + "\r\n" + framing + "\r\n"
 	}
 	length := "Content-Length: " + strconv.Itoa(len(body)) + "\r\n"
-	half := body[:len(body)/2]
+	// A declared length longer than the body that follows.
+	longer := "Content-Length: " + strconv.Itoa(len(body)+16) + "\r\n"
 	chunk := func(s string) string { return fmt.Sprintf("%x\r\n%s\r\n", len(s), s) }
 
 	// The same request sent whole on a raw connection reaches the upstream,
@@ -49,9 +51,9 @@ func cutRequests(k keys) {
 		name, send string
 		end        connectionEnd
 	}{
-		{"shorter than its Content-Length", header(length) + half, halfClose},
-		{"chunked without a final chunk", header("Transfer-Encoding: chunked\r\n") + chunk(half), halfClose},
-		{"closed mid-body", header(length) + half, closeNow},
+		{"shorter than its Content-Length", header(longer) + body, halfClose},
+		{"chunked without a final chunk", header("Transfer-Encoding: chunked\r\n") + chunk(body), halfClose},
+		{"closed mid-body", header(longer) + body, closeNow},
 	} {
 		before, _ := observed()
 		status := rawExchange(c.send, c.end)
@@ -67,7 +69,7 @@ func cutRequests(k keys) {
 	before, _ = observed()
 	conn, err := net.Dial("tcp", "gateway:8080")
 	check(err == nil, "dial: %v", err)
-	_, err = io.WriteString(conn, header(length)+half)
+	_, err = io.WriteString(conn, header(longer)+body)
 	check(err == nil, "write: %v", err)
 	time.Sleep(2 * time.Second)
 	during, _ := observed()
@@ -122,10 +124,12 @@ func settle() { time.Sleep(500 * time.Millisecond) }
 // cutReplies has the upstream cut a tools/list reply short in each way a
 // reply can end early. The plug-in reads every tools/list reply, so in each
 // case the client must get no part of the cut reply and exactly one answer to
-// its request: the gateway's "could not be checked" error.
+// its request: the gateway's "could not be checked" error, as the last event
+// of a stream or as a plain reply.
 func cutReplies(k keys) {
 	c := connect(k.support, olderProtocol)
 	for _, cut := range []string{"cut-inside-event", "cut-before-reply", "cut-unended-event", "cut-connection", "cut-plain"} {
+		streamed := cut != "cut-plain"
 		c.lastID++
 		id := c.lastID
 		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": c.params(map[string]any{"cursor": cut})})
@@ -136,9 +140,19 @@ func cutReplies(k keys) {
 		data, err := io.ReadAll(res.Body)
 		res.Body.Close()
 		check(err == nil, "%s: the gateway's reply was itself cut: %v", cut, err)
+		// No text of the cut reply reaches the client, in a complete event or
+		// in any fragment after one.
+		check(!strings.Contains(string(data), "Find a record"), "%s: part of the cut reply reached the client: %q", cut, data)
+		check(strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") == streamed, "%s: answered as %q: %q", cut, res.Header.Get("Content-Type"), data)
 		messages := []string{string(data)}
-		if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		if streamed {
+			// The stream ends with a complete event.
+			check(strings.HasSuffix(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n\n"), "%s: the stream did not end with a complete event: %q", cut, data)
 			messages = eventData(data)
+		}
+		if cut == "cut-before-reply" {
+			// The upstream's complete notification is passed on before the error.
+			check(len(messages) > 0 && strings.Contains(messages[0], "notifications/message"), "%s: the notification was not passed on: %q", cut, data)
 		}
 		var answers []response
 		for _, m := range messages {
@@ -148,6 +162,8 @@ func cutReplies(k keys) {
 				answers = append(answers, r)
 			}
 		}
+		var last response
+		check(len(messages) > 0 && json.Unmarshal([]byte(messages[len(messages)-1]), &last) == nil && last.Error != nil, "%s: the last message is not the error: %q", cut, data)
 		check(len(answers) == 1 && answers[0].Error != nil && answers[0].Error.Code == -32603 &&
 			strings.Contains(answers[0].Error.Message, "could not be checked") && string(answers[0].ID) == strconv.Itoa(id),
 			"%s: the client got %q", cut, data)

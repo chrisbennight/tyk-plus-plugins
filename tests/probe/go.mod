@@ -2,7 +2,10 @@ module github.com/chrisbennight/tyk-plus-plugins/tests/probe
 
 go 1.26.5
 
-require github.com/modelcontextprotocol/go-sdk v1.8.0
+require (
+	github.com/go-json-experiment/json v1.27.2
+	github.com/modelcontextprotocol/go-sdk v1.8.0
+)
 
 require (
 	github.com/google/jsonschema-go v0.4.3 // indirect

@@ -2,6 +2,7 @@ package toolcall
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -13,10 +14,91 @@ func TestParse(t *testing.T) {
 	if string(c.ID) != "7" || c.Method != "tools/call" || c.Name != "refund" || string(c.Arguments) != `{"environment":"test"}` || string(c.Meta) != `{"k":1}` {
 		t.Fatalf("parsed %+v", c)
 	}
-	// Members the gateway does not read, and arguments with any names, are
-	// left to the arguments check.
-	if _, err := Parse([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"Name":1,"name":2},"task":{}},"extra":1}`)); err != nil {
+	// Members the gateway does not read are accepted, and the encoding keeps
+	// them.
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"name":1,"label":2},"task":{}},"extra":1}`
+	if _, err := Parse([]byte(body)); err != nil {
 		t.Fatal(err)
+	}
+	if encoded, err := Encode([]byte(body)); err != nil || string(encoded) != body {
+		t.Fatalf("encoded %s, %v", encoded, err)
+	}
+}
+
+// The upstream receives the call written from the gateway's reading: every
+// member kept in order, whitespace dropped, each string and name in its
+// shortest escaping, and number text exactly as sent.
+func TestEncode(t *testing.T) {
+	body := `{ "jsonrpc" : "2.0" , "id" : "1" , "method" : "tools/call" ,
+	  "params" : { "name" : "t" , "arguments" : { "a" : 1e2 , "b" : -0 , "c" : 1.0 , "d" : 9007199254740993 ,
+	  "e" : 1E+02 , "f" : 0.10 , "g" : 123456789012345678901234567890 , "s" : "x\/y é <&>" ,
+	  "nested" : { "list" : [ 1 , 2.50 , true , null , { "k" : "v" } ] } } ,
+	  "_meta" : { "traceparent" : "00-x" } , "task" : { } } , "extra" : [ ] }`
+	encoded, err := Encode([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"t","arguments":{"a":1e2,"b":-0,"c":1.0,"d":9007199254740993,` +
+		`"e":1E+02,"f":0.10,"g":123456789012345678901234567890,"s":"x/y é <&>","nested":{"list":[1,2.50,true,null,{"k":"v"}]}},` +
+		`"_meta":{"traceparent":"00-x"},"task":{}},"extra":[]}`
+	if string(encoded) != want {
+		t.Fatalf("encoded\n got %s\nwant %s", encoded, want)
+	}
+	// Writing the encoding again changes nothing.
+	again, err := Encode(encoded)
+	if err != nil || string(again) != want {
+		t.Fatalf("encoding again: %s, %v", again, err)
+	}
+}
+
+// Names that differ only by letter case, or that hold a control character,
+// survive a re-encoding as separate members, so Encode refuses them at every
+// level: the envelope, params, _meta, and any object inside the arguments,
+// declared or not. Parse reads them, so a call the plug-in answers itself,
+// whose arguments reach no upstream, is not refused for them.
+func TestEncodeRefusesAmbiguousNamesAtEveryLevel(t *testing.T) {
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"Name":1,"name":2}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"target":{"region":"eu","Region":"us"}}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"list":[{"k":1,"K":2}]}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"claſſ":1,"class":2}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"K":1,"k":2}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","_meta":{"a":1,"A":2}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","task":{"ttl":1,"TTL":2}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t"},"extra":{"x":1,"X":2}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"x\u0000":1}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"deep":{"y\u007f":1}}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","_meta":{"k\u0000":1}}}`,
+	} {
+		if encoded, err := Encode([]byte(body)); !errors.Is(err, ErrAmbiguous) || encoded != nil {
+			t.Errorf("%s: got %s, %v", body, encoded, err)
+		}
+		if c, err := Parse([]byte(body)); err != nil || string(c.ID) != "1" {
+			t.Errorf("%s: parsed %+v, %v", body, c, err)
+		}
+	}
+	// Names that differ in more than case, the same name in different
+	// objects, and control characters in values are accepted.
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"env":1,"environment":2,"a":{"env":1},"b":{"env":2}}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"note":"a\u0000b","list":[{"k":1},{"k":2}]}}}`,
+	} {
+		if _, err := Encode([]byte(body)); err != nil {
+			t.Errorf("%s: got %v", body, err)
+		}
+	}
+}
+
+// A repeated name or invalid text at any level is not valid JSON, which is
+// another refusal than an ambiguous name.
+func TestEncodeRefusesNestedInvalidJSON(t *testing.T) {
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"deep":{"k":1,"k":2}}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"s":"\ud800"}}}`,
+	} {
+		if encoded, err := Encode([]byte(body)); err == nil || errors.Is(err, ErrAmbiguous) || encoded != nil {
+			t.Errorf("%s: got %s, %v", body, encoded, err)
+		}
 	}
 }
 
@@ -61,12 +143,9 @@ func TestParseRefusesControlCharactersInNames(t *testing.T) {
 			t.Errorf("%s: the refusal needs the request ID, got %q", body, c.ID)
 		}
 	}
-	// Control characters in values, and names the arguments check owns, are
-	// not envelope names.
+	// Control characters in values are not names.
 	for _, body := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"safe","arguments":{"note":"a\u0000b"}}}`,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"safe","arguments":{"x\u0000":1}}}`,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"safe","_meta":{"k\u0000":1}}}`,
 	} {
 		if _, err := Parse([]byte(body)); err != nil {
 			t.Errorf("%s: got %v", body, err)
@@ -143,6 +222,17 @@ func TestParseRejectsMalformed(t *testing.T) {
 		// a null ID.
 		if c.ID != nil {
 			t.Errorf("%s: a rejected body gave the ID %q", body, c.ID)
+		}
+	}
+}
+
+func TestFoldNameMatchesEqualFold(t *testing.T) {
+	names := []string{"k", "K", "K", "s", "S", "ſ", "environment", "ENVIRONMENT", "Environment", "env", "ǅ", "ǆ", "Ǆ", "σ", "ς", "Σ", "ß", "ẞ", "i", "İ", "ı"}
+	for _, a := range names {
+		for _, b := range names {
+			if (FoldName(a) == FoldName(b)) != strings.EqualFold(a, b) {
+				t.Errorf("%q and %q: folded %q and %q, EqualFold %v", a, b, FoldName(a), FoldName(b), strings.EqualFold(a, b))
+			}
 		}
 	}
 }

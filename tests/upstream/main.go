@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -46,6 +48,10 @@ func main() {
 	// request, so tests can confirm it matches what the client negotiated.
 	var lastVersion atomic.Value
 	lastVersion.Store("")
+	// lastCall records the exact body of the last tools/call request, so
+	// tests can confirm the upstream receives the gateway's encoding.
+	var lastCall atomic.Value
+	lastCall.Store("")
 	// The gateway's token exchange: this server also acts as the identity
 	// provider's token endpoint, and accepts only tokens it issued itself, so
 	// a caller's own credential is never accepted.
@@ -105,10 +111,24 @@ func main() {
 			http.Error(w, "unexpected Code Mode header", http.StatusBadRequest)
 			return
 		}
+		if r.Method == http.MethodPost {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, "unreadable body", http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var envelope struct {
+				Method string `json:"method"`
+			}
+			if json.Unmarshal(body, &envelope) == nil && envelope.Method == "tools/call" {
+				lastCall.Store(string(body))
+			}
+		}
 		handler.ServeHTTP(w, r)
 	})
 	http.HandleFunc("/requests", func(w http.ResponseWriter, _ *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"requests": requests.Load(), "arguments": lastArgs.Load(), "protocolVersion": lastVersion.Load(),
+		json.NewEncoder(w).Encode(map[string]any{"requests": requests.Load(), "arguments": lastArgs.Load(), "protocolVersion": lastVersion.Load(), "lastCall": lastCall.Load(),
 			"exchanges": exchanges.Load(), "withIssuedToken": withIssuedToken.Load()})
 	})
 	log.Fatal(http.ListenAndServe(":8000", nil))

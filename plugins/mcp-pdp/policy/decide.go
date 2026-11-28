@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/cedar-policy/cedar-go"
 	jsonv2 "github.com/go-json-experiment/json"
+
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
 )
 
 type Caller struct {
@@ -53,7 +54,10 @@ const maxSafeInteger = 1<<53 - 1
 // argumentFacts reads the declared arguments of a call for rules. The
 // arguments are read with exact names, and rejected when they hold duplicate
 // names or invalid UTF-8, when ambiguousNames finds a name another parser
-// could read differently, or when an integer lies beyond maxSafeInteger.
+// could read differently, when toolcall.CheckNames finds such names in an
+// object at any level, or when an integer lies beyond maxSafeInteger. Live
+// calls have passed toolcall.Parse, which makes the same check; activation
+// checks have not, and are decided as live calls are.
 func argumentFacts(selected map[string]string, raw json.RawMessage) (cedar.Record, error) {
 	var args map[string]json.RawMessage
 	if len(raw) > 0 {
@@ -63,6 +67,13 @@ func argumentFacts(selected map[string]string, raw json.RawMessage) (cedar.Recor
 	}
 	if ambiguousNames(args, selected) {
 		return cedar.Record{}, errAmbiguous
+	}
+	if len(raw) > 0 {
+		if err := toolcall.CheckNames(raw); errors.Is(err, toolcall.ErrAmbiguous) {
+			return cedar.Record{}, errAmbiguous
+		} else if err != nil {
+			return cedar.Record{}, err
+		}
 	}
 	sets := scalarFacts{}
 	// An ambiguous value is reported ahead of a mistyped one whatever the
@@ -118,14 +129,14 @@ func argumentFacts(selected map[string]string, raw json.RawMessage) (cedar.Recor
 func ambiguousNames(args map[string]json.RawMessage, declared map[string]string) bool {
 	declaredFolds := make(map[string]int, len(declared))
 	for name := range declared {
-		declaredFolds[foldName(name)]++
+		declaredFolds[toolcall.FoldName(name)]++
 	}
 	seen := make(map[string]bool, len(args))
 	for name := range args {
 		if strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			return true
 		}
-		folded := foldName(name)
+		folded := toolcall.FoldName(name)
 		if seen[folded] {
 			return true
 		}
@@ -137,22 +148,6 @@ func ambiguousNames(args map[string]json.RawMessage, declared map[string]string)
 		}
 	}
 	return false
-}
-
-// foldName maps every rune to the smallest rune that strings.EqualFold treats
-// as equal to it, so two names are equal under case folding exactly when
-// their folded forms are equal.
-func foldName(name string) string {
-	var b strings.Builder
-	b.Grow(len(name))
-	for _, r := range name {
-		least := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			least = min(least, f)
-		}
-		b.WriteRune(least)
-	}
-	return b.String()
 }
 
 func (s *Snapshot) Decide(who Caller, proxy, upstream, name string, args json.RawMessage) (string, []string) {

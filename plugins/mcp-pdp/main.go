@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/TykTechnologies/tyk/ctx"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/codemode"
@@ -96,6 +97,8 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	// builtIn is set when the plug-in answers the call itself.
 	builtIn := false
+	// forwarded is the call as the upstream receives it when permitted.
+	var forwarded []byte
 	// The call is read once, and the decision and any built-in tool use only
 	// this reading.
 	call, parseErr := req.call, req.callErr
@@ -138,9 +141,19 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		reason = "invalid_call"
 		proxy := oas.GetTykExtension().Info.ID
 		if validBody && call.Method == "tools/call" && call.Name == name {
-			reason = driftReason(state, proxy, name)
-			if reason == "" {
-				reason, rules = state.Decide(who, proxy, oas.GetTykExtension().Upstream.URL, name, call.Arguments)
+			// The upstream receives every level of the call, so names an
+			// upstream could read differently are refused at every level.
+			var encodeErr error
+			forwarded, encodeErr = toolcall.Encode(req.body)
+			switch {
+			case errors.Is(encodeErr, toolcall.ErrAmbiguous):
+				reason = "ambiguous_call"
+			case encodeErr != nil:
+			default:
+				reason = driftReason(state, proxy, name)
+				if reason == "" {
+					reason, rules = state.Decide(who, proxy, oas.GetTykExtension().Upstream.URL, name, call.Arguments)
+				}
 			}
 		}
 	}
@@ -154,11 +167,27 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if reason == "permitted" {
+		// The upstream receives the call as the plug-in read and decided it,
+		// not the client's bytes, so its own JSON parser cannot read a
+		// different call.
+		setRequestBody(r, forwarded)
 		// Only a permitted call reaches the identity provider.
 		upstreamCredential(w, r, data, req.id)
 		return
 	}
 	refuse(w, req.id, "Tool call denied")
+}
+
+// setRequestBody replaces the body forwarded upstream. Go's HTTP client sends
+// the length in r.ContentLength, and a body of unknown length chunked, so
+// both are set to the new body; the header is set too, for any middleware
+// that reads it.
+func setRequestBody(r *http.Request, body []byte) {
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	r.Header.Del("Transfer-Encoding")
+	r.TransferEncoding = nil
 }
 
 // request is one reading of a request body. The body is read once, with the

@@ -1,6 +1,6 @@
 # Authorize MCP tool calls
 
-Set `MCP_UPSTREAM_URL` to the Streamable HTTP endpoint reachable from the gateway container. The configured proxy ID is `governed`. Tyk authenticates each caller with either a token or a key, and removes the credential before forwarding requests. Leave `stripAuthorizationData` on: the plug-in refuses to forward any request from a proxy where it is off, unless [token exchange](../token-exchange.md) replaces the credential there, so a caller's own credential never reaches an upstream.
+Set `MCP_UPSTREAM_URL` to the Streamable HTTP endpoint reachable from the gateway container. The configured proxy ID is `governed`. Tyk authenticates each caller with either a token or a key, and removes the credential before forwarding requests. Leave `stripAuthorizationData` on: the plug-in refuses to forward any request from a proxy where it is off, unless [token exchange](../token-exchange.md) replaces the credential there, so a caller's own credential never reaches an upstream. Reach the upstream over HTTPS or over a network you control: the gateway does not sign the calls it forwards, so a call changed between the gateway and the upstream would look like one the gateway sent (see [forwarded calls](#forwarded-calls)).
 
 **The gateway ships with no rules, an empty tool inventory, and no activation checks, so it denies every tool call.** Access exists only after you add a tool to the inventory and write a rule that permits calling it. The plug-in has no built-in user types or rules.
 
@@ -97,22 +97,36 @@ A fact or tag that a tool does not have contributes nothing to a rule. Write rul
 
 ### Argument names
 
-Arguments are matched by their exact names. The gateway passes the client's request to the upstream unchanged, and upstream parsers differ: some, such as Go servers built on `encoding/json`, match names regardless of letter case, some have dropped a trailing NUL character from a name, and JavaScript servers read every number as a double. So a call to an upstream tool is refused, and logged with the reason `ambiguous_call`, when the upstream could read it differently from the gateway:
+Arguments are matched by their exact names. Upstream parsers differ: some, such as Go servers built on `encoding/json`, match names regardless of letter case, some have dropped a trailing NUL character from a name, and JavaScript servers read every number as a double. A permitted call reaches the upstream written from the gateway's own reading (see [forwarded calls](#forwarded-calls)), which gives every escape one spelling, but two names that differ only in letter case, or a name with a control character, stay separate members there. So a call to an upstream tool is refused, and logged with the reason `ambiguous_call`, when the upstream could read it differently from the gateway:
 
-- two top-level argument names are equal apart from letter case, such as `environment` and `Environment`. This applies to every argument, declared or not, so a tool that genuinely takes both `id` and `Id` cannot be called through the gateway;
+- two member names in the same object are equal apart from letter case, such as `environment` and `Environment`, at any level of a call to an upstream tool: the top level, `params`, `_meta`, the arguments, and any object inside them. This applies to every member, declared or not, so a tool that genuinely takes both `id` and `Id` in one object cannot be called through the gateway;
 - an argument name equals a declared argument apart from letter case, such as `Environment` alone when `environment` is declared, or equals two declared arguments apart from letter case, such as `id` when both `id` and `Id` are declared;
-- an argument name contains a control character (below U+0020, or U+007F), such as a trailing `\u0000`;
+- a member name contains a control character (below U+0020, or U+007F), such as `name\u0000` beside `name`, at the top level or in `params` of any call, or at any level of a call to an upstream tool;
 - a member of the request or of its `params` equals one the gateway reads apart from letter case, such as `Params` or `Arguments`;
-- any member name of the request or of its `params` contains a control character, such as `name\u0000` beside `name`;
 - a declared `long` argument lies outside -(2^53-1) to 2^53-1, the range in which every integer has its own IEEE 754 double and which RFC 8259 calls interoperable. A JavaScript upstream reads `9007199254740993` as `9007199254740992`, while rules would see the exact value. A tool that needs larger integers should take them as strings.
 
 Requests other than tool calls are not decided, but Tyk routes every request on its own reading of `method`, and the plug-in decides only what Tyk reads as `tools/call`. So any other request with a body is refused before it reaches the upstream, and logged with the reason `ambiguous_request`, when a top-level member name contains a control character, such as `method\u0000` beside `method`, or when its body is not a JSON object with unique member names and valid UTF-8. Otherwise an upstream reading `method\u0000` as the method could run a tool call that was never decided.
 
 The plug-in reads each request body once, with the same strict settings for every request, and every JSON-RPC error with which it refuses a request carries the `id` from that reading. (A request with no ID, such as a notification or a stream's GET, that cannot be given an upstream credential gets HTTP 503 alone; see [token exchange](../token-exchange.md).) When the body cannot be read that way, for example because it repeats a member name, a tool call or any other request is refused with `"id": null`. A reading that stopped part way cannot show that the body holds only one ID, and [JSON-RPC 2.0](https://www.jsonrpc.org/specification#response_object) requires a null ID when the ID could not be detected.
 
-Letter case is compared as Go's `strings.EqualFold` compares it, so `ſ` matches `s` and the Kelvin sign matches `k`. Activation checks are decided the same way, so a check whose arguments are ambiguous fails whatever it expects. The envelope checks also apply to [Code Mode](#code-mode) tools. Their arguments are read only by the plug-in, by their exact names as their input schemas declare them, and are never facts. A Code Mode call whose arguments hold a name that differs from a declared one only by letter case, such as `Source`, or `Calls` inside `limits`, gets an invalid-arguments error rather than having that member ignored, so a limit the caller set cannot silently fail to apply.
+Letter case is compared as Go's `strings.EqualFold` compares it, so `ſ` matches `s` and the Kelvin sign matches `k`. Activation checks are decided the same way, so a check whose arguments are ambiguous fails whatever it expects. The checks of the top level and `params` also apply to [Code Mode](#code-mode) tools; the plug-in answers those calls itself, so the checks of deeper levels, which protect what an upstream receives, do not, and each call a program makes to an upstream tool is checked on its own. Their arguments are read only by the plug-in, by their exact names as their input schemas declare them, and are never facts. A Code Mode call whose arguments hold a name that differs from a declared one only by letter case, such as `Source`, or `Calls` inside `limits`, gets an invalid-arguments error rather than having that member ignored, so a limit the caller set cannot silently fail to apply.
 
 An argument the call does not send is not a fact, so **a forbid that tests an argument's value does not apply when the argument is missing**. An upstream that supplies a default for a missing argument may act on a value your rules never saw. Instead of only forbidding the unsafe value, permit only the safe one, for example `context.strings.contains({name: "environment", value: "test"})`, or make sure the approved tool definition's `inputSchema` requires the argument and the upstream enforces it.
+
+### Forwarded calls
+
+A permitted call to an upstream tool reaches the upstream as the gateway writes it from the reading it decided on, not as the client's bytes, so the upstream's JSON parser cannot read a different call:
+
+- Every member the client sent is kept, in order, at every level, including members the gateway does not read, such as `task` or keys in `_meta`.
+- Whitespace is dropped, and every string and member name is written with its shortest escaping: `"\u006eame"` arrives as `"name"`, and `"x\/y"` as `"x/y"`.
+- Number text is kept exactly as sent: `1e2`, `-0`, `1.0` and `9007199254740993` arrive unchanged.
+- The forwarded request carries the new body's length.
+
+Calls the plug-in answers itself, such as [Code Mode](#code-mode) tools, and refused calls reach no upstream. Requests other than tool calls are forwarded as the client sent them, once their envelope passes the check above.
+
+- With Tyk's OpenTelemetry tracing on, Tyk writes its trace context into `params._meta` before the plug-in runs. The plug-in reads, decides and forwards that body, so the trace context reaches the upstream.
+- Tyk's MCP analytics record the body the client sent. The plug-in's decision log records the decision on the call the upstream received.
+- Only integers that rules read are limited to -(2^53-1) to 2^53-1 (see [argument names](#argument-names)). Other numbers, such as undeclared arguments and values inside objects, are forwarded with their text unchanged, and a JavaScript upstream may round integers beyond 2^53.
 
 ## Rules
 
@@ -310,6 +324,10 @@ Format-1 sets load and decide exactly as before, and converting one to format 2 
 ### Upgrading to the integer limit
 
 A declared `long` argument outside -(2^53-1) to 2^53-1 is now refused (see [Argument names](#argument-names)), and activation checks are decided the same way. A set published by an earlier build whose activation checks send such a value therefore fails validation here. A gateway that restarts on that set has no valid set and denies every tool call. Before upgrading, run `cedar-policy show -store <store>` from the new image. It validates the active set with the new code, without changing the store, and reports any failure in its `error` field. If a check fails, change it, for example to a value inside the range, and publish the result with `promote`.
+
+### Upgrading to forwarded calls
+
+Permitted tool calls now reach the upstream as the gateway's own encoding (see [forwarded calls](#forwarded-calls)). The call keeps every member and value the client sent; only whitespace and escaping change. Names that differ only in letter case, or that hold a control character, are now refused in any object of a call to an upstream tool, where earlier builds checked only the top level, `params` and the top-level arguments; activation checks are decided the same way. A set whose activation checks send such arguments fails validation here, so run `cedar-policy show -store <store>` from the new image before upgrading, as for [the integer limit](#upgrading-to-the-integer-limit).
 
 ### Upgrading from the three-file layout
 

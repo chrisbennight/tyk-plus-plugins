@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-json-experiment/json/jsontext"
 )
 
 // The policy store holds immutable sets and an active pointer, and the gateway
@@ -219,6 +221,47 @@ func refusedRequest(c *conn, cred credential, name string, members map[string]an
 		return
 	}
 	check(r.Status >= 400 && r.Error != nil, "%s: expected a refusal, got %v", data, r)
+}
+
+// encodedCall sends a permitted tools/call whose arguments are the given JSON
+// text, inside an envelope with extra spaces, and checks that it reached the
+// upstream once, written from the gateway's reading rather than as sent.
+func encodedCall(c *conn, cred credential, name, arguments, expected string) {
+	before, _ := observed()
+	c.lastID++
+	id := c.lastID
+	params, err := json.Marshal(c.params(map[string]any{"name": name, "arguments": json.RawMessage(arguments)}))
+	check(err == nil, "%s: %v", arguments, err)
+	sent := fmt.Sprintf("{ \"jsonrpc\" : \"2.0\" ,\n  \"id\" : %d , \"method\" : \"tools/call\" , \"params\" : %s }", id, params)
+	req, _ := http.NewRequest(http.MethodPost, c.url, strings.NewReader(sent))
+	req.Header = c.headers(cred, "tools/call", name)
+	res, err := httpClient.Do(req)
+	check(err == nil, "%s: %v", sent, err)
+	defer res.Body.Close()
+	r := decode(res, id)
+	var result struct {
+		Content []map[string]any `json:"content"`
+	}
+	check(r.Status == http.StatusOK && json.Unmarshal(r.Result, &result) == nil, "%s: expected success, got %v", sent, r)
+	check(reflect.DeepEqual(result.Content, []map[string]any{{"type": "text", "text": expected}}), "%s: content %v", sent, result.Content)
+	after, _ := observed()
+	check(after == before+1, "%s: expected one dispatch, requests %d -> %d", sent, before, after)
+	want := jsontext.Value(sent)
+	check(want.Format() == nil, "%s: not valid JSON", sent)
+	got := lastCall()
+	check(got == string(want), "%s: upstream received\n%s\nwant\n%s", sent, got, want)
+}
+
+// lastCall returns the exact body of the last tools/call the upstream received.
+func lastCall() string {
+	res, err := httpClient.Get("http://upstream:8000/requests")
+	check(err == nil, "upstream: %v", err)
+	defer res.Body.Close()
+	var body struct {
+		LastCall string `json:"lastCall"`
+	}
+	check(json.NewDecoder(res.Body).Decode(&body) == nil, "upstream reply")
+	return body.LastCall
 }
 
 // refusedEnvelope sends a request that Tyk routes as method, with extra

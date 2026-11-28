@@ -1,24 +1,32 @@
 // Package toolcall reads an MCP request the one way the plug-in uses it: a
 // tools/call with Parse, and any other request with ReadEnvelope.
 //
-// The upstream receives the client's original bytes and parses them with its
-// own JSON parser, which may match member names regardless of letter case or
-// drop control characters from them. A request is refused when its envelope
-// holds a member such a parser could read in place of the one the plug-in
-// read, so both read the same call.
+// A permitted call to an upstream tool reaches the upstream as Encode writes
+// it, and any other request as the client sent it. The upstream parses either
+// with its own JSON parser, which may match member names regardless of letter
+// case or drop control characters from them, and writing a request again
+// keeps such members apart. So a request is refused when it holds a member
+// such a parser could read in place of the one the plug-in read, and both
+// read the same request.
 package toolcall
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
+	"unicode"
 
 	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 )
 
 // ErrAmbiguous reports a member whose name differs from a name the gateway
 // reads only by letter case, such as "Params" or "Arguments", or whose name
-// holds a control character, such as "name\u0000".
+// holds a control character, such as "name\u0000". From Encode and
+// CheckNames, it also reports two members of one object, at any level, whose
+// names are equal under case folding.
 var ErrAmbiguous = errors.New("a member name differs from a name the gateway reads only by letter case or holds a control character")
 
 // Call is a tools/call request as the plug-in reads it.
@@ -79,6 +87,97 @@ func Parse(body []byte) (Call, error) {
 	return c, nil
 }
 
+// Encode writes a tools/call request from the strict reading, as the
+// upstream receives it when the call is permitted, so that the upstream
+// cannot read a different call: every member kept in order, each string and
+// name in its shortest escaping, and number text unchanged. It returns
+// ErrAmbiguous when CheckNames finds names an upstream could read
+// differently, and another error when body is not valid JSON. Calls the
+// plug-in answers itself reach no upstream and are not encoded.
+func Encode(body []byte) ([]byte, error) {
+	if err := CheckNames(body); err != nil {
+		return nil, err
+	}
+	// Format leaves its input as it was when it fails.
+	encoded := jsontext.Value(bytes.Clone(body))
+	if err := encoded.Format(); err != nil {
+		return nil, err
+	}
+	return encoded, nil
+}
+
+// CheckNames walks every object in a JSON value, at every level, and returns
+// ErrAmbiguous when two members of one object have names that are equal
+// under Unicode case folding, as strings.EqualFold compares them, or when a
+// member name holds a control character. A re-encoding keeps such members
+// apart, so an upstream that matches names regardless of case, or drops a
+// trailing NUL, could still read one in place of the other.
+func CheckNames(body []byte) error {
+	type frame struct {
+		object     bool
+		expectName bool
+		names      map[string]struct{}
+	}
+	var stack []*frame
+	dec := jsontext.NewDecoder(bytes.NewReader(body))
+	for {
+		tok, err := dec.ReadToken()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		kind := tok.Kind()
+		if kind == '}' || kind == ']' {
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		if n := len(stack); n > 0 && stack[n-1].object {
+			top := stack[n-1]
+			if top.expectName {
+				name := tok.String()
+				if strings.ContainsFunc(name, isControl) {
+					return ErrAmbiguous
+				}
+				key := FoldName(name)
+				if _, seen := top.names[key]; seen {
+					return ErrAmbiguous
+				}
+				top.names[key] = struct{}{}
+				top.expectName = false
+				continue
+			}
+			top.expectName = true
+		}
+		switch kind {
+		case '{':
+			stack = append(stack, &frame{object: true, expectName: true, names: map[string]struct{}{}})
+		case '[':
+			stack = append(stack, &frame{})
+		}
+	}
+}
+
+// FoldName maps a name to a key that is the same for, and only for, names
+// strings.EqualFold reports equal: each character is replaced by the
+// smallest character it folds to. Comparing keys keeps a check linear in the
+// number of names.
+func FoldName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
+}
+
+func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
+
 // Envelope is the top level of a request other than a tools/call, as the
 // plug-in reads it.
 type Envelope struct {
@@ -120,7 +219,7 @@ func ReadEnvelope(body []byte) (Envelope, error) {
 // regardless of case could read such a member in place of the known one.
 func Ambiguous(members map[string]json.RawMessage, known []string) bool {
 	for name := range members {
-		if strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		if strings.ContainsFunc(name, isControl) {
 			return true
 		}
 		for _, k := range known {

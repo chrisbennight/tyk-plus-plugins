@@ -176,10 +176,9 @@ func cutReply(w http.ResponseWriter, r *http.Request) bool {
 		// Part of the reply, then the connection drops without ending the
 		// stream.
 		stream("data: " + reply[:len(reply)/2])
-		conn, _, err := w.(http.Hijacker).Hijack()
-		if err == nil {
-			conn.Close()
-		}
+		// Aborting the handler drops the connection without ending the
+		// response.
+		panic(http.ErrAbortHandler)
 	case "cut-plain":
 		// A plain reply shorter than its declared length.
 		w.Header().Set("Content-Type", "application/json")

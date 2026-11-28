@@ -166,28 +166,31 @@ func cutReplies(k keys, path string) {
 			check(strings.HasSuffix(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n\n"), "%s: the stream did not end with a complete event: %q", cut, data)
 			messages = eventData(data)
 		}
-		if cut == "cut-before-reply" {
-			// The upstream's complete notification is passed on before the error.
-			check(len(messages) > 0 && strings.Contains(messages[0], "notifications/message"), "%s: the notification was not passed on: %q", cut, data)
-		}
-		var answers []response
-		for _, m := range messages {
-			var r response
-			check(json.Unmarshal([]byte(m), &r) == nil, "%s: unreadable message %q in %q", cut, m, data)
-			if r.Result != nil || r.Error != nil {
-				answers = append(answers, r)
-			}
-		}
-		// The last message is exactly the gateway's error for this request,
-		// with nothing else in it.
-		var last, want any
+		// The client gets exactly these messages and nothing else: the
+		// upstream's complete notification where it sent one, then the
+		// gateway's error for this request.
 		failure := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32603,"message":"Upstream reply could not be checked"}}`, id)
-		check(len(messages) > 0 && json.Unmarshal([]byte(messages[len(messages)-1]), &last) == nil && json.Unmarshal([]byte(failure), &want) == nil && reflect.DeepEqual(last, want),
-			"%s (%s): the last message is not the gateway's error: %q", cut, path, data)
-		check(len(answers) == 1 && answers[0].Error != nil && answers[0].Error.Code == -32603 &&
-			strings.Contains(answers[0].Error.Message, "could not be checked") && string(answers[0].ID) == strconv.Itoa(id),
-			"%s (%s): the client got %q", cut, path, data)
+		want := []string{failure}
+		if cut == "cut-before-reply" {
+			want = []string{`{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"working"}}`, failure}
+		}
+		check(sameMessages(messages, want), "%s (%s): the client got %q", cut, path, data)
 	}
+}
+
+// sameMessages reports whether two lists of JSON messages hold the same
+// values in the same order.
+func sameMessages(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		var g, w any
+		if json.Unmarshal([]byte(got[i]), &g) != nil || json.Unmarshal([]byte(want[i]), &w) != nil || !reflect.DeepEqual(g, w) {
+			return false
+		}
+	}
+	return true
 }
 
 // eventData returns the data of each complete event in a stream, read as the

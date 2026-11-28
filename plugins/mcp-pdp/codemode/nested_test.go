@@ -192,6 +192,90 @@ func TestNestedCallReplies(t *testing.T) {
 	}
 }
 
+// TestNestedCallAcceptsOnlyItsOwnReply checks that a reply is matched to its
+// call by ID, as MCP and JSON-RPC require, read as strictly as the rest of the
+// plug-in reads JSON: a reply that answers another call, or whose ID depends
+// on which of two spellings or copies of "id" a parser keeps, fails the call
+// without passing on the upstream's text.
+func TestNestedCallAcceptsOnlyItsOwnReply(t *testing.T) {
+	plain := func(status int, message func(id string) string) func(http.ResponseWriter, *http.Request, map[string]any) {
+		return func(w http.ResponseWriter, r *http.Request, body map[string]any) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			io.WriteString(w, message(jsonNumber(body["id"])))
+		}
+	}
+	streamed := func(message func(id string) string) func(http.ResponseWriter, *http.Request, map[string]any) {
+		return func(w http.ResponseWriter, r *http.Request, body map[string]any) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "data: "+message(jsonNumber(body["id"]))+"\n\n")
+		}
+	}
+	const other = `"codemode-r-99"`
+	for _, c := range []struct {
+		name    string
+		answer  func(http.ResponseWriter, *http.Request, map[string]any)
+		refused string
+	}{
+		{name: "error for another call", answer: plain(http.StatusOK, func(string) string {
+			return `{"jsonrpc":"2.0","id":` + other + `,"error":{"code":-32603,"message":"upstream text"}}`
+		})},
+		{name: "error for another call with an error status", answer: plain(http.StatusBadRequest, func(string) string {
+			return `{"jsonrpc":"2.0","id":` + other + `,"error":{"code":-32603,"message":"upstream text"}}`
+		})},
+		{name: "result for another call", answer: plain(http.StatusOK, func(string) string {
+			return `{"jsonrpc":"2.0","id":` + other + `,"result":{"text":"upstream text"}}`
+		})},
+		{name: "result and error together", answer: plain(http.StatusOK, func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"result":{},"error":{"code":-32603,"message":"upstream text"}}`
+		})},
+		{name: "id and ID", answer: plain(http.StatusOK, func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + other + `,"ID":` + id + `,"result":{"text":"upstream text"}}`
+		})},
+		{name: "id repeated", answer: plain(http.StatusOK, func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + other + `,"id":` + id + `,"result":{"text":"upstream text"}}`
+		})},
+		{name: "streamed error for another call", answer: streamed(func(string) string {
+			return `{"jsonrpc":"2.0","id":` + other + `,"error":{"code":-32603,"message":"upstream text"}}`
+		})},
+		{name: "streamed id and ID", answer: streamed(func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + other + `,"ID":` + id + `,"result":{"text":"upstream text"}}`
+		})},
+		{name: "streamed id repeated", answer: streamed(func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + other + `,"id":` + id + `,"result":{"text":"upstream text"}}`
+		})},
+		// JSON-RPC answers a request whose ID could not be read with a null
+		// ID, and MCP lets such an error omit it. Either is this call's error.
+		{name: "error without an ID", answer: plain(http.StatusBadRequest, func(string) string {
+			return `{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"}}`
+		}), refused: "Invalid Request"},
+		{name: "error with a null ID", answer: plain(http.StatusOK, func(string) string {
+			return `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}`
+		}), refused: "Parse error"},
+		{name: "its own error", answer: plain(http.StatusOK, func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32602,"message":"Unknown tool"}}`
+		}), refused: "Unknown tool"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			gateway, _ := newGateway(t, c.answer)
+			s := gateway.Session(Origin{Proxy: "a", Version: "2026-07-28"}, "r", 1024)
+			result, refused, err := s.Call(context.Background(), "a", "t", json.RawMessage(`{}`))
+			if c.refused != "" {
+				if err != nil || refused == nil || refused.Message != c.refused {
+					t.Fatalf("refused %+v, err %v, want %q", refused, err, c.refused)
+				}
+				return
+			}
+			if err == nil || refused != nil || result != nil {
+				t.Fatalf("result %s, refused %+v, err %v", result, refused, err)
+			}
+			if strings.Contains(err.Error(), "upstream text") {
+				t.Fatalf("the error passes on the reply: %v", err)
+			}
+		})
+	}
+}
+
 func TestNestedCallToUnknownProxy(t *testing.T) {
 	gateway, fake := newGateway(t, func(w http.ResponseWriter, r *http.Request, body map[string]any) {})
 	s := gateway.Session(Origin{Proxy: "a"}, "r", 1024)

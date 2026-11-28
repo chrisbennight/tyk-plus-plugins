@@ -15,6 +15,9 @@ import (
 	"sync"
 	"time"
 
+	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
+
 	"github.com/chrisbennight/tyk-plus-plugins/sandbox/protocol"
 )
 
@@ -322,27 +325,37 @@ func readReply(res *http.Response, id string, limit int) (json.RawMessage, *prot
 		return nil, nil, err
 	}
 	var reply struct {
-		ID     json.RawMessage `json:"id"`
-		Result json.RawMessage `json:"result"`
+		ID     jsontext.Value `json:"id"`
+		Result jsontext.Value `json:"result"`
 		Error  *struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(data, &reply) == nil {
+	// Replies are read as strictly as the rest of the plug-in reads JSON:
+	// names match exactly and a repeated name is an error, so no second
+	// spelling or copy of "id" can decide which call a reply answers.
+	if jsonv2.Unmarshal(data, &reply) == nil && (reply.Result != nil || reply.Error != nil) {
+		// A reply answers this call only if it carries this call's ID, and
+		// exactly one of a result or an error. An error may instead carry no
+		// ID or a null one, which JSON-RPC and MCP use when the request's ID
+		// could not be read. Anything else answers some other request, and
+		// its text is not passed on as this call's.
+		mine := isID(reply.ID, id)
 		switch {
-		case reply.Error != nil:
+		case reply.Result != nil && reply.Error == nil && mine:
+			return json.RawMessage(reply.Result), nil, nil
+		case reply.Error != nil && reply.Result == nil && (mine || len(reply.ID) == 0 || string(reply.ID) == "null"):
 			return nil, &protocol.Error{Code: reply.Error.Code, Message: reply.Error.Message}, nil
-		case reply.Result != nil && string(reply.ID) == jsonID(id):
-			return reply.Result, nil, nil
 		}
+		return nil, nil, errors.New("the gateway's reply did not answer the call")
 	}
 	// Tyk's own refusals, such as a missing access right, are not JSON-RPC.
 	var gateway struct {
 		Error string `json:"error"`
 	}
 	message := strings.TrimSpace(string(data))
-	if json.Unmarshal(data, &gateway) == nil && gateway.Error != "" {
+	if jsonv2.Unmarshal(data, &gateway) == nil && gateway.Error != "" {
 		message = gateway.Error
 	}
 	if res.StatusCode >= 300 {
@@ -356,7 +369,6 @@ func readReply(res *http.Response, id string, limit int) (json.RawMessage, *prot
 // event's data may span several lines, which are joined as the event-stream
 // format requires.
 func streamedReply(r io.Reader, id string, limit int) ([]byte, error) {
-	want := jsonID(id)
 	reader := bufio.NewReader(r)
 	var lines []string
 	read := 0
@@ -370,9 +382,9 @@ func streamedReply(r io.Reader, id string, limit int) ([]byte, error) {
 			data := strings.Join(lines, "\n")
 			lines = lines[:0]
 			var message struct {
-				ID json.RawMessage `json:"id"`
+				ID jsontext.Value `json:"id"`
 			}
-			if json.Unmarshal([]byte(data), &message) == nil && string(message.ID) == want {
+			if jsonv2.Unmarshal([]byte(data), &message) == nil && isID(message.ID, id) {
 				return []byte(data), nil
 			}
 		case strings.HasPrefix(line, "data:"):
@@ -387,8 +399,9 @@ func streamedReply(r io.Reader, id string, limit int) ([]byte, error) {
 	}
 }
 
-// jsonID is a request ID as it appears in a JSON-RPC message.
-func jsonID(id string) string {
-	data, _ := json.Marshal(id)
-	return string(data)
+// isID reports whether a message's ID is the string id. The ID is compared
+// by its decoded text, so it may be written with any JSON escaping.
+func isID(raw jsontext.Value, id string) bool {
+	var text string
+	return raw.Kind() == '"' && jsonv2.Unmarshal(raw, &text) == nil && text == id
 }

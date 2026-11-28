@@ -434,3 +434,39 @@ func TestGatewayURLStaysOnThisMachine(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamedRepliesAreFramedAsTheStandardDefines(t *testing.T) {
+	reply := `{"jsonrpc":"2.0","id":"c1","result":{}}`
+	for name, c := range map[string]struct {
+		stream string
+		found  bool
+	}{
+		"LF":   {"data: " + reply + "\n\n", true},
+		"CRLF": {"data: " + reply + "\r\n\r\n", true},
+		"CR":   {"data: " + reply + "\r\r", true},
+		// A data field with no colon does not break reading. It adds an
+		// empty line to the data, which JSON reads as white space, so the
+		// reply alone cannot show it was read; package sse tests the field.
+		"field without a colon": {"data: {\"jsonrpc\":\"2.0\",\ndata\ndata: \"id\":\"c1\",\"result\":{}}\n\n", true},
+		// The stream ended before the blank line that completes the event,
+		// so the event was never delivered.
+		"unended event":      {"data: " + reply + "\n", false},
+		"unended event, CR":  {"data: " + reply + "\r", false},
+		"unended line":       {"data: " + reply, false},
+		"another request ID": {"data: " + strings.Replace(reply, "c1", "c2", 1) + "\n\n", false},
+	} {
+		data, err := streamedReply(strings.NewReader(c.stream), "c1", 1024)
+		if err != nil || (data != nil) != c.found {
+			t.Errorf("%s: %q %v", name, data, err)
+		}
+	}
+	if _, err := streamedReply(strings.NewReader("data: "+reply+"\n\n"), "c1", 16); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("an event over the limit gave %v", err)
+	}
+	// readReply caps the raw bytes it reads, and a CRLF stream reaches that
+	// cap before the line count does; running out of it is still too large.
+	crlf := strings.Repeat(": keepalive\r\n", 8) + "data: " + reply + "\r\n\r\n"
+	if _, err := streamedReply(io.LimitReader(strings.NewReader(crlf), 101), "c1", 100); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("a stream cut off by the byte cap gave %v", err)
+	}
+}

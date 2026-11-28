@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	jsonv2 "github.com/go-json-experiment/json"
 )
 
 // The tools the plug-in answers on a Code Mode proxy, in the order they are
@@ -166,7 +168,7 @@ func Search(entries []Entry, query, detail string, limit int, after, version str
 	if after != "" {
 		data, err := base64.RawURLEncoding.DecodeString(after)
 		var c cursor
-		if err != nil || json.Unmarshal(data, &c) != nil || c.Version != version || c.Query != query {
+		if err != nil || jsonv2.Unmarshal(data, &c) != nil || c.Version != version || c.Query != query {
 			return nil, ErrCursor
 		}
 		resume = &c

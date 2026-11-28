@@ -23,8 +23,9 @@ type Received struct {
 	Passes           []string `json:"passes"`
 	// Digest is the SHA-256 the test plug-in reported for the body it set,
 	// and Key the probe's tag for the request.
-	Digest string `json:"digest"`
-	Key    string `json:"key"`
+	Digest   string `json:"digest"`
+	Key      string `json:"key"`
+	Received string `json:"received"`
 }
 
 func main() {
@@ -34,7 +35,8 @@ func main() {
 		body, err := io.ReadAll(r.Body)
 		got := Received{Body: string(body), ContentLength: r.ContentLength, LengthHeader: r.Header.Get("Content-Length"),
 			TransferEncoding: r.TransferEncoding, Passes: r.Header.Values("X-Forwarding-Pass"),
-			Digest: r.Header.Get("X-Forwarding-Digest"), Key: r.Header.Get("X-Forwarding-Key")}
+			Digest: r.Header.Get("X-Forwarding-Digest"), Key: r.Header.Get("X-Forwarding-Key"),
+			Received: r.Header.Get("X-Forwarding-Received")}
 		if err != nil {
 			got.ReadError = err.Error()
 		}

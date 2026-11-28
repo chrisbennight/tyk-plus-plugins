@@ -60,6 +60,7 @@ type received struct {
 	Passes           []string `json:"passes"`
 	Digest           string   `json:"digest"`
 	Key              string   `json:"key"`
+	Received         string   `json:"received"`
 }
 
 // arguments holds numbers whose text a re-encoding must keep, escapes it may
@@ -190,11 +191,14 @@ func run(id int, sent []byte, framing, reply, kind string) error {
 	if int64(len(got.Body)) != got.ContentLength && !(got.ContentLength == -1 && len(got.TransferEncoding) > 0) {
 		return fmt.Errorf("upstream got %d bytes with declared length %d", len(got.Body), got.ContentLength)
 	}
-	// The cases are named for what they do to the body's length. With
-	// tracing on, Tyk lengthens the body before the plug-in runs, so only the
-	// longer case is compared with the body sent.
-	if (kind == "shorter" && !tracing && len(got.Body) >= len(sent)) || (kind == "longer" && len(got.Body) <= len(sent)) {
-		return fmt.Errorf("case %s forwarded %d bytes for %d sent", kind, len(got.Body), len(sent))
+	// The cases are named for what they do to the length of the body the
+	// plug-in was given, which with tracing on is Tyk's rewrite.
+	given, err := strconv.Atoi(got.Received)
+	if err != nil {
+		return fmt.Errorf("plug-in did not report the length it was given: %q", got.Received)
+	}
+	if (kind == "shorter" && len(got.Body) >= given) || (kind == "longer" && len(got.Body) <= given) || (kind == "same" && len(got.Body) != given) {
+		return fmt.Errorf("case %s forwarded %d bytes for %d given to the plug-in", kind, len(got.Body), given)
 	}
 	if (kind == "shorter" || kind == "longer") && (got.ContentLength != int64(len(got.Body)) || len(got.TransferEncoding) > 0) {
 		return fmt.Errorf("replaced body not sent with its own length: length %d, transfer encoding %v", got.ContentLength, got.TransferEncoding)

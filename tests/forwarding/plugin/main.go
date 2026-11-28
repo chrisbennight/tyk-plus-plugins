@@ -14,7 +14,9 @@
 // Each run of the hook adds the request's path to X-Forwarding-Pass, so the
 // tests can see how often Tyk runs a post plug-in for one MCP request, and
 // sets X-Forwarding-Digest to the SHA-256 of the body it leaves on the
-// request, so the tests can check the upstream received exactly those bytes.
+// request, so the tests can check the upstream received exactly those bytes,
+// and X-Forwarding-Received to the length of the body it was given, which
+// with tracing on is Tyk's rewrite rather than the client's body.
 package main
 
 import (
@@ -36,6 +38,7 @@ func Rewrite(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unreadable body", http.StatusBadRequest)
 		return
 	}
+	r.Header.Set("X-Forwarding-Received", strconv.Itoa(len(body)))
 	out := jsontext.Value(bytes.Clone(body))
 	switch r.Header.Get("X-Forwarding-Case") {
 	case "shorter", "stale":

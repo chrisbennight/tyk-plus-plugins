@@ -1,52 +1,65 @@
 package growth
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 )
 
-// recorder reports whether Linear failed, without failing the test.
+// recorder keeps Linear's failures without failing the test.
 type recorder struct {
 	testing.TB
-	failed bool
+	failures []string
 }
 
-func (r *recorder) Errorf(string, ...any) { r.failed = true }
+func (r *recorder) Errorf(format string, args ...any) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+}
 
-var sink []byte
+var (
+	sink []byte
+	spin uint64
+)
 
+// Each case names the failure Linear must report, by a word of its message,
+// or "" when it must report none; work allocating quadratically may also be
+// reported as slow.
 func TestLinear(t *testing.T) {
 	cases := []struct {
-		name string
-		work func(n int)
-		fail bool
+		name, want string
+		work       func(n int)
 	}{
-		// Allocating in proportion to n.
-		{"linear", func(n int) {
-			for range n {
-				sink = make([]byte, 16<<10)
+		// Allocating and working in proportion to n.
+		{"linear", "", func(n int) {
+			var total uint64
+			for i := range n * 1000 {
+				total += uint64(i)
 			}
-		}, false},
+			spin = total
+			sink = make([]byte, 64*n)
+		}},
 		// Allocating in proportion to the square of n.
-		{"quadratic allocation", func(n int) {
+		{"quadratic allocation", "allocated", func(n int) {
 			for i := range n {
-				sink = make([]byte, 64*i)
+				sink = make([]byte, i)
 			}
-		}, true},
+		}},
 		// Working in proportion to the square of n without allocating.
-		{"quadratic time", func(n int) {
-			total := 0
+		{"quadratic time", "took", func(n int) {
+			var total uint64
 			for i := range n * n {
-				total += i
+				total += uint64(i)
 			}
-			sink = sink[:min(total, 0)]
-		}, true},
+			spin = total
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			r := &recorder{TB: t}
 			Linear(r, 2000, func(n int) func() { return func() { c.work(n) } })
-			if r.failed != c.fail {
-				t.Errorf("failed %v, want %v", r.failed, c.fail)
+			got := strings.Join(r.failures, "; ")
+			if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) || c.want == "took" && strings.Contains(got, "allocated") {
+				t.Errorf("failures %q, want one mentioning %q", got, c.want)
 			}
 		})
 	}

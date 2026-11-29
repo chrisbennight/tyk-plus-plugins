@@ -313,15 +313,23 @@ func TestReferenceLoopIsOpen(t *testing.T) {
 // Schemas nested deeper than maxDepth are left open below that depth, with
 // a warning, so a deeply nested definition stays cheap to compile.
 func TestDeepSchemaIsBounded(t *testing.T) {
+	nested := func(depth int) []byte {
+		return []byte(`{"type": "object", "properties": {"a": ` + strings.Repeat(`{"type": "object", "properties": {"a": `, depth) + `{}` + strings.Repeat(`}}`, depth) + `}}`)
+	}
 	const depth = 3000
-	schema := `{"type": "object", "properties": {"a": ` + strings.Repeat(`{"type": "object", "properties": {"a": `, depth) + `{}` + strings.Repeat(`}}`, depth) + `}}`
-	shape, warnings := Compile([]byte(schema), false)
+	shape, warnings := Compile(nested(depth), false)
 	if len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "nests more than") {
 		t.Fatalf("warnings %v", warnings)
 	}
 	if got := shape.Undeclared([]byte(`{"z": 1}`)); !strings.Contains(got, `"z"`) {
 		t.Errorf("the top level is no longer closed: %q", got)
 	}
+	// The schema is still read in full below the depth limit, in work
+	// proportional to its size.
+	growth.Linear(t, depth/4, func(depth int) func() {
+		schema := nested(depth)
+		return func() { Compile(schema, false) }
+	})
 }
 
 // A null "properties" is not a declaration: the object stays open, with a

@@ -39,7 +39,11 @@ func Linear(t testing.TB, n int, setup func(n int) func()) {
 	}
 	smallBytes, smallTime := measure(n)
 	largeBytes, largeTime := measure(4 * n)
-	if largeBytes > 8*smallBytes {
+	// The runtime allocates a little on its own, notably under the race
+	// detector, so work that allocates nothing is not held to a ratio of
+	// zero.
+	const runtimeBytes = 16 << 10
+	if largeBytes > 8*smallBytes+runtimeBytes {
 		t.Errorf("four times the input allocated %d bytes rather than %d", largeBytes, smallBytes)
 	}
 	if largeTime > 10*smallTime {

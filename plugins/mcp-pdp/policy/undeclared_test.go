@@ -39,7 +39,7 @@ func TestDecideRefusesUndeclaredArguments(t *testing.T) {
 		}
 	}
 	if got := s.UndeclaredArguments("p", "search", []byte(`{"query": "x", "team_ids": [1]}`)); got !=
-		"Arguments the tool does not declare: team_ids. Arguments it accepts: filter, query." {
+		`Arguments the tool does not declare: "team_ids". Arguments it accepts: "filter", "query".` {
 		t.Errorf("message %q", got)
 	}
 }

@@ -32,10 +32,10 @@ func TestUndeclared(t *testing.T) {
 	}
 	for args, want := range map[string]string{
 		`{"count": 1}`:                            "",
-		`{"count": 1, "Count": 2}`:                "Arguments the tool does not declare: Count. Arguments it accepts: address, count, env, items, labels, metadata, options, strict.",
-		`{"options": {"mode": "a", "Mode": "b"}}`: "Arguments the tool does not declare in options: Mode. Arguments it accepts in options: mode, verbose.",
-		`{"extra": 1, "options": {"z": 1}}`: "Arguments the tool does not declare: extra. Arguments it accepts: address, count, env, items, labels, metadata, options, strict. " +
-			"Arguments the tool does not declare in options: z. Arguments it accepts in options: mode, verbose.",
+		`{"count": 1, "Count": 2}`:                "Arguments the tool does not declare: \"Count\". Arguments it accepts: \"address\", \"count\", \"env\", \"items\", \"labels\", \"metadata\", \"options\", \"strict\".",
+		`{"options": {"mode": "a", "Mode": "b"}}`: "Arguments the tool does not declare in \"options\": \"Mode\". Arguments it accepts in \"options\": \"mode\", \"verbose\".",
+		`{"extra": 1, "options": {"z": 1}}`: "Arguments the tool does not declare in \"options\": \"z\". Arguments it accepts in \"options\": \"mode\", \"verbose\". " +
+			"Arguments the tool does not declare: \"extra\". Arguments it accepts: \"address\", \"count\", \"env\", \"items\", \"labels\", \"metadata\", \"options\", \"strict\".",
 		// A map whose keys the author left free stays open.
 		`{"metadata": {"anything": 1}}`: "",
 		// An object whose additionalProperties is a schema allows more.
@@ -43,7 +43,7 @@ func TestUndeclared(t *testing.T) {
 		// Arrays are not followed: only chains of "properties" keys are.
 		`{"items": [{"k": 1, "other": 2}]}`: "",
 		// A $ref within the schema is followed.
-		`{"address": {"city": "x", "zip": "y"}}`: "Arguments the tool does not declare in address: zip. Arguments it accepts in address: city.",
+		`{"address": {"city": "x", "zip": "y"}}`: "Arguments the tool does not declare in \"address\": \"zip\". Arguments it accepts in \"address\": \"city\".",
 		// Objects with patternProperties stay open: JSON Schema patterns are
 		// ECMA-262 expressions, which Go's regexp does not match the same way.
 		`{"env": {"X_A": 1}}`: "",
@@ -65,7 +65,7 @@ func TestUndeclaredOptedOut(t *testing.T) {
 	for args, want := range map[string]string{
 		`{"count": 1, "extra": 2}`:             "",
 		`{"options": {"z": 1}}`:                "",
-		`{"strict": {"x": 1, "y": 2}}`:         "Arguments the tool does not declare in strict: y. Arguments it accepts in strict: x.",
+		`{"strict": {"x": 1, "y": 2}}`:         "Arguments the tool does not declare in \"strict\": \"y\". Arguments it accepts in \"strict\": \"x\".",
 		`{"address": {"city": "x", "zip": 1}}`: "",
 	} {
 		if got := shape.Undeclared([]byte(args)); got != want {
@@ -115,8 +115,8 @@ func TestRecursiveReference(t *testing.T) {
 		t.Fatalf("warnings %v", warnings)
 	}
 	if got := shape.Undeclared([]byte(`{"node": {"name": "a", "x": 1, "child": {"name": "b", "y": 2}}}`)); got !=
-		"Arguments the tool does not declare in node: x. Arguments it accepts in node: child, name. "+
-			"Arguments the tool does not declare in node.child: y. Arguments it accepts in node.child: child, name." {
+		"Arguments the tool does not declare in \"node\".\"child\": \"y\". Arguments it accepts in \"node\".\"child\": \"child\", \"name\". "+
+			"Arguments the tool does not declare in \"node\": \"x\". Arguments it accepts in \"node\": \"child\", \"name\"." {
 		t.Errorf("got %q", got)
 	}
 }
@@ -128,7 +128,7 @@ func TestReferencePointerEscapes(t *testing.T) {
 	if len(warnings) != 0 {
 		t.Fatalf("warnings %v", warnings)
 	}
-	if got := shape.Undeclared([]byte(`{"o": {"z": 1}}`)); !strings.Contains(got, "in o: z.") {
+	if got := shape.Undeclared([]byte(`{"o": {"z": 1}}`)); !strings.Contains(got, `in "o": "z".`) {
 		t.Errorf("got %q", got)
 	}
 }
@@ -144,7 +144,7 @@ func TestReferenceFragments(t *testing.T) {
 		if len(warnings) != 0 {
 			t.Errorf("%s: warnings %v", c.schema, warnings)
 		}
-		if got := shape.Undeclared([]byte(c.args)); !strings.Contains(got, "in o: z.") {
+		if got := shape.Undeclared([]byte(c.args)); !strings.Contains(got, `in "o": "z".`) {
 			t.Errorf("%s: got %q", c.schema, got)
 		}
 	}
@@ -175,7 +175,7 @@ func TestSharedReferencesCompileOnce(t *testing.T) {
 	}()
 	select {
 	case shape := <-done:
-		if got := shape.Undeclared([]byte(`{"root": {"a": {"b": {"x": 1}}}}`)); !strings.Contains(got, "in root.a.b: x.") {
+		if got := shape.Undeclared([]byte(`{"root": {"a": {"b": {"x": 1}}}}`)); !strings.Contains(got, `in "root"."a"."b": "x".`) {
 			t.Errorf("got %q", got)
 		}
 	case <-time.After(5 * time.Second):
@@ -192,8 +192,8 @@ func TestMutualRecursionIsClosedInEveryOrder(t *testing.T) {
 		t.Fatalf("warnings %v", warnings)
 	}
 	for args, want := range map[string]string{
-		`{"a": {"b": {"a": {"z": 1}}}}`: "in a.b.a: z.",
-		`{"b": {"a": {"b": {"z": 1}}}}`: "in b.a.b: z.",
+		`{"a": {"b": {"a": {"z": 1}}}}`: `in "a"."b"."a": "z".`,
+		`{"b": {"a": {"b": {"z": 1}}}}`: `in "b"."a"."b": "z".`,
 	} {
 		if got := shape.Undeclared([]byte(args)); !strings.Contains(got, want) {
 			t.Errorf("%s: got %q", args, got)
@@ -231,7 +231,21 @@ func TestRefusalIsBounded(t *testing.T) {
 	if time.Since(start) > 5*time.Second {
 		t.Fatalf("checking %d nested objects took %v", depth, time.Since(start))
 	}
-	if len(got) > 4096 || !strings.Contains(got, "more objects carry arguments the tool does not declare") || !strings.Contains(got, " and 481 more") {
+	if len(got) > 32<<10 || !strings.Contains(got, "Further arguments were not checked.") || !strings.Contains(got, " and 481 more") || !strings.Contains(got, `in ….`) {
 		t.Fatalf("message of %d bytes: %.300s", len(got), got)
+	}
+}
+
+// A reference that only names another reference is an alias: every alias
+// shares the final schema's object, so a recursive schema reached through
+// one is closed too.
+func TestReferenceAliasesShareTheirTarget(t *testing.T) {
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {"x": {"$ref": "#/$defs/A"}},
+	  "$defs": {"A": {"$ref": "#/$defs/B"}, "B": {"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}}}}}`), false)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings %v", warnings)
+	}
+	if got := shape.Undeclared([]byte(`{"x": {"a": {"a": {"z": 1}}}}`)); !strings.Contains(got, `in "x"."a"."a": "z".`) {
+		t.Errorf("got %q", got)
 	}
 }

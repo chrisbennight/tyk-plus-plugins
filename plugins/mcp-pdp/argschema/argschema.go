@@ -19,7 +19,7 @@
 // resource started by a nested "$id". A "$ref" to a JSON Pointer within the
 // same schema is followed, so that nested models placed under "$defs", as
 // Pydantic writes them, are closed too. Each reference target is compiled
-// once and shared, so compiling is linear in the size of the schema.
+// once and shared, however many properties refer to it.
 package argschema
 
 import (
@@ -89,8 +89,10 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 // Limits on a refusal message, so that a call cannot make the gateway build
 // a message larger than a few kilobytes, however many objects it repeats.
 const (
-	maxFindings = 5
-	maxNames    = 20
+	maxFindings  = 5
+	maxNames     = 20
+	maxNameBytes = 64
+	maxPathNames = 8
 )
 
 type compiler struct {
@@ -141,6 +143,10 @@ func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool
 			c.warn(path, "the reference %q is not within this schema, so the object is left open", ref)
 			return nil
 		}
+		// A target that is itself only a reference is an alias: follow the
+		// chain to the schema it ends at, so every alias shares that schema's
+		// object, and no object is ever copied from one still being read.
+		target, ref, ok := c.final(ref)
 		if o, seen := c.refs[ref]; seen {
 			return o
 		}
@@ -149,7 +155,6 @@ func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool
 		// declared members and is not closed, so it refuses nothing.
 		o := &object{properties: map[string]*object{}}
 		c.refs[ref] = o
-		target, ok := c.resolve(ref)
 		if !ok {
 			c.warn(ref, "the reference does not name a schema this gateway can follow, so the object is left open")
 			return o
@@ -196,6 +201,33 @@ func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool
 		o.properties[name] = c.walk(sub, join(path, name), false)
 	}
 	return o
+}
+
+// final follows ref, and then any chain of schemas that hold only another
+// reference within this schema, to the schema the chain ends at. It returns
+// that schema and the reference naming it, or ok false when a step cannot be
+// followed or the chain loops.
+func (c *compiler) final(ref string) (target map[string]jsontext.Value, last string, ok bool) {
+	seen := map[string]bool{}
+	for {
+		if seen[ref] {
+			return nil, ref, false
+		}
+		seen[ref] = true
+		target, ok = c.resolve(ref)
+		if !ok {
+			return nil, ref, false
+		}
+		raw, isRef := target["$ref"]
+		if !isRef || len(target) != 1 {
+			return target, ref, true
+		}
+		var next string
+		if jsonv2.Unmarshal(raw, &next) != nil || !strings.HasPrefix(next, "#/") {
+			return target, ref, true
+		}
+		ref = next
+	}
 }
 
 // resolve follows a URI fragment holding a JSON Pointer (RFC 6901) from the
@@ -246,30 +278,43 @@ func (c *compiler) resolve(ref string) (map[string]jsontext.Value, bool) {
 // tool does not declare, in the objects the gateway closes, and the members
 // each such object accepts. It returns "" when there are none, including
 // when arguments are not a JSON object, which the upstream checks itself.
-// The message depends only on the call and the schema, so the same call
-// always gets the same message. It reads the arguments once, and its
-// length is bounded whatever the call.
+//
+// It reads the arguments once and stops at the maxFindings-th object with
+// undeclared members, so its time and memory are bounded by the size of the
+// call and its message by the limits below. Objects are reported in the
+// order they end in the call, so the same call always gets the same message.
 func (s *Shape) Undeclared(arguments json.RawMessage) string {
 	if s == nil || s.root == nil {
 		return ""
 	}
 	type frame struct {
-		object     *object
-		path       string
-		order      int
+		object *object
+		parent *frame
+		name   string
+		// undeclared holds the first maxNames undeclared names, and count
+		// all of them.
 		undeclared []string
+		count      int
 	}
-	type finding struct {
-		order int
-		text  string
+	// path names an object by at most its last maxPathNames members.
+	path := func(f *frame) string {
+		var parts []string
+		for ; f.parent != nil; f = f.parent {
+			if len(parts) == maxPathNames {
+				parts = append(parts, "…")
+				break
+			}
+			parts = append(parts, quote(f.name))
+		}
+		slices.Reverse(parts)
+		return strings.Join(parts, ".")
 	}
 	dec := jsontext.NewDecoder(bytes.NewReader(arguments))
 	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
 		return ""
 	}
 	stack := []*frame{{object: s.root}}
-	var findings []finding
-	order := 0
+	var findings []string
 	for len(stack) > 0 {
 		top := stack[len(stack)-1]
 		tok, err := dec.ReadToken()
@@ -278,47 +323,41 @@ func (s *Shape) Undeclared(arguments json.RawMessage) string {
 		}
 		if tok.Kind() == '}' {
 			stack = stack[:len(stack)-1]
-			if len(top.undeclared) > 0 {
-				findings = append(findings, finding{top.order, top.object.describe(top.path, top.undeclared)})
+			if top.count > 0 {
+				findings = append(findings, top.object.describe(path(top), top.undeclared, top.count))
+				if len(findings) == maxFindings {
+					findings = append(findings, "Further arguments were not checked.")
+					break
+				}
 			}
 			continue
 		}
 		name := tok.String()
 		child, declared := top.object.properties[name]
 		if !declared && top.object.closed {
-			top.undeclared = append(top.undeclared, name)
+			if top.count < maxNames {
+				top.undeclared = append(top.undeclared, name)
+			}
+			top.count++
 		}
 		if child != nil && dec.PeekKind() == '{' {
 			if _, err := dec.ReadToken(); err != nil {
 				return ""
 			}
-			order++
-			stack = append(stack, &frame{object: child, path: join(top.path, name), order: order})
+			stack = append(stack, &frame{object: child, parent: top, name: name})
 			continue
 		}
 		if dec.SkipValue() != nil {
 			return ""
 		}
 	}
-	if len(findings) == 0 {
-		return ""
-	}
-	// Each object's finding comes before those of the objects inside it.
-	slices.SortFunc(findings, func(a, b finding) int { return a.order - b.order })
-	texts := make([]string, 0, maxFindings+1)
-	for i, f := range findings {
-		if i == maxFindings {
-			texts = append(texts, fmt.Sprintf("%d more objects carry arguments the tool does not declare.", len(findings)-maxFindings))
-			break
-		}
-		texts = append(texts, f.text)
-	}
-	return strings.Join(texts, " ")
+	return strings.Join(findings, " ")
 }
 
-// describe writes one object's finding, with at most maxNames names in each
-// list.
-func (o *object) describe(path string, undeclared []string) string {
+// describe writes one object's finding: at most maxNames names in each
+// list, each quoted and cut to maxNameBytes, so names holding punctuation
+// cannot be read as several names or a different path.
+func (o *object) describe(path string, undeclared []string, count int) string {
 	where := ""
 	if path != "" {
 		where = " in " + path
@@ -326,16 +365,31 @@ func (o *object) describe(path string, undeclared []string) string {
 	slices.Sort(undeclared)
 	accepted := "none"
 	if len(o.accepted) > 0 {
-		accepted = names(o.accepted)
+		accepted = names(o.accepted, len(o.accepted))
 	}
-	return fmt.Sprintf("Arguments the tool does not declare%s: %s. Arguments it accepts%s: %s.", where, names(undeclared), where, accepted)
+	return fmt.Sprintf("Arguments the tool does not declare%s: %s. Arguments it accepts%s: %s.", where, names(undeclared, count), where, accepted)
 }
 
-func names(list []string) string {
-	if len(list) <= maxNames {
-		return strings.Join(list, ", ")
+// names quotes up to maxNames names, noting how many of count are left out.
+func names(list []string, count int) string {
+	shown := list[:min(len(list), maxNames)]
+	quoted := make([]string, len(shown))
+	for i, n := range shown {
+		quoted[i] = quote(n)
 	}
-	return strings.Join(list[:maxNames], ", ") + fmt.Sprintf(" and %d more", len(list)-maxNames)
+	text := strings.Join(quoted, ", ")
+	if count > len(shown) {
+		text += fmt.Sprintf(" and %d more", count-len(shown))
+	}
+	return text
+}
+
+// quote writes a name as a JSON string, cut to maxNameBytes.
+func quote(name string) string {
+	if len(name) > maxNameBytes {
+		name = strings.ToValidUTF8(name[:maxNameBytes], "") + "…"
+	}
+	return strconv.Quote(name)
 }
 
 func join(path, name string) string {

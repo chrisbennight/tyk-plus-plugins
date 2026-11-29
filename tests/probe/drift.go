@@ -70,7 +70,7 @@ func driftSuite(k keys, version string) {
 	call(c, k.support, "lookup", args("count", 1), "found")
 	// A member the approved definition does not declare is refused before
 	// the upstream, with a result the model can act on.
-	undeclaredCall(c, k.support, "lookup", args("count", 1, "extra", 2), "Arguments the tool does not declare: extra. Arguments it accepts: count.")
+	undeclaredCall(c, k.support, "lookup", args("count", 1, "extra", 2), `Arguments the tool does not declare: "extra". Arguments it accepts: "count".`)
 	changed := call(c, k.operator, "change", args("count", 2))
 	unknown := call(c, k.operator, "unknown", args("count", 2))
 	check(sameRefusal(changed, unknown), "%s: changed %v, unknown %v", version, changed, unknown)

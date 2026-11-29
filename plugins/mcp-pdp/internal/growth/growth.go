@@ -60,9 +60,11 @@ func Linear(t testing.TB, n int, setup func(n int) func()) {
 }
 
 // measure runs work the given number of times and returns the bytes it
-// allocated and the CPU time the process used meanwhile. It first collects
-// garbage left by earlier work, so the collector's background work for that
-// garbage is not counted against this run.
+// allocated and the CPU time the process used meanwhile. It collects
+// garbage before the work, so leftover garbage from earlier work is not
+// counted, and again before it stops the clock, so each measurement pays
+// for collecting all of its own garbage whether or not the work itself
+// crossed the collector's trigger.
 func measure(t testing.TB, work func(), repeats int) (uint64, time.Duration) {
 	t.Helper()
 	runtime.GC()
@@ -72,6 +74,7 @@ func measure(t testing.TB, work func(), repeats int) (uint64, time.Duration) {
 	for range repeats {
 		work()
 	}
+	runtime.GC()
 	used := cpuTime(t) - start
 	runtime.ReadMemStats(&after)
 	return after.TotalAlloc - before.TotalAlloc, used

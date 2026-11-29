@@ -1,0 +1,11 @@
+{
+  "name": "test-upstream-ts",
+  "private": true,
+  "type": "module",
+  "description": "A test upstream built with the official MCP TypeScript SDK.",
+  "dependencies": {
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "4.6.7"
+  }
+}

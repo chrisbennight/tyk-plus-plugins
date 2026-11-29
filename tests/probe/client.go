@@ -152,7 +152,7 @@ func connectAt(url string, cred credential, version string) *conn {
 		Instructions    *string               `json:"instructions"`
 	}
 	check(r.Status == http.StatusOK && r.Error == nil && json.Unmarshal(r.Result, &initialized) == nil &&
-		initialized.ServerInfo.Name == "test-upstream" && initialized.ProtocolVersion == olderProtocol, "initialize failed: %v", r)
+		initialized.ServerInfo.Name == upstreamName() && initialized.ProtocolVersion == olderProtocol, "initialize failed: %v", r)
 	c.setInstructions(initialized.Instructions)
 	c.notify(cred, "notifications/initialized")
 	return c
@@ -188,12 +188,20 @@ func (c *conn) params(params map[string]any) map[string]any {
 	if c.version != newerProtocol {
 		return params
 	}
-	out := map[string]any{"_meta": map[string]any{
+	meta := map[string]any{
 		"io.modelcontextprotocol/protocolVersion":    newerProtocol,
 		"io.modelcontextprotocol/clientCapabilities": map[string]any{},
 		"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "probe", "version": "1"},
-	}}
+	}
+	out := map[string]any{"_meta": meta}
 	for k, v := range params {
+		if extra, ok := v.(map[string]any); ok && k == "_meta" {
+			// The caller's own _meta keys join the protocol's.
+			for mk, mv := range extra {
+				meta[mk] = mv
+			}
+			continue
+		}
 		out[k] = v
 	}
 	return out

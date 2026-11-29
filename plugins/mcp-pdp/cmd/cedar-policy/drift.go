@@ -261,6 +261,13 @@ func driftShow(out io.Writer, review *drift.Review, f driftFlags, fingerprint st
 		b.WriteString("Gateways have since seen the upstream declare a different definition.\n")
 	}
 	writeCounts(&b, invisible, lookAlike)
+	notes, refusal := policy.ReviewDefinition(f.tool, entry.Definition)
+	if refusal != nil {
+		fmt.Fprintf(&b, "Cannot be approved: %s\n", driftreview.ShownName(refusal.Error()))
+	}
+	for _, note := range notes {
+		fmt.Fprintf(&b, "Warning: %s; the gateway refuses any call that sends more than one of them.\n", driftreview.ShownName(note))
+	}
 	if !isApproved {
 		hints, err := driftreview.RenameHints(review, view, f.proxy, entry)
 		if err != nil {
@@ -361,9 +368,16 @@ func driftApproveAll(out io.Writer, review *drift.Review, f driftFlags, now func
 		// upstream has since withdrawn may be adopted too, but gateways list
 		// only tools the upstream declares, so its definition reaches clients
 		// only if the upstream declares exactly that definition again.
-		if t.Latest {
-			decisions = append(decisions, driftreview.Decision{Proxy: f.proxy, Tool: t.Entry.Tool, Fingerprint: t.Entry.Fingerprint, Definition: t.Entry.Definition, Approve: true})
+		if !t.Latest {
+			continue
 		}
+		// A tool no review may approve stays waiting until a reviewer
+		// rejects it, so it does not hold up the rest.
+		if err := policy.Unapprovable(t.Entry.Tool, t.Entry.Definition); err != nil {
+			fmt.Fprintf(out, "Skipped: %s: %s\n", driftreview.ShownName(t.Entry.Tool), driftreview.ShownName(err.Error()))
+			continue
+		}
+		decisions = append(decisions, driftreview.Decision{Proxy: f.proxy, Tool: t.Entry.Tool, Fingerprint: t.Entry.Fingerprint, Definition: t.Entry.Definition, Approve: true})
 	}
 	// Instructions reach clients as text, so approving all adopts them only
 	// when there is nothing to choose: the proxy has no approved text yet and

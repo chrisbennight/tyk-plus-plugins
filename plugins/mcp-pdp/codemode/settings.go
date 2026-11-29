@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
 	"github.com/chrisbennight/tyk-plus-plugins/sandbox/protocol"
 )
 
@@ -25,7 +26,7 @@ const ExecuteTool = "codemode.execute"
 
 // ToolPrefix starts the name of every Code Mode tool. Programs cannot call
 // these tools.
-const ToolPrefix = "codemode."
+const ToolPrefix = toolcall.ReservedPrefix
 
 // startAllowance is the time a sandbox host may take to start a run, beyond
 // the run time itself. It matches the sandbox service's own allowance.

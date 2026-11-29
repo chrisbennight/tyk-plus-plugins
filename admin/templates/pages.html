@@ -95,7 +95,7 @@
       <td>{{if .Instructions}}<a href="{{$.Base}}/change?proxy={{$.Content.Proxy}}&instructions=1&fp={{.Fingerprint}}">Instructions</a>{{else}}<a href="{{$.Base}}/change?proxy={{$.Content.Proxy}}&tool={{.Tool}}&fp={{.Fingerprint}}">{{.Shown}}</a>{{end}}</td>
       <td>{{.Kind}}</td>
       <td>{{.State}}</td>
-      <td>{{range .Flags}}<span class="flag" title="{{.Detail}}">{{.Name}}</span> {{else}}none{{end}}</td>
+      <td>{{if .Refusal}}<span class="flag" title="{{.Refusal}}">cannot be approved</span> {{end}}{{range .Flags}}<span class="flag" title="{{.Detail}}">{{.Name}}</span> {{else}}{{if not .Refusal}}none{{end}}{{end}}</td>
       <td>{{when .FirstSeen}} on {{.Gateway}}</td>
       <td><code>{{short .Fingerprint}}</code></td>
     </tr>
@@ -124,8 +124,9 @@
 </dl>
 {{if .Approved}}<p class="notice">The active set already approves this.</p>{{end}}
 {{if .Rejected}}<p class="notice">The active set already rejects this.</p>{{end}}
-{{if .NotDeclared}}<p class="warning">No gateway has seen the upstream declare this tool, so this definition cannot be approved yet: it may have been queued before the upstream changed. It can be approved once a gateway lists the tool, and it can be rejected now.</p>{{end}}
-{{if .Superseded}}<p class="warning">Gateways have since seen the upstream declare a different definition, so this one cannot be approved: it would not release calls, and could refuse calls that work now. It can still be rejected.</p>{{end}}
+{{if and .NotDeclared (not .Refusal)}}<p class="warning">No gateway has seen the upstream declare this tool, so this definition cannot be approved yet: it may have been queued before the upstream changed. It can be approved once a gateway lists the tool, and it can be rejected now.</p>{{end}}
+{{if .Refusal}}<p class="warning">This cannot be approved: {{.Refusal}}. It can be rejected.</p>{{end}}
+{{if and .Superseded (not .Refusal)}}<p class="warning">Gateways have since seen the upstream declare a different definition, so this one cannot be approved: it would not release calls, and could refuse calls that work now. It can still be rejected.</p>{{end}}
 {{if .Invisible}}<p class="warning">Contains {{.Invisible}} invisible character(s), written as ⟨U+XXXX⟩.</p>{{end}}
 {{if .LookAlike}}<p class="warning">Contains {{.LookAlike}} look-alike character(s), each followed by ⟨U+XXXX⟩.</p>{{end}}
 {{if .Flags}}<div class="warning"><p>Worth a closer look. These flags are hints only: text without them can still be harmful.</p><ul>{{range .Flags}}<li><strong>{{.Name}}</strong>: {{.Detail}}</li>{{end}}</ul></div>{{end}}
@@ -138,12 +139,12 @@
 </div>
 {{end}}
 {{if .TooLarge}}
-<p class="warning">This {{if .Instructions}}text{{else}}definition{{end}} is too large to review here. Review it with <code>cedar-policy drift show</code>, and approve it there if you accept it. It can be rejected here.</p>
+<p class="warning">This {{if .Instructions}}text{{else}}definition{{end}} is too large to review here. Review it with <code>cedar-policy drift show</code>{{if not .Refusal}}, and approve it there if you accept it{{end}}. It can be rejected here.</p>
 {{else if or .Full (not .Long)}}
 <h2>{{if .Instructions}}Full text{{else}}Full definition{{end}}</h2>
 <pre class="definition">{{.Definition}}</pre>
 {{else}}
-<p><a href="{{$.Base}}/change?proxy={{.Proxy}}{{if .Instructions}}&instructions=1{{else}}&tool={{.Tool}}{{end}}&fp={{.Fingerprint}}&full=1">Open the full {{if .Instructions}}text{{else}}definition{{end}}</a>. It is long, so it must be opened before it can be approved.</p>
+<p><a href="{{$.Base}}/change?proxy={{.Proxy}}{{if .Instructions}}&instructions=1{{else}}&tool={{.Tool}}{{end}}&fp={{.Fingerprint}}&full=1">Open the full {{if .Instructions}}text{{else}}definition{{end}}</a>.{{if not .Refusal}} It is long, so it must be opened before it can be approved.{{end}}</p>
 {{end}}
 {{if $.Reviewer}}
 <h2>Decision</h2>
@@ -156,7 +157,7 @@
   <input type="hidden" name="base" value="{{.Base}}">
   <input type="hidden" name="promoted" value="{{.Promoted}}">
   {{if .Full}}<input type="hidden" name="full" value="1">{{end}}
-  {{if .TooLarge}}<button type="submit" name="action" value="approve" disabled>Approve (too large to review here)</button>{{else if .Superseded}}<button type="submit" name="action" value="approve" disabled>Approve (superseded)</button>{{else if .NotDeclared}}<button type="submit" name="action" value="approve" disabled>Approve (not declared yet)</button>{{else if or .Full (not .Long)}}<button type="submit" name="action" value="approve">Approve this {{if .Instructions}}text{{else}}definition{{end}}</button>{{else}}<button type="submit" name="action" value="approve" disabled>Approve (open the full text first)</button>{{end}}
+  {{if .Refusal}}<button type="submit" name="action" value="approve" disabled>Approve (cannot be approved)</button>{{else if .TooLarge}}<button type="submit" name="action" value="approve" disabled>Approve (too large to review here)</button>{{else if .Superseded}}<button type="submit" name="action" value="approve" disabled>Approve (superseded)</button>{{else if .NotDeclared}}<button type="submit" name="action" value="approve" disabled>Approve (not declared yet)</button>{{else if or .Full (not .Long)}}<button type="submit" name="action" value="approve">Approve this {{if .Instructions}}text{{else}}definition{{end}}</button>{{else}}<button type="submit" name="action" value="approve" disabled>Approve (open the full text first)</button>{{end}}
   <button type="submit" name="action" value="reject" class="secondary">Reject</button>
 </form>
 {{end}}
@@ -226,7 +227,7 @@
 <button type="submit">{{if eq .Action "approve"}}Approve{{else}}Reject{{end}}</button>
 <a href="{{$.Base}}/queue?proxy={{.Proxy}}">Cancel</a>
 </form>
-{{else}}<p>Nothing selected is still waiting. <a href="{{$.Base}}/queue?proxy={{.Proxy}}">Back to the queue</a></p>{{end}}
+{{else}}<p>Nothing selected can be decided this way{{if .Skipped}}, for the reasons above{{end}}. <a href="{{$.Base}}/queue?proxy={{.Proxy}}">Back to the queue</a></p>{{end}}
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "history"}}{{template "head" .}}{{with .Content}}

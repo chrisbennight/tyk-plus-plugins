@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -257,7 +258,18 @@ func TestSharedDefaultCheckIsBounded(t *testing.T) {
 	}
 	value := `"` + strings.Repeat("x", 60<<10) + `"`
 	schema := `{"type": "object", "properties": {` + props.String() + `"x": {}}, "$defs": {"Big": {"type": "string", "default": ` + value + `}}}`
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	_, warnings := Compile([]byte(schema), false)
+	runtime.ReadMemStats(&after)
+	// Checking the budget's worth of defaults allocates a few hundred times
+	// the schema's size, since the validator compiles the schema once.
+	// Checking every member's copy of the default, as happens when a check
+	// runs before the budget is consulted, allocates thousands of times its
+	// size.
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1000*uint64(len(schema)) {
+		t.Errorf("compiling a %d-byte schema allocated %d bytes", len(schema), allocated)
+	}
 	unchecked := 0
 	for _, w := range warnings {
 		// Warnings past the first few are summed into one, without a path.

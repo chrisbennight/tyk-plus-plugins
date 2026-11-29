@@ -32,7 +32,7 @@ func TestLinear(t *testing.T) {
 		// Allocating and working in proportion to n.
 		{"linear", "", func(n int) {
 			var total uint64
-			for i := range n * 1000 {
+			for i := range n * 10000 {
 				total += uint64(i)
 			}
 			spin = total

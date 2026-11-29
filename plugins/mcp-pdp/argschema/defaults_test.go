@@ -332,3 +332,47 @@ func TestFillWorkIsLinear(t *testing.T) {
 		}
 	})
 }
+
+// A default whose Mcp-Param headers would pass the limits the gateway sends
+// is still filled in, so rules decide on the value an upstream applying the
+// same default would use, and the reviewer is warned that a call leaving it
+// out is refused when it is forwarded. The limits in force when a schema is
+// compiled apply to the warning, never to what is filled in.
+func TestDefaultHeaderTooLong(t *testing.T) {
+	schema := func(valueBytes int) string {
+		return `{"type": "object", "properties": {"region": {"type": "string", "x-mcp-header": "Region", "default": "` +
+			strings.Repeat("u", valueBytes) + `"}}}`
+	}
+	tooLong := func(warnings []Warning) bool {
+		return len(warnings) == 1 && warnings[0].Path == "region" &&
+			strings.Contains(warnings[0].Reason, "would pass the limits this gateway sends, so a call that leaves it out is refused")
+	}
+	// "Mcp-Param-Region: " is 18 bytes of the line.
+	limit := DefaultHeaderLimits.Line - 18
+	if _, filled, warnings := fill(t, schema(limit), `{}`); len(filled) != 1 || len(warnings) != 0 {
+		t.Errorf("a default at the limit: filled %v, warnings %v", filled, warnings)
+	}
+	got, filled, warnings := fill(t, schema(limit+1), `{}`)
+	if len(filled) != 1 || !tooLong(warnings) {
+		t.Errorf("a default over the limit: filled %v, warnings %v", filled, warnings)
+	}
+	// The call it is filled into carries headers the gateway refuses to send.
+	shape, _ := Compile([]byte(schema(limit+1)), false)
+	headers, ok := shape.ParamHeaders(json.RawMessage(got))
+	if !ok || CurrentHeaderLimits().Exceeded(headers) == "" {
+		t.Errorf("the filled call's headers fit: %v", headers)
+	}
+	withHeaderLimits(t, HeaderLimits{Line: 100})
+	if _, filled, warnings := fill(t, schema(83), `{}`); len(filled) != 1 || !tooLong(warnings) {
+		t.Errorf("a lowered limit: filled %v, warnings %v", filled, warnings)
+	}
+	// An object default is checked against the total of the headers it
+	// carries.
+	withHeaderLimits(t, HeaderLimits{Line: 100, Total: 150})
+	_, filled, warnings = fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {
+	  "a": {"type": "string", "x-mcp-header": "A"}, "b": {"type": "string", "x-mcp-header": "B"}},
+	  "default": {"a": "`+strings.Repeat("u", 70)+`", "b": "`+strings.Repeat("u", 70)+`"}}}}`, `{}`)
+	if len(filled) != 1 || len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "would pass the limits") {
+		t.Errorf("an object default over the total: filled %v, warnings %v", filled, warnings)
+	}
+}

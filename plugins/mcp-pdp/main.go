@@ -108,6 +108,8 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	var filled []argschema.Filled
 	var paramHeaders []argschema.Header
 	governed := false
+	// tooLarge tells the caller which Mcp-Param header is too long to send.
+	tooLarge := ""
 	// Calls of MCP 2026-07-28 and later carry Mcp-Param headers. Tyk refuses
 	// a protocol version that is not a date, so revisions compare as text.
 	headerCall := r.Header.Get("Mcp-Protocol-Version") >= headerVersion
@@ -181,7 +183,7 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 					reason, rules = state.DecideFilled(who, proxy, oas.GetTykExtension().Upstream.URL, name, call.Arguments)
 				}
 				if reason == "permitted" && headerCall {
-					reason, paramHeaders, governed = paramHeadersFor(r, state, proxy, name, sent, call.Arguments, isNested)
+					reason, paramHeaders, governed, tooLarge = paramHeadersFor(r, state, proxy, name, sent, call.Arguments, isNested)
 				}
 			}
 		}
@@ -198,6 +200,16 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		// MCP 2026-07-28 answers a header that does not match the body with
 		// 400 and HeaderMismatch.
 		refuseWith(w, req.id, http.StatusBadRequest, -32020, "Header mismatch")
+		return
+	}
+	if reason == "header_too_large" {
+		// The header and body agree, so this is not HeaderMismatch, which
+		// a client answers by listing tools and retrying. The value is too
+		// long to send; like an input validation error (SEP-1303), the
+		// model is told so and can send a shorter one. The upstream is not
+		// called.
+		writeResult(w, req.id, map[string]any{"isError": true, "content": []map[string]any{
+			{"type": "text", "text": tooLarge}}})
 		return
 	}
 	if reason == "undeclared_argument" {
@@ -247,21 +259,29 @@ const headerVersion = "2026-07-28"
 // 2026-07-28 or later against the arguments the client sent, and returns
 // the headers the upstream receives with the arguments forwarded. It
 // returns "header_mismatch" when they differ, as a server reading the body
-// must refuse such a call, or when no header can carry an annotated value.
-// They are checked only once rules permit the call, so a caller they refuse
-// learns nothing about the tool's headers. Code Mode's nested calls are
-// written by the plug-in, which sends no such headers, so only the headers
-// forwarded with them are written. governed is false for a tool without an
-// approved definition, whose headers are forwarded as the client sent them.
-func paramHeadersFor(r *http.Request, state *policy.Snapshot, proxy, name string, sent, forwarded json.RawMessage, nested bool) (reason string, headers []argschema.Header, governed bool) {
-	if !nested && !state.CheckParamHeaders(proxy, name, sent, r.Header.Values) {
-		return "header_mismatch", nil, false
-	}
+// must refuse such a call, or when no header can carry an annotated value,
+// and "header_too_large" when the headers forwarded would exceed the limits
+// the gateway sends, with a message for the caller to correct the call.
+// The size is checked first, so a header too long to forward is reported
+// as such even when the client sent it, rather than as a mismatch a client
+// would answer by listing tools again. They are checked only once rules
+// permit the call, so a caller they refuse learns nothing about the tool's
+// headers. Code Mode's nested calls are written by the plug-in, which sends
+// no such headers, so only the headers forwarded with them are written.
+// governed is false for a tool without an approved definition, whose
+// headers are forwarded as the client sent them.
+func paramHeadersFor(r *http.Request, state *policy.Snapshot, proxy, name string, sent, forwarded json.RawMessage, nested bool) (reason string, headers []argschema.Header, governed bool, tooLarge string) {
 	headers, ok, governed := state.ParamHeaders(proxy, name, forwarded)
 	if !ok {
-		return "header_mismatch", nil, false
+		return "header_mismatch", nil, false, ""
 	}
-	return "permitted", headers, governed
+	if message := argschema.CurrentHeaderLimits().Exceeded(headers); governed && message != "" {
+		return "header_too_large", nil, false, message
+	}
+	if !nested && !state.CheckParamHeaders(proxy, name, sent, r.Header.Values) {
+		return "header_mismatch", nil, false, ""
+	}
+	return "permitted", headers, governed, ""
 }
 
 // setParamHeaders replaces the Mcp-Param headers forwarded upstream with

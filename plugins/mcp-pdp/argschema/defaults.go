@@ -111,9 +111,13 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 		// A filled-in default reaches the upstream with the Mcp-Param
 		// headers of the annotated values in it, which the gateway writes
 		// from the call it forwards.
-		if !defaultCarriesHeaders(d.headers, d.name, value) {
+		carried, tooLong := defaultHeaders(d.headers, d.name, value)
+		if !carried {
 			c.warn(d.path, "its default holds an annotated value no Mcp-Param header can carry, so it is not filled in")
 			continue
+		}
+		if tooLong {
+			c.warn(d.path, "its default's Mcp-Param headers would pass the limits this gateway sends, so a call that leaves it out is refused")
 		}
 		// Candidates are found in each object's name order.
 		d.object.defaults = append(d.object.defaults, defaultValue{name: d.name, value: value})

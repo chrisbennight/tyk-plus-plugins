@@ -12,6 +12,9 @@ services:
       # Drift review limits.
       CEDAR_PENDING_MAX_DEFINITION_BYTES: ${CEDAR_PENDING_MAX_DEFINITION_BYTES:-262144}
       CEDAR_PENDING_MAX_PER_PROXY: ${CEDAR_PENDING_MAX_PER_PROXY:-200}
+      # Limits on the Mcp-Param headers forwarded to upstreams.
+      CEDAR_PARAM_HEADER_MAX_LINE_BYTES: ${CEDAR_PARAM_HEADER_MAX_LINE_BYTES:-8000}
+      CEDAR_PARAM_HEADERS_MAX_TOTAL_BYTES: ${CEDAR_PARAM_HEADERS_MAX_TOTAL_BYTES:-12288}
       # Gateways sharing this directory refuse calls to a tool any of them saw
       # change, and queue changes there for review.
       CEDAR_PENDING_DIR: /opt/tyk-gateway/cedar-pending

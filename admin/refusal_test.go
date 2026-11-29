@@ -74,7 +74,7 @@ func TestCaseVariantPropertiesAreFlagged(t *testing.T) {
 	fp := d.queue("paths", twinArgs)
 	cookie, _ := d.signIn(reviewer)
 	page := html.UnescapeString(body(t, d.get("/change?proxy=governed&tool=paths&fp="+fp, cookie)))
-	if !strings.Contains(page, `properties "Path", "path"`) || strings.Contains(page, "cannot be approved") || !strings.Contains(page, "Approve this definition</button>") {
+	if !strings.Contains(page, `properties "path", "Path"`) || strings.Contains(page, "cannot be approved") || !strings.Contains(page, "Approve this definition</button>") {
 		t.Fatalf("change page:\n%s", page)
 	}
 }

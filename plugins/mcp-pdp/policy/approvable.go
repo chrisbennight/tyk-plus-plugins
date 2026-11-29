@@ -1,13 +1,14 @@
 package policy
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
-	"maps"
+	"io"
 	"slices"
+	"strconv"
 	"strings"
 
-	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
 
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
@@ -80,23 +81,110 @@ func ReviewDefinition(name string, definition []byte) ([]string, error) {
 	if definition == nil {
 		return nil, nil
 	}
-	tool, ok := object(definition)
-	if !ok {
+	tool, err := parse(definition)
+	if err != nil || tool.kind != '{' {
 		return nil, fmt.Errorf("%w: the definition is not a JSON object with unique member names", ErrUnapprovable)
 	}
 	r := &reviewer{}
-	r.object(tool, "", toolMembers)
-	if annotations, ok := object(tool["annotations"]); ok {
-		r.object(annotations, "/annotations", annotationNames)
+	r.object(tool, toolMembers)
+	if annotations := tool.member("annotations"); annotations.kind == '{' {
+		r.object(annotations, annotationNames)
 	}
 	for _, member := range []string{"inputSchema", "outputSchema"} {
-		r.schema(tool[member], "/"+member)
+		r.schema(tool.member(member))
 	}
-	r.controls(jsontext.Value(definition), "")
+	r.controls(tool)
 	if r.refusal != nil {
 		return nil, r.refusal
 	}
 	return r.notes, nil
+}
+
+// node is one value of a definition, read once. Scalars keep only their kind,
+// so numbers of any size are never converted. Each node knows its parent, so
+// its location is worked out only when it is reported.
+type node struct {
+	kind    jsontext.Kind
+	parent  *node
+	key     string
+	names   []string
+	members map[string]*node
+	items   []*node
+}
+
+// none stands for a member a definition does not have.
+var none = &node{}
+
+// member returns the member called name, or none.
+func (n *node) member(name string) *node {
+	if m, ok := n.members[name]; ok {
+		return m
+	}
+	return none
+}
+
+// pointer names a node's location as a JSON Pointer (RFC 6901), with the
+// definition's root as "/".
+func (n *node) pointer() string {
+	var keys []string
+	for ; n != nil && n.parent != nil; n = n.parent {
+		keys = append(keys, strings.ReplaceAll(strings.ReplaceAll(n.key, "~", "~0"), "/", "~1"))
+	}
+	if len(keys) == 0 {
+		return "/"
+	}
+	slices.Reverse(keys)
+	return "/" + strings.Join(keys, "/")
+}
+
+// parse reads a definition in one pass. The decoder refuses repeated names,
+// invalid UTF-8 and trailing data, as the definition's fingerprint does.
+func parse(definition []byte) (*node, error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(definition))
+	root, err := read(dec, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := dec.ReadToken(); err != io.EOF {
+		return nil, errors.New("the definition has data after its value")
+	}
+	return root, nil
+}
+
+func read(dec *jsontext.Decoder, parent *node, key string) (*node, error) {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return nil, err
+	}
+	n := &node{kind: tok.Kind(), parent: parent, key: key}
+	switch n.kind {
+	case '{':
+		n.members = map[string]*node{}
+		for dec.PeekKind() != '}' {
+			name, err := dec.ReadToken()
+			if err != nil {
+				return nil, err
+			}
+			child, err := read(dec, n, name.String())
+			if err != nil {
+				return nil, err
+			}
+			n.names = append(n.names, child.key)
+			n.members[child.key] = child
+		}
+	case '[':
+		for dec.PeekKind() != ']' {
+			child, err := read(dec, n, strconv.Itoa(len(n.items)))
+			if err != nil {
+				return nil, err
+			}
+			n.items = append(n.items, child)
+		}
+	default:
+		return n, nil
+	}
+	_, err = dec.ReadToken()
+	return n, err
 }
 
 // reviewer collects the first refusal and every note while walking a
@@ -106,57 +194,54 @@ type reviewer struct {
 	notes   []string
 }
 
-// object refuses a member of obj, at path, whose name differs from one of
-// known only by letter case.
-func (r *reviewer) object(obj map[string]jsontext.Value, path string, known []string) {
-	for _, member := range slices.Sorted(maps.Keys(obj)) {
+// object refuses a member of obj whose name differs from one of known only by
+// letter case.
+func (r *reviewer) object(obj *node, known []string) {
+	for _, member := range obj.names {
 		for _, k := range known {
 			if member != k && strings.EqualFold(member, k) && r.refusal == nil {
 				r.refusal = fmt.Errorf("%w: the member %q at %q differs only by letter case from %q, which has a meaning in MCP or JSON Schema; a parser that matches names regardless of case could read it in place of %q",
-					ErrUnapprovable, member, pointer(path), k, k)
+					ErrUnapprovable, member, obj.pointer(), k, k)
 			}
 		}
 	}
 }
 
 // schema checks a schema's keywords and the schemas inside it.
-func (r *reviewer) schema(value jsontext.Value, path string) {
-	s, ok := object(value)
-	if !ok {
+func (r *reviewer) schema(s *node) {
+	if s.kind != '{' {
 		// Boolean and missing schemas have no member names.
 		return
 	}
-	r.object(s, path, schemaKeywords)
+	r.object(s, schemaKeywords)
 	for _, k := range oneSchema {
-		r.schema(s[k], path+"/"+escape(k))
+		r.schema(s.member(k))
 	}
 	for _, k := range schemaArrays {
-		if list, ok := array(s[k]); ok {
-			for i, sub := range list {
-				r.schema(sub, fmt.Sprintf("%s/%s/%d", path, escape(k), i))
-			}
+		for _, sub := range s.member(k).items {
+			r.schema(sub)
 		}
 	}
 	for _, k := range schemaMaps {
-		m, ok := object(s[k])
-		if !ok {
+		m := s.member(k)
+		if m.kind != '{' {
 			continue
 		}
-		names := slices.Sorted(maps.Keys(m))
 		if k == "properties" {
-			r.twins(names, path+"/properties")
+			r.twins(m)
 		}
-		for _, name := range names {
-			r.schema(m[name], path+"/"+escape(k)+"/"+escape(name))
+		for _, name := range m.names {
+			r.schema(m.members[name])
 		}
 	}
 }
 
-// twins notes property names that are equal under case folding.
-func (r *reviewer) twins(names []string, path string) {
+// twins notes property names of properties that are equal under case
+// folding.
+func (r *reviewer) twins(properties *node) {
 	groups := map[string][]string{}
 	var order []string
-	for _, name := range names {
+	for _, name := range properties.names {
 		key := toolcall.FoldName(name)
 		if groups[key] == nil {
 			order = append(order, key)
@@ -169,56 +254,20 @@ func (r *reviewer) twins(names []string, path string) {
 			for i, name := range g {
 				quoted[i] = fmt.Sprintf("%q", name)
 			}
-			r.notes = append(r.notes, fmt.Sprintf("properties %s at %q differ only by letter case", strings.Join(quoted, ", "), pointer(path)))
+			r.notes = append(r.notes, fmt.Sprintf("properties %s at %q differ only by letter case", strings.Join(quoted, ", "), properties.pointer()))
 		}
 	}
 }
 
-// controls refuses a member name holding a control character anywhere in
-// value.
-func (r *reviewer) controls(value jsontext.Value, path string) {
-	if obj, ok := object(value); ok {
-		for _, member := range slices.Sorted(maps.Keys(obj)) {
-			if toolcall.HoldsControl(member) && r.refusal == nil {
-				r.refusal = fmt.Errorf("%w: the member %q at %q holds a control character, which some parsers drop or replace", ErrUnapprovable, member, pointer(path))
-			}
-			r.controls(obj[member], path+"/"+escape(member))
+// controls refuses a member name holding a control character anywhere in n.
+func (r *reviewer) controls(n *node) {
+	for _, member := range n.names {
+		if toolcall.HoldsControl(member) && r.refusal == nil {
+			r.refusal = fmt.Errorf("%w: the member %q at %q holds a control character, which some parsers drop or replace", ErrUnapprovable, member, n.pointer())
 		}
-	} else if list, ok := array(value); ok {
-		for i, item := range list {
-			r.controls(item, fmt.Sprintf("%s/%d", path, i))
-		}
+		r.controls(n.members[member])
 	}
-}
-
-// object reads value as an object, keeping its member values as written, so
-// numbers of any size are never converted. Repeated names fail to read.
-func object(value jsontext.Value) (map[string]jsontext.Value, bool) {
-	if len(value) == 0 || value.Kind() != '{' {
-		return nil, false
+	for _, item := range n.items {
+		r.controls(item)
 	}
-	var obj map[string]jsontext.Value
-	return obj, jsonv2.Unmarshal(value, &obj) == nil
-}
-
-// array reads value as an array, keeping its items as written.
-func array(value jsontext.Value) ([]jsontext.Value, bool) {
-	if len(value) == 0 || value.Kind() != '[' {
-		return nil, false
-	}
-	var list []jsontext.Value
-	return list, jsonv2.Unmarshal(value, &list) == nil
-}
-
-// escape writes a member name as a JSON Pointer reference token (RFC 6901).
-func escape(name string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1")
-}
-
-// pointer names the definition's root as "/".
-func pointer(path string) string {
-	if path == "" {
-		return "/"
-	}
-	return path
 }

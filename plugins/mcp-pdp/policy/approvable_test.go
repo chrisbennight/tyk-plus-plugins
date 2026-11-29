@@ -2,6 +2,7 @@ package policy
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -77,5 +78,22 @@ func TestActivationChecksOfReservedNames(t *testing.T) {
 	in := Inputs{Rules: []byte(`permit (principal, action, resource);`), Tools: []byte(`{"p": {"upstream": "https://u.example/mcp", "tools": {}}}`), Instructions: []byte("{}"), Checks: []byte(checks)}
 	if _, err := Compile(in, "v"); err == nil || !strings.Contains(err.Error(), "reserved") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// A definition is read once, so reviewing a deeply nested one takes memory in
+// proportion to its size. Upstreams supply definitions, and reading every
+// nested value again at each level would let one stall the review dashboard.
+func TestReviewDefinitionIsLinearInNesting(t *testing.T) {
+	const depth = 9000
+	definition := []byte(`{"name":"deep","inputSchema":{"type":"object","default":` + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `}}`)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := ReviewDefinition("deep", definition); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 200*uint64(len(definition)) {
+		t.Errorf("reviewing %d bytes allocated %d bytes", len(definition), allocated)
 	}
 }

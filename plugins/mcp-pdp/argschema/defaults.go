@@ -63,16 +63,6 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 	if len(c.candidates) == 0 {
 		return false
 	}
-	if len(inputSchema) > maxCheckedSchemaBytes {
-		c.warn("", "the input schema is larger than this gateway checks defaults in, so no default is filled in")
-		return false
-	}
-	wanted := make([]string, len(c.candidates))
-	for i, d := range c.candidates {
-		wanted[i] = d.value
-	}
-	texts := defaultTexts(inputSchema, wanted)
-	checker := newDefaultChecker(inputSchema)
 	// A member listed in "required" beside a reference is never filled in
 	// the object the reference names.
 	required := map[*object]map[string]bool{}
@@ -83,6 +73,21 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 		}
 		maps.Copy(required[target], r.names)
 	}
+	if len(inputSchema) > maxCheckedSchemaBytes {
+		// One warning for each default, so their total is counted.
+		for _, d := range c.candidates {
+			if !required[d.object][d.name] {
+				c.warn(Unfilled, d.path, "the input schema is larger than this gateway checks defaults in, so it is not filled in")
+			}
+		}
+		return false
+	}
+	wanted := make([]string, len(c.candidates))
+	for i, d := range c.candidates {
+		wanted[i] = d.value
+	}
+	texts := defaultTexts(inputSchema, wanted)
+	checker := newDefaultChecker(inputSchema)
 	// budget bounds the bytes of defaults checked, since many members may
 	// share one default the schema writes once.
 	budget := checkBudget(len(inputSchema))
@@ -93,27 +98,40 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 		}
 		value, ok := texts[d.value]
 		if !ok {
-			c.warn(d.path, "its default cannot be read, so it is not filled in")
+			c.warn(Unfilled, d.path, "its default cannot be read, so it is not filled in")
 			continue
 		}
 		if budget -= len(value); budget < 0 {
-			c.warn(d.path, "the schema has more defaults than this gateway checks, so it is not filled in")
+			c.warn(Unfilled, d.path, "the schema has more defaults than this gateway checks, so it is not filled in")
 			continue
 		}
 		if reason := checker.check(d.at, value); reason != "" {
-			c.warn(d.path, "%s, so it is not filled in", reason)
-			continue
-		}
-		if child := d.object.properties[d.name]; child != nil && (&Shape{root: child}).Undeclared(json.RawMessage(value)) != "" {
-			c.warn(d.path, "its default holds members the schema does not declare, so it is not filled in")
+			c.warn(Unfilled, d.path, "%s, so it is not filled in", reason)
 			continue
 		}
 		// A filled-in default reaches the upstream with the Mcp-Param
 		// headers of the annotated values in it, which the gateway writes
 		// from the call it forwards.
-		if !defaultCarriesHeaders(d.headers, d.name, value) {
-			c.warn(d.path, "its default holds an annotated value no Mcp-Param header can carry, so it is not filled in")
+		carried, tooLong := defaultHeaders(d.headers, d.name, value)
+		if !carried {
+			c.warn(Unfilled, d.path, "its default holds an annotated value no Mcp-Param header can carry, so it is not filled in")
 			continue
+		}
+		// A default with members its schema closes with "additionalProperties":
+		// false failed the check above, so this one only finds members of
+		// objects closed because undeclared members are refused, which a tool
+		// opted out accepts. It runs after every check that keeps a default
+		// from being filled, so its warning, which says so, is given only
+		// when nothing else does.
+		if child := d.object.properties[d.name]; child != nil && (&Shape{root: child}).Undeclared(json.RawMessage(value)) != "" {
+			if len(c.warnings) >= maxWarnings {
+				c.droppedUndeclared++
+			}
+			c.warn(Unfilled, d.path, "its default holds members the schema does not declare, so it is not filled in when undeclared arguments are refused (the default)")
+			continue
+		}
+		if tooLong {
+			c.warn(Refusing, d.path, "its default's Mcp-Param headers would pass the %s header limits, so a call of MCP 2026-07-28 or later that leaves it out is refused", limitsName())
 		}
 		// Candidates are found in each object's name order.
 		d.object.defaults = append(d.object.defaults, defaultValue{name: d.name, value: value})

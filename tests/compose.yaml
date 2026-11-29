@@ -131,6 +131,8 @@ services:
       UPSTREAM_DISCOVERY: ${UPSTREAM_DISCOVERY:-newer}
       UPSTREAM_STREAM: ${UPSTREAM_STREAM:-}
       UPSTREAM_SESSIONS: ${UPSTREAM_SESSIONS:-}
+      # The SDK job's probe phase checks which SDK upstream runs.
+      UPSTREAM_TARGET: ${UPSTREAM_TARGET:-upstream}
     volumes:
       - policy:/policy
       - status:/status:ro

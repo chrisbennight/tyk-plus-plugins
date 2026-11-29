@@ -105,6 +105,43 @@ jobs:
             export COMPOSE_FILE=compose.yaml:tests/release.compose.yaml
           fi
           docker compose run --rm --no-deps --entrypoint /opt/tyk-gateway/bin/cedar-policy gateway bench -synthetic -rules 1000 -proxies 10 -tools 1000
+  # The gateway in front of upstreams built with the official MCP TypeScript
+  # and Python SDKs: what the server receives is what the gateway decided,
+  # and the Mcp-Param headers it writes pass the SDK's own check.
+  sdk-upstreams:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        upstream: [upstream-ts, upstream-py]
+    env:
+      UPSTREAM_TARGET: ${{ matrix.upstream }}
+      GATEWAY_IMAGE: ${{ inputs.gateway-image }}
+      ADMIN_IMAGE: ${{ inputs.admin-image }}
+      SANDBOX_IMAGE: ${{ inputs.sandbox-image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign in to the registry
+        if: inputs.gateway-image != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Verify the gateway against an SDK upstream
+        run: |
+          export TYK_GW_SECRET="$(openssl rand -hex 32)"
+          export TYK_GW_NODESECRET="$(openssl rand -hex 32)"
+          export SESSION_BINDING_KEY="$(openssl rand -hex 32)"
+          export COMPOSE_FILE=compose.yaml:tests/compose.yaml
+          if [ -n "$GATEWAY_IMAGE" ]; then
+            COMPOSE_FILE="$COMPOSE_FILE:tests/release.compose.yaml:tests/release-sandbox.compose.yaml"
+          fi
+          trap 'docker compose ps -a; docker compose logs upstream; docker compose down -v' EXIT
+          docker compose build
+          docker compose up -d --wait gateway upstream issuer
+          docker compose run --rm -e PROBE_PHASE=sdk probe
   shared-store:
     runs-on: ubuntu-latest
     timeout-minutes: 10

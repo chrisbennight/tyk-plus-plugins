@@ -270,17 +270,16 @@ func TestSharedDefaultCheckIsBounded(t *testing.T) {
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1000*uint64(len(schema)) {
 		t.Errorf("compiling a %d-byte schema allocated %d bytes", len(schema), allocated)
 	}
-	unchecked := 0
 	for _, w := range warnings {
-		// Warnings past the first few are summed into one, without a path.
-		var more int
-		if _, err := fmt.Sscanf(w.Reason, "%d more parts of the schema are left open", &more); err == nil && w.Path == "" {
-			unchecked += more
-		} else if strings.Contains(w.Reason, "more defaults than this gateway checks") {
-			unchecked++
-		} else {
+		// Warnings past the first few are counted in a summary.
+		if w.Kind != Unfilled || (w.More == 0 && !strings.Contains(w.Reason, "more defaults than this gateway checks")) {
 			t.Errorf("unexpected warning %v", w)
 		}
+	}
+	counts := Count(warnings)
+	open, unchecked := counts.Open, counts.Unfilled
+	if open != 0 || counts.Refusing != 0 {
+		t.Errorf("%d parts left open, want none", open)
 	}
 	// The defaults checked fit the budget exactly, and the budget is a few
 	// times the schema's own size.
@@ -288,10 +287,11 @@ func TestSharedDefaultCheckIsBounded(t *testing.T) {
 	if want := checkBudget(len(schema)) / len(value); checked != want || checked*len(value) > 8*len(schema) {
 		t.Errorf("checked %d defaults of %d bytes in a %d-byte schema, want %d", checked, len(value), len(schema), want)
 	}
-	// A larger schema has no default filled in, with one warning.
-	big := `{"type": "object", "properties": {"a": {"default": 1}, "pad": {"description": "` + strings.Repeat("x", maxCheckedSchemaBytes) + `"}}}`
+	// A larger schema has no default filled in, with one warning for each,
+	// so they are counted.
+	big := `{"type": "object", "properties": {"a": {"default": 1}, "b": {"default": 2}, "pad": {"description": "` + strings.Repeat("x", maxCheckedSchemaBytes) + `"}}}`
 	got, _, warnings := fill(t, big, `{}`)
-	if got != `{}` || len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "larger than") {
+	if got != `{}` || Count(warnings).Unfilled != 2 || warnings[0].Path != "a" || !strings.Contains(warnings[0].Reason, "larger than") {
 		t.Errorf("got %s, warnings %v", got, warnings)
 	}
 }
@@ -331,4 +331,138 @@ func TestFillWorkIsLinear(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Whether a default holding members its schema does not declare is filled
+// depends only on the tool's opt-out: its warning says so, and a tool opted
+// out fills it. An object whose own schema refuses those members makes the
+// default invalid instead, whatever the opt-out.
+func TestUndeclaredMembersInADefaultDependOnTheOptOut(t *testing.T) {
+	schema := []byte(`{"type": "object", "properties": {"o": {"type": "object", "properties": {"a": {}}, "default": {"a": 1, "b": 2}}}}`)
+	shape, warnings := Compile(schema, false)
+	if len(warnings) != 1 || warnings[0].Kind != Unfilled || !strings.Contains(warnings[0].Reason, "when undeclared arguments are refused (the default)") {
+		t.Fatalf("warnings %v", warnings)
+	}
+	if got, _, _ := shape.Fill([]byte(`{}`)); string(got) != `{}` {
+		t.Errorf("refusing: got %s", got)
+	}
+	shape, warnings = Compile(schema, true)
+	if got, _, _ := shape.Fill([]byte(`{}`)); len(warnings) != 0 || string(got) != `{"o":{"a":1,"b":2}}` {
+		t.Errorf("opted out: got %s, warnings %v", got, warnings)
+	}
+	// Another reason not to fill the default is reported instead, since
+	// opting out would not fill it.
+	annotated := []byte(`{"type": "object", "properties": {"o": {"type": "object", "properties": {"r": {"type": "number", "x-mcp-header": "R"}}, "default": {"r": 1.5, "b": 2}}}}`)
+	if _, warnings := Compile(annotated, false); len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "header can carry") {
+		t.Errorf("annotated: warnings %v", warnings)
+	}
+	closed := []byte(`{"type": "object", "properties": {"o": {"type": "object", "properties": {"a": {}}, "additionalProperties": false, "default": {"a": 1, "b": 2}}}}`)
+	for _, forward := range []bool{false, true} {
+		_, warnings := Compile(closed, forward)
+		if len(warnings) != 1 || strings.Contains(warnings[0].Reason, "undeclared arguments are refused") {
+			t.Errorf("closed by its schema, opted out %v: warnings %v", forward, warnings)
+		}
+	}
+}
+
+// Past the limit, each kind of warning is counted in its own summary, so
+// the totals of both kinds stay exact.
+func TestWarningsOfBothKindsAreCountedPastTheLimit(t *testing.T) {
+	var props strings.Builder
+	for i := range 25 {
+		fmt.Fprintf(&props, `"open%02d": {"anyOf": [{}]},`, i)
+	}
+	for i := range 5 {
+		fmt.Fprintf(&props, `"mode%d": {"enum": ["fast"], "default": "slow"},`, i)
+	}
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {`+props.String()+`"x": {}}}`), false)
+	if len(warnings) != maxWarnings+2 {
+		t.Fatalf("%d warnings: %v", len(warnings), warnings)
+	}
+	summaries := warnings[maxWarnings:]
+	if summaries[0].Kind != Open || summaries[0].More != 5 || summaries[0].Reason != "5 more parts of the schema are left open" ||
+		summaries[1].Kind != Unfilled || summaries[1].More != 5 || summaries[1].Reason != "5 more defaults are not filled in" {
+		t.Errorf("summaries %+v", summaries)
+	}
+	if counts := Count(warnings); counts != (Counts{Open: 25, Unfilled: 5}) {
+		t.Errorf("counted %+v, want 25 parts left open and 5 defaults not filled in", counts)
+	}
+}
+
+// Past the limit, the summary of defaults keeps the condition of those not
+// filled in only because undeclared arguments are refused.
+func TestTheSummaryKeepsTheOptOutCondition(t *testing.T) {
+	var props strings.Builder
+	for i := range maxWarnings {
+		fmt.Fprintf(&props, `"open%02d": {"anyOf": [{}]},`, i)
+	}
+	props.WriteString(`"mode": {"enum": ["fast"], "default": "slow"},`)
+	props.WriteString(`"o": {"type": "object", "properties": {"a": {}}, "default": {"a": 1, "b": 2}}`)
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {`+props.String()+`}}`), false)
+	last := warnings[len(warnings)-1]
+	if last.Kind != Unfilled || last.More != 2 || last.Reason != "2 more defaults are not filled in, 1 of them only when undeclared arguments are refused (the default)" {
+		t.Errorf("summary %+v", last)
+	}
+}
+
+// A default whose Mcp-Param headers would pass the header limits in force
+// is still filled in, so rules decide on the value an upstream applying the
+// same default would use, and the reviewer is warned that a call leaving it
+// out is refused when it is forwarded. The limits in force when a schema is
+// compiled apply to the warning, never to what is filled in.
+func TestDefaultHeaderTooLong(t *testing.T) {
+	schema := func(valueBytes int) string {
+		return `{"type": "object", "properties": {"region": {"type": "string", "x-mcp-header": "Region", "default": "` +
+			strings.Repeat("u", valueBytes) + `"}}}`
+	}
+	// The warning names the limits it was checked against, and the calls
+	// that carry Mcp-Param headers.
+	tooLong := func(warnings []Warning, limits string) bool {
+		return len(warnings) == 1 && warnings[0].Path == "region" && warnings[0].Kind == Refusing &&
+			warnings[0].Reason == "its default's Mcp-Param headers would pass the "+limits+" header limits, so a call of MCP 2026-07-28 or later that leaves it out is refused"
+	}
+	// "Mcp-Param-Region: " is 18 bytes of the line.
+	limit := DefaultHeaderLimits.Line - 18
+	if _, filled, warnings := fill(t, schema(limit), `{}`); len(filled) != 1 || len(warnings) != 0 {
+		t.Errorf("a default at the limit: filled %v, warnings %v", filled, warnings)
+	}
+	got, filled, warnings := fill(t, schema(limit+1), `{}`)
+	if len(filled) != 1 || !tooLong(warnings, "default") {
+		t.Errorf("a default over the limit: filled %v, warnings %v", filled, warnings)
+	}
+	// The call it is filled into carries headers the gateway refuses to send.
+	shape, _ := Compile([]byte(schema(limit+1)), false)
+	headers, ok := shape.ParamHeaders(json.RawMessage(got))
+	if !ok || CurrentHeaderLimits().Exceeded(headers) == "" {
+		t.Errorf("the filled call's headers fit: %v", headers)
+	}
+	withHeaderLimits(t, HeaderLimits{Line: 100})
+	if _, filled, warnings := fill(t, schema(83), `{}`); len(filled) != 1 || !tooLong(warnings, "configured") {
+		t.Errorf("a lowered limit: filled %v, warnings %v", filled, warnings)
+	}
+	// An object default is checked against the total of the headers it
+	// carries.
+	withHeaderLimits(t, HeaderLimits{Line: 100, Total: 150})
+	_, filled, warnings = fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {
+	  "a": {"type": "string", "x-mcp-header": "A"}, "b": {"type": "string", "x-mcp-header": "B"}},
+	  "default": {"a": "`+strings.Repeat("u", 70)+`", "b": "`+strings.Repeat("u", 70)+`"}}}}`, `{}`)
+	if len(filled) != 1 || len(warnings) != 1 || warnings[0].Kind != Refusing || !strings.Contains(warnings[0].Reason, "would pass the configured header limits") {
+		t.Errorf("an object default over the total: filled %v, warnings %v", filled, warnings)
+	}
+}
+
+// Past the limit, the summary of defaults that refuse calls names the same
+// limits and calls as each warning.
+func TestTheRefusingSummaryNamesItsLimits(t *testing.T) {
+	var props strings.Builder
+	for i := range maxWarnings {
+		fmt.Fprintf(&props, `"open%02d": {"anyOf": [{}]},`, i)
+	}
+	props.WriteString(`"region": {"type": "string", "x-mcp-header": "Region", "default": "` + strings.Repeat("u", DefaultHeaderLimits.Line) + `"}`)
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {`+props.String()+`}}`), false)
+	last := warnings[len(warnings)-1]
+	if last.Kind != Refusing || last.More != 1 ||
+		last.Reason != "1 more defaults refuse calls of MCP 2026-07-28 or later that leave them out, under the default header limits" {
+		t.Errorf("summary %+v", last)
+	}
 }

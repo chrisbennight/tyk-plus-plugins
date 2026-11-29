@@ -407,8 +407,12 @@ func TestWarningsAreBounded(t *testing.T) {
 	}
 	nested := strings.Repeat(`{"type": "object", "properties": {"`+long+`": `, 40) + `{"type": "object", "properties": {` + props.String() + `}}` + strings.Repeat(`}}`, 40)
 	_, warnings := Compile([]byte(`{"type": "object", "properties": {"a": `+nested+`}}`), false)
-	if len(warnings) != maxWarnings+1 || !strings.Contains(warnings[maxWarnings].Reason, "more parts of the schema are left open") {
-		t.Fatalf("%d warnings, last %v", len(warnings), warnings[len(warnings)-1])
+	if last := warnings[len(warnings)-1]; len(warnings) != maxWarnings+1 || last.Kind != Open || last.More == 0 ||
+		!strings.Contains(last.Reason, "more parts of the schema are left open") {
+		t.Fatalf("%d warnings, last %v", len(warnings), last)
+	}
+	if counts := Count(warnings); counts != (Counts{Open: 200}) {
+		t.Errorf("counted %+v, want 200 parts left open", counts)
 	}
 	for _, w := range warnings {
 		if len(w.Path) > maxPathBytes+8 {

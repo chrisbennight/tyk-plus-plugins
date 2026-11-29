@@ -249,6 +249,10 @@ func TestToolsSayWhyCallsAreRefused(t *testing.T) {
 	if !strings.Contains(page, "Refused: the upstream declares a changed definition, waiting for review.") || !strings.Contains(page, "fp="+fp) {
 		t.Fatalf("tools page:\n%s", page)
 	}
+	// An approved definition without schema warnings shows none.
+	if strings.Contains(page, "<summary>Schema warnings") || strings.Contains(page, "Forwards undeclared arguments") {
+		t.Fatalf("tools page:\n%s", page)
+	}
 	overview := body(t, d.get("/", cookie))
 	if !strings.Contains(overview, "1 waiting") || !strings.Contains(overview, "1 refused") || !strings.Contains(overview, "one") {
 		t.Fatalf("overview:\n%s", overview)
@@ -486,7 +490,7 @@ func TestAnApprovalCanOptOutOfRefusingUndeclaredArguments(t *testing.T) {
 	cookie, csrf := d.signIn(reviewer)
 	base := active(t, d.cfg.store)
 	page := body(t, d.get("/change?proxy=governed&tool=change&fp="+fp, cookie))
-	if !strings.Contains(page, "but not in these parts of the input schema") || !strings.Contains(page, "target: ") ||
+	if !strings.Contains(page, "Schema warnings: 1 part not checked") || !strings.Contains(page, "<strong>Arguments not checked</strong>: target: ") ||
 		!strings.Contains(page, `name="forward_undeclared"`) || strings.Contains(page, ` checked>`) {
 		t.Fatalf("change page:\n%s", page)
 	}
@@ -502,5 +506,12 @@ func TestAnApprovalCanOptOutOfRefusingUndeclaredArguments(t *testing.T) {
 	view, _ := snapshot.Drift("governed")
 	if !view.ForwardsUndeclared("change") {
 		t.Fatal("the approval did not opt the tool out")
+	}
+	// The Tools page shows the approved tool's setting and the warnings
+	// compiled for it, without the definition being queued again.
+	page = body(t, d.get("/tools?proxy=governed", cookie))
+	if !strings.Contains(page, "Forwards undeclared arguments") || !strings.Contains(page, "Schema warnings: 1 part not checked</summary>") ||
+		!strings.Contains(page, "<strong>Arguments not checked</strong>: target: ") {
+		t.Fatalf("tools page:\n%s", page)
 	}
 }

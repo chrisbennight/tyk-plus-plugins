@@ -546,3 +546,68 @@ func TestReservedNamesAreNeverApproved(t *testing.T) {
 		t.Fatalf("rejecting a reserved name: %v", err)
 	}
 }
+
+// drift show lists a definition's schema warnings, each under its kind,
+// apart from notes on names that differ only by letter case.
+func TestShowListsSchemaWarnings(t *testing.T) {
+	r := newReview(t, map[string]string{"change": approvedChange})
+	open := `{"name":"change","description":"Change a record.","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"ID":{"type":"string"},"target":{"anyOf":[{"type":"object"}]},"mode":{"enum":["fast"],"default":"slow"}}}}`
+	fp := r.queue("change", open, "one", time.Now())
+	out, err := r.run("show", "-proxy", "governed", "-tool", "change", fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Schema warnings (1 part not checked · 1 default not filled in):",
+		"  Arguments not checked: target: ",
+		"  Default not filled in: mode: ",
+		"Warning: properties \"id\", \"ID\"",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("show is missing %q:\n%s", want, out)
+		}
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "Warning: properties") && strings.Contains(line, "left open") {
+			t.Errorf("a letter-case note is worded as a schema warning: %s", line)
+		}
+	}
+	// A definition without open parts or unfilled defaults lists none.
+	plain := r.queue("change", strings.Replace(approvedChange, "Change", "Change one", 1), "one", time.Now().Add(time.Second))
+	if out, err := r.run("show", "-proxy", "governed", "-tool", "change", plain); err != nil || strings.Contains(out, "Schema warnings") {
+		t.Errorf("show: %v\n%s", err, out)
+	}
+}
+
+// show -warnings lists every approved tool whose input schema has warnings,
+// named exactly as in the inventory, with its opt-out and the total of each
+// kind.
+func TestShowActiveListsApprovedToolsWithWarnings(t *testing.T) {
+	r := newReview(t, map[string]string{
+		"change": approvedChange,
+		"café":   `{"name":"café","inputSchema":{"type":"object","properties":{"target":{"anyOf":[{"type":"object"}]}}}}`,
+	})
+	var out strings.Builder
+	if err := showActive(r.store, false, &out); err != nil || strings.Contains(out.String(), "schemaWarnings") {
+		t.Fatalf("show without -warnings: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	if err := showActive(r.store, true, &out); err != nil {
+		t.Fatal(err)
+	}
+	var view struct {
+		Set            string         `json:"set"`
+		SchemaWarnings []toolWarnings `json:"schemaWarnings"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &view); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if len(view.SchemaWarnings) != 1 {
+		t.Fatalf("show -warnings:\n%s", out.String())
+	}
+	w := view.SchemaWarnings[0]
+	if w.Proxy != "governed" || w.Tool != "café" || w.ForwardsUndeclared || w.PartsNotChecked != 1 || w.DefaultsNotFilled != 0 ||
+		len(w.Warnings) != 1 || w.Warnings[0].Kind != "Arguments not checked" || !strings.HasPrefix(w.Warnings[0].Warning, "target: ") {
+		t.Errorf("show -warnings:\n%s", out.String())
+	}
+}

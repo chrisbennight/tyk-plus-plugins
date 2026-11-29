@@ -345,20 +345,22 @@ func TestViewersChangeNothing(t *testing.T) {
 }
 
 // Bulk approval flags the parts of a definition's schema the gateway leaves
-// open, so they are confirmed rather than approved unseen.
+// open and the defaults it does not fill in, each under its own label, so
+// they are confirmed rather than approved unseen.
 func TestBulkApprovalFlagsOpenSchemaParts(t *testing.T) {
 	d := newDashboard(t)
-	open := d.queue("change", `{"name":"change","description":"Change a record.","inputSchema":{"type":"object","properties":{"target":{"anyOf":[{"type":"object"}]}}}}`)
+	open := d.queue("change", `{"name":"change","description":"Change a record.","inputSchema":{"type":"object","properties":{"target":{"anyOf":[{"type":"object"}]},"mode":{"enum":["fast"],"default":"slow"}}}}`)
 	cookie, csrf := d.signIn(reviewer)
 	items := []string{item{Tool: "change", Fingerprint: open}.encode()}
 	confirm := html.UnescapeString(body(t, d.post("/bulk", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "base": {active(t, d.cfg.store)},
 		"promoted": {promotedAt(t, d.cfg.store)}, "action": {"approve"}, "item": items})))
-	if !strings.Contains(confirm, "Arguments not checked") || !strings.Contains(confirm, `name="include_flagged"`) {
+	if !strings.Contains(confirm, "<strong>Arguments not checked</strong>: target: ") || !strings.Contains(confirm, "Default not filled in") ||
+		!strings.Contains(confirm, `name="include_flagged"`) {
 		t.Fatalf("confirmation page:\n%s", confirm)
 	} // A rejection adds nothing to the policy, so it is not flagged for it.
 	reject := html.UnescapeString(body(t, d.post("/bulk", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "base": {active(t, d.cfg.store)},
 		"promoted": {promotedAt(t, d.cfg.store)}, "action": {"reject"}, "item": items})))
-	if strings.Contains(reject, "Arguments not checked") {
+	if strings.Contains(reject, "Arguments not checked") || strings.Contains(reject, "Default not filled in") {
 		t.Fatalf("rejection confirmation page:\n%s", reject)
 	}
 }

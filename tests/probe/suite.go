@@ -150,6 +150,21 @@ func policySuite(k keys) {
 		headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), nil)
 		headerRefused(newer, k.operator, "lookup", args("count", 1), region("us"))
 		headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), region("us", "us"))
+		// A value whose header line, "Mcp-Param-Region: " and the value,
+		// would pass the 8,000 bytes the gateway forwards is not sent, and
+		// the model is told to send a shorter one, even though the client's
+		// matching header is within the 8 KiB the gateway reads. A value
+		// one byte shorter is forwarded with its header.
+		long := strings.Repeat("u", 8000-len("Mcp-Param-Region: ")+1)
+		headerTooLarge(newer, k.operator, "lookup", args("count", 1, "region", long), region(long), "Mcp-Param-Region")
+		fits := long[1:]
+		filledCall(newer, k.operator, "lookup", args("count", 1, "region", fits), args("count", 1, "region", fits), region(fits), fits)
+	}
+	// The older protocol carries no Mcp-Param headers, so the same long
+	// value is forwarded.
+	if c.version != newerProtocol {
+		long := strings.Repeat("u", 8000)
+		filledCall(c, k.operator, "lookup", args("count", 1, "region", long), args("count", 1, "region", long), nil, "")
 	}
 	publishInventory(inventory, upstream, "activated")
 	// A null tool entry is rejected rather than treated as a reviewed tool.

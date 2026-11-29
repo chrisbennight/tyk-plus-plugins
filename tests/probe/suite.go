@@ -141,13 +141,16 @@ func policySuite(k keys) {
 	}
 	// On the newer protocol a client's Mcp-Param headers must match the
 	// body: a matching header passes in either encoding, and a header the
-	// definition does not declare is dropped rather than forwarded.
-	filledCall(newer, k.operator, "lookup", args("count", 1, "region", "us"), args("count", 1, "region", "us"),
-		http.Header{"Mcp-Param-Region": {"=?base64?dXM=?="}, "Mcp-Param-Other": {"x"}}, "us")
-	headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), region("eu"))
-	headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), nil)
-	headerRefused(newer, k.operator, "lookup", args("count", 1), region("us"))
-	headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), region("us", "us"))
+	// definition does not declare is dropped rather than forwarded. An
+	// upstream that speaks only the older protocol has no such headers.
+	if newer.version == newerProtocol {
+		filledCall(newer, k.operator, "lookup", args("count", 1, "region", "us"), args("count", 1, "region", "us"),
+			http.Header{"Mcp-Param-Region": {"=?base64?dXM=?="}, "Mcp-Param-Other": {"x"}}, "us")
+		headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), region("eu"))
+		headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), nil)
+		headerRefused(newer, k.operator, "lookup", args("count", 1), region("us"))
+		headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), region("us", "us"))
+	}
 	publishInventory(inventory, upstream, "activated")
 	// A null tool entry is rejected rather than treated as a reviewed tool.
 	publishInventory(with(inventory, "change", nil), upstream, "rejected")

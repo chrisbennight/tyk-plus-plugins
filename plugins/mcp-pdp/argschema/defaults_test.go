@@ -158,7 +158,7 @@ func TestFilledHeaders(t *testing.T) {
 		shape, warnings := Compile([]byte(schema), false)
 		got, filled, err := shape.Fill(json.RawMessage(`{"o": {}}`))
 		if c.header == "" {
-			if len(filled) != 0 || !strings.Contains(fmt.Sprint(warnings), "header cannot carry") {
+			if len(filled) != 0 || !strings.Contains(fmt.Sprint(warnings), "header can carry") {
 				t.Errorf("%s: filled %v, warnings %v", c.value, filled, warnings)
 			}
 			continue
@@ -267,22 +267,20 @@ func TestSharedDefaultCheckIsBounded(t *testing.T) {
 	}
 }
 
-// When a schema uses x-mcp-header, an object default holding members of an
-// object the gateway does not read is not filled, since they may need
-// headers; an empty one, or one in a schema without annotations, is.
+// An object default reaching an object the gateway leaves open is filled,
+// and its annotated values there get their headers, since annotations are
+// found wherever "properties" keys alone reach them.
 func TestObjectDefaultsThroughUnreadObjects(t *testing.T) {
 	const composed = `{"type": "object", "allOf": [{}], "properties": {"r": {"type": "string", "x-mcp-header": "R"}}}`
-	got, _, warnings := fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {"c": `+composed+`}, "default": {"c": {"r": "eu"}}}}}`, `{}`)
-	if got != `{}` || !strings.Contains(fmt.Sprint(warnings), "may need headers") {
-		t.Errorf("got %s, warnings %v", got, warnings)
+	shape, _ := Compile([]byte(`{"type": "object", "properties": {"o": {"type": "object", "properties": {"c": `+composed+`}, "default": {"c": {"r": "eu"}}}}}`), false)
+	got, _, _ := shape.Fill(json.RawMessage(`{}`))
+	headers, ok := shape.ParamHeaders(got)
+	if string(got) != `{"o":{"c":{"r":"eu"}}}` || !ok || len(headers) != 1 || headers[0].Name != "Mcp-Param-R" || headers[0].Value != "eu" {
+		t.Errorf("got %s, headers %v %v", got, headers, ok)
 	}
-	got, _, _ = fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {"c": `+composed+`}, "default": {"c": {}}}}}`, `{}`)
-	if got != `{"o":{"c":{}}}` {
-		t.Errorf("empty: got %s", got)
-	}
-	got, _, _ = fill(t, `{"type": "object", "properties": {"m": {"type": "object", "default": {"k": "v"}}}}`, `{}`)
-	if got != `{"m":{"k":"v"}}` {
-		t.Errorf("no annotations: got %s", got)
+	got2, _, _ := fill(t, `{"type": "object", "properties": {"m": {"type": "object", "default": {"k": "v"}}}}`, `{}`)
+	if got2 != `{"m":{"k":"v"}}` {
+		t.Errorf("no annotations: got %s", got2)
 	}
 }
 

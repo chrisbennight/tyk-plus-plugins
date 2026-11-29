@@ -60,6 +60,7 @@ func TestCheckHeaders(t *testing.T) {
 		{"header sent twice", all, with("Region", "us", "us"), false},
 		{"integer written with a fraction in the body", `{"n": 42.0}`, map[string][]string{"N": {"42"}}, true},
 		{"integer with a sign", all, with("N", "+42"), false},
+		{"fraction that rounds to an integer", `{"n": 42.0000000000000001}`, map[string][]string{"N": {"42"}}, false},
 		{"integer with an exponent", all, with("N", "4.2e1"), false},
 		{"boolean in another case", all, with("B", "True"), false},
 		{"Base64 without padding", all, with("Region", "=?base64?dXM?="), false},
@@ -96,5 +97,60 @@ func TestParamHeaders(t *testing.T) {
 	plain, _ := Compile([]byte(`{"type": "object", "properties": {"a": {}}}`), false)
 	if headers, ok := plain.ParamHeaders(json.RawMessage(`{"a": 1}`)); !ok || headers != nil {
 		t.Errorf("got %v, %v", headers, ok)
+	}
+}
+
+// Annotations count wherever "properties" keys alone reach them, even in
+// objects whose undeclared members the gateway does not refuse, so a
+// matching header is checked and kept there too.
+func TestAnnotationsInOpenObjects(t *testing.T) {
+	shape, _ := Compile([]byte(`{"type": "object", "patternProperties": {"^x": {}}, "allOf": [{}], "properties": {
+	  "region": {"type": "string", "x-mcp-header": "Region"},
+	  "o": {"type": "object", "anyOf": [{}], "properties": {"z": {"type": "string", "x-mcp-header": "Zone"}}}}}`), false)
+	if got := shape.HeaderNames(); !slices.Equal(got, []string{"Mcp-Param-Region", "Mcp-Param-Zone"}) {
+		t.Errorf("names %v", got)
+	}
+	args := json.RawMessage(`{"region": "us", "o": {"z": "a"}}`)
+	h := http.Header{"Mcp-Param-Region": {"us"}, "Mcp-Param-Zone": {"a"}}
+	if headers, ok := shape.ParamHeaders(args); !shape.CheckHeaders(args, h.Values) || !ok || len(headers) != 2 {
+		t.Errorf("headers %v %v", headers, ok)
+	}
+	if shape.CheckHeaders(args, http.Header{"Mcp-Param-Region": {"us"}}.Values) {
+		t.Error("a missing header passed")
+	}
+}
+
+// Two annotated arguments sharing a header name cannot both be carried, so
+// a call holding both, including through a filled-in default, has no
+// headers to forward.
+func TestSharedHeaderName(t *testing.T) {
+	shape, _ := Compile([]byte(`{"type": "object", "properties": {
+	  "a": {"type": "string", "x-mcp-header": "Region"}, "b": {"type": "string", "x-mcp-header": "region", "default": "eu"}}}`), false)
+	filled, _, _ := shape.Fill(json.RawMessage(`{"a": "us"}`))
+	if _, ok := shape.ParamHeaders(filled); ok {
+		t.Error("two values for one header were accepted")
+	}
+	if headers, ok := shape.ParamHeaders(json.RawMessage(`{"a": "us", "b": null}`)); !ok || len(headers) != 1 {
+		t.Errorf("one value: %v %v", headers, ok)
+	}
+}
+
+// Whether a number is an integer is read from its text exactly.
+func TestExactInteger(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		want int64
+		ok   bool
+	}{
+		{"42", 42, true}, {"-7", -7, true}, {"0", 0, true}, {"-0", 0, true},
+		{"42.0", 42, true}, {"2e3", 2000, true}, {"2E+3", 2000, true}, {"4200e-2", 42, true}, {"1.50e1", 15, true},
+		{"42.0000000000000001", 0, false}, {"1.5", 0, false}, {"1e-400", 0, false},
+		{"9007199254740991", 9007199254740991, true}, {"9007199254740992", 0, false}, {"-9007199254740991", -9007199254740991, true},
+		{"1e16", 0, false}, {"1e99999", 0, false},
+	} {
+		n, ok := exactInteger(c.text)
+		if ok != c.ok || (ok && n != c.want) {
+			t.Errorf("%s: got %d %v, want %d %v", c.text, n, ok, c.want, c.ok)
+		}
 	}
 }

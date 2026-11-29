@@ -50,8 +50,10 @@ type Shape struct {
 	// filling is set when some object the gateway checks has a default to
 	// fill in.
 	filling bool
-	// headerNames are the canonical names of the Mcp-Param headers the
-	// schema declares, in name order.
+	// headers holds the arguments annotated with x-mcp-header, and
+	// headerNames the canonical names of their Mcp-Param headers, in name
+	// order.
+	headers     *headerNode
 	headerNames []string
 }
 
@@ -70,10 +72,6 @@ type object struct {
 	// defaults lists, in name order, the defaults filled in when the call
 	// leaves out the member.
 	defaults []defaultValue
-	// headers maps each member annotated with x-mcp-header, in an object
-	// reached from the input schema through "properties" keys alone, to its
-	// Mcp-Param header.
-	headers map[string]string
 }
 
 // target returns the object a reference's object stands for.
@@ -111,12 +109,12 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, headerNames: map[string]bool{},
-		annotated: holdsKey(root, "x-mcp-header")}
-	shape := &Shape{root: c.walk(root, "", "", true, true)}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}}
+	headerNames := map[string]bool{}
+	headers := headerTree(root, headerNames)
+	shape := &Shape{root: c.walk(root, "", "", headers, true), headers: headers, headerNames: slices.Sorted(maps.Keys(headerNames))}
 	c.shortenLinks()
 	shape.filling = c.checkDefaults(inputSchema)
-	shape.headerNames = slices.Sorted(maps.Keys(c.headerNames))
 	if c.dropped > 0 {
 		c.warnings = append(c.warnings, Warning{Reason: fmt.Sprintf("%d more parts of the schema are left open", c.dropped)})
 	}
@@ -168,11 +166,6 @@ type compiler struct {
 	// in the object the reference names, wherever that object is used: the
 	// object is shared by every reference to it.
 	requiredBeside []requiredReference
-	// annotated is set when the input schema uses x-mcp-header anywhere.
-	annotated bool
-	// headerNames holds the canonical names of the Mcp-Param headers
-	// declared through "properties" keys alone.
-	headerNames map[string]bool
 }
 
 // shortenLinks points every reference's object straight at the object it
@@ -220,10 +213,11 @@ func (c *compiler) warn(path, format string, args ...any) {
 }
 
 // walk reads one schema at path, whose JSON Pointer within the input schema
-// is at; plain is set while the schema is reached from the input schema
-// through "properties" keys alone, and root for the input schema itself. It
-// returns nil for a schema whose members the gateway leaves open.
-func (c *compiler) walk(schema map[string]any, path, at string, plain, root bool) *object {
+// is at; headers holds the annotated arguments of the object it describes,
+// when it is reached from the input schema through "properties" keys
+// alone, and root is set for the input schema itself. It returns nil for a
+// schema whose members the gateway leaves open.
+func (c *compiler) walk(schema map[string]any, path, at string, headers *headerNode, root bool) *object {
 	// Composition keywords apply beside a reference too, so they are checked
 	// first: the object they build is not the reference's target alone.
 	for _, keyword := range composed {
@@ -297,47 +291,17 @@ func (c *compiler) walk(schema map[string]any, path, at string, plain, root bool
 			continue
 		}
 		subPath, subAt := schemaPath(path, name), at+"/properties/"+escapeToken(name)
-		o.properties[name] = c.walk(sub, subPath, subAt, plain, false)
-		if header, ok := sub["x-mcp-header"].(string); ok && plain && isToken(header) {
-			if o.headers == nil {
-				o.headers = map[string]string{}
-			}
-			o.headers[name] = headerName(header)
-			c.headerNames[o.headers[name]] = true
-		}
+		o.properties[name] = c.walk(sub, subPath, subAt, headers.child(name), false)
 		if required[name] {
 			continue
 		}
 		if _, ok := sub["default"]; ok {
-			c.candidates = append(c.candidates, candidate{object: o, name: name, path: subPath, at: subAt, value: subAt + "/default"})
+			c.candidates = append(c.candidates, candidate{object: o, name: name, path: subPath, at: subAt, value: subAt + "/default", headers: headers})
 		} else if value, ok := c.referencedDefault(sub); ok {
-			c.candidates = append(c.candidates, candidate{object: o, name: name, path: subPath, at: subAt, value: value})
+			c.candidates = append(c.candidates, candidate{object: o, name: name, path: subPath, at: subAt, value: value, headers: headers})
 		}
 	}
 	return o
-}
-
-// holdsKey reports whether any object in a decoded JSON value has a member
-// named key, data included, so it errs toward true.
-func holdsKey(value any, key string) bool {
-	switch v := value.(type) {
-	case map[string]any:
-		if _, ok := v[key]; ok {
-			return true
-		}
-		for _, member := range v {
-			if holdsKey(member, key) {
-				return true
-			}
-		}
-	case []any:
-		for _, element := range v {
-			if holdsKey(element, key) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // requiredReference is a reference whose schema also lists "required".
@@ -427,7 +391,7 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	// whichever argument reached it first.
 	saved := c.depth
 	c.depth = 0
-	o.link = c.walk(target, cut(ref), tokensPointer(tokens), false, false)
+	o.link = c.walk(target, cut(ref), tokensPointer(tokens), nil, false)
 	c.depth = saved
 	return o
 }

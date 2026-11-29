@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"math"
 	"net/textproto"
 	"strconv"
 	"strings"
@@ -61,17 +60,66 @@ func paramOf(value jsontext.Value) (param paramValue, present, ok bool) {
 		}
 		return paramValue{kind: '"', text: text}, true, true
 	case '0':
-		if n, err := strconv.ParseInt(string(value), 10, 64); err == nil && n >= -maxSafeInteger && n <= maxSafeInteger {
+		if n, ok := exactInteger(string(value)); ok {
 			return paramValue{kind: '0', text: strconv.FormatInt(n, 10)}, true, true
-		}
-		// An integer may be written with a fraction or exponent, as 2.0 or
-		// 2e3.
-		f, err := strconv.ParseFloat(string(value), 64)
-		if err == nil && f == math.Trunc(f) && math.Abs(f) <= maxSafeInteger {
-			return paramValue{kind: '0', text: strconv.FormatInt(int64(f), 10)}, true, true
 		}
 	}
 	return paramValue{}, false, false
+}
+
+// exactInteger returns the integer a JSON number's text writes, when it is
+// exactly an integer in the safe range. An integer may be written with a
+// fraction or exponent, as 2.0 or 2e3; the text is read exactly, so
+// 42.0000000000000001, which rounds to 42 as a float, is not one.
+func exactInteger(text string) (int64, bool) {
+	negative := strings.HasPrefix(text, "-")
+	text = strings.TrimPrefix(text, "-")
+	mantissa, exponent, hasExponent := strings.Cut(strings.ToLower(text), "e")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	shift := 0
+	if hasExponent {
+		// An exponent past this many digits cannot leave a safe integer.
+		const maxExponentDigits = 4
+		digits := strings.TrimLeft(strings.TrimPrefix(strings.TrimPrefix(exponent, "+"), "-"), "0")
+		if len(digits) > maxExponentDigits {
+			return 0, false
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(exponent, "+"))
+		if err != nil {
+			return 0, false
+		}
+		shift = n
+	}
+	digits := whole + fraction
+	// The value is digits times ten to the power of point.
+	point := shift - len(fraction)
+	if point < 0 {
+		cut := len(digits) + point
+		if cut < 0 {
+			cut = 0
+		}
+		if strings.Trim(digits[cut:], "0") != "" {
+			return 0, false
+		}
+		digits = digits[:cut]
+		point = 0
+	}
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		return 0, true
+	}
+	// 2^53-1 has 16 digits.
+	if len(digits)+point > 16 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(digits+strings.Repeat("0", point), 10, 64)
+	if err != nil || n > maxSafeInteger {
+		return 0, false
+	}
+	if negative {
+		n = -n
+	}
+	return n, true
 }
 
 // encode writes a value as a client writes it in an Mcp-Param header: text
@@ -129,19 +177,69 @@ func (p paramValue) matches(header string) bool {
 	return err == nil && got == want
 }
 
+// headerNode holds the arguments of one object annotated with
+// x-mcp-header, and the objects inside it that hold more.
+type headerNode struct {
+	// headers maps each annotated member to its canonical header name.
+	headers map[string]string
+	// children holds the members whose objects hold annotated members.
+	children map[string]*headerNode
+}
+
+// child returns the node of member name, or nil.
+func (n *headerNode) child(name string) *headerNode {
+	if n == nil {
+		return nil
+	}
+	return n.children[name]
+}
+
+// headerTree returns the annotated arguments of a schema, reached through
+// "properties" keys alone as MCP requires, whatever else the objects on
+// the way declare, and adds their header names to names. It returns nil
+// when there are none. An annotation that is not a header name is not one.
+func headerTree(schema map[string]any, names map[string]bool) *headerNode {
+	properties, _ := schema["properties"].(map[string]any)
+	var node *headerNode
+	for name, raw := range properties {
+		sub, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		header, annotated := sub["x-mcp-header"].(string)
+		annotated = annotated && isToken(header)
+		child := headerTree(sub, names)
+		if !annotated && child == nil {
+			continue
+		}
+		if node == nil {
+			node = &headerNode{headers: map[string]string{}, children: map[string]*headerNode{}}
+		}
+		if annotated {
+			node.headers[name] = headerName(header)
+			names[node.headers[name]] = true
+		}
+		if child != nil {
+			node.children[name] = child
+		}
+	}
+	return node
+}
+
 // paramHeaders returns the Mcp-Param headers a client writes for arguments
-// held in objects of root, reading them once. It returns false when an
-// annotated argument holds a value no header can carry, and, with strict
-// set, when the arguments hold members of an object the gateway does not
-// read, whose annotations it cannot know. Arguments that are not an object
-// carry no headers.
-func paramHeaders(root *object, arguments []byte, strict bool) ([]Header, bool) {
+// of an object whose annotated members root holds, reading them once. It
+// returns false when an annotated argument holds a value no header can
+// carry. Arguments that are not an object carry no headers.
+func paramHeaders(root *headerNode, arguments []byte) ([]Header, bool) {
+	if root == nil {
+		return nil, true
+	}
 	dec := jsontext.NewDecoder(bytes.NewReader(arguments))
 	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
 		return nil, true
 	}
 	var headers []Header
-	stack := []*object{root.target()}
+	stack := []*headerNode{root}
 	for len(stack) > 0 {
 		top := stack[len(stack)-1]
 		tok, err := dec.ReadToken()
@@ -167,21 +265,12 @@ func paramHeaders(root *object, arguments []byte, strict bool) ([]Header, bool) 
 			}
 			continue
 		}
-		if dec.PeekKind() == '{' {
-			if child := top.properties[name]; child != nil {
-				if _, err := dec.ReadToken(); err != nil {
-					return nil, false
-				}
-				stack = append(stack, child.target())
-				continue
+		if child := top.child(name); child != nil && dec.PeekKind() == '{' {
+			if _, err := dec.ReadToken(); err != nil {
+				return nil, false
 			}
-			if strict {
-				value, err := dec.ReadValue()
-				if err != nil || !bytes.Equal(bytes.Join(bytes.Fields(value), nil), []byte("{}")) {
-					return nil, false
-				}
-				continue
-			}
+			stack = append(stack, child)
+			continue
 		}
 		if dec.SkipValue() != nil {
 			return nil, false
@@ -190,31 +279,45 @@ func paramHeaders(root *object, arguments []byte, strict bool) ([]Header, bool) 
 	return headers, true
 }
 
-// defaultCarriesHeaders reports whether a default for member name of o can
-// be filled in with the headers it needs: every annotated value in it has a
-// header form, and it holds no members of an object the gateway does not
-// read, whose annotations it cannot know.
-func defaultCarriesHeaders(o *object, name string, value jsontext.Value) bool {
+// defaultCarriesHeaders reports whether every annotated value in a default
+// for member name of the object whose annotated members headers holds has
+// a header form, so the call it is filled into can carry its headers.
+func defaultCarriesHeaders(headers *headerNode, name string, value jsontext.Value) bool {
+	if headers == nil {
+		return true
+	}
+	if _, annotated := headers.headers[name]; !annotated && headers.child(name) == nil {
+		return true
+	}
 	quoted, err := jsonv2.Marshal(name)
 	if err != nil {
 		return false
 	}
 	doc := make([]byte, 0, len(quoted)+len(value)+3)
 	doc = append(append(append(append(doc, '{'), quoted...), ':'), value...)
-	_, ok := paramHeaders(&object{properties: map[string]*object{name: o.properties[name]}, headers: o.headers}, append(doc, '}'), true)
+	_, ok := paramHeaders(headers, append(doc, '}'))
 	return ok
 }
 
 // ParamHeaders returns the Mcp-Param headers a client writes for a call's
 // arguments, in the order the call holds them, and false when an annotated
-// argument holds a value no header can carry. Only arguments reached from
-// the input schema through "properties" keys alone are annotated, as MCP
-// requires.
+// argument holds a value no header can carry, or two annotated arguments
+// present share a header name, so no single header can carry both. Only
+// arguments reached from the input schema through "properties" keys alone
+// are annotated, as MCP requires.
 func (s *Shape) ParamHeaders(arguments json.RawMessage) ([]Header, bool) {
-	if s == nil || s.root == nil || len(s.headerNames) == 0 {
+	if s == nil || s.headers == nil {
 		return nil, true
 	}
-	return paramHeaders(s.root, arguments, false)
+	headers, ok := paramHeaders(s.headers, arguments)
+	seen := make(map[string]bool, len(headers))
+	for _, h := range headers {
+		if seen[h.Name] {
+			return nil, false
+		}
+		seen[h.Name] = true
+	}
+	return headers, ok
 }
 
 // CheckHeaders reports whether the Mcp-Param headers of a call, which values
@@ -223,7 +326,7 @@ func (s *Shape) ParamHeaders(arguments json.RawMessage) ([]Header, bool) {
 // carrying its value, and every other header the schema declares is
 // absent. Headers the schema does not declare are not checked.
 func (s *Shape) CheckHeaders(arguments json.RawMessage, values func(string) []string) bool {
-	if s == nil || s.root == nil || len(s.headerNames) == 0 {
+	if s == nil || s.headers == nil {
 		return true
 	}
 	headers, ok := s.ParamHeaders(arguments)
@@ -232,11 +335,6 @@ func (s *Shape) CheckHeaders(arguments json.RawMessage, values func(string) []st
 	}
 	want := make(map[string]paramValue, len(headers))
 	for _, h := range headers {
-		if _, repeated := want[h.Name]; repeated {
-			// Two arguments share a header name, so no header can carry
-			// both.
-			return false
-		}
 		want[h.Name] = h.param
 	}
 	for _, name := range s.headerNames {

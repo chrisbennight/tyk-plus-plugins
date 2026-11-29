@@ -22,6 +22,9 @@ type candidate struct {
 	// within the input schema, and value the pointer of its default, beside
 	// it or in the schema its reference names.
 	path, at, value string
+	// headers holds the annotated arguments of object, when it is reached
+	// from the input schema through "properties" keys alone.
+	headers *headerNode
 }
 
 // defaultValue is one default the gateway fills in.
@@ -108,8 +111,8 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 		// A filled-in default reaches the upstream with the Mcp-Param
 		// headers of the annotated values in it, which the gateway writes
 		// from the call it forwards.
-		if c.annotated && !defaultCarriesHeaders(d.object, d.name, value) {
-			c.warn(d.path, "its default holds a value an Mcp-Param header cannot carry, or members of an object the gateway does not read, which may need headers, so it is not filled in")
+		if !defaultCarriesHeaders(d.headers, d.name, value) {
+			c.warn(d.path, "its default holds an annotated value no Mcp-Param header can carry, so it is not filled in")
 			continue
 		}
 		// Candidates are found in each object's name order.

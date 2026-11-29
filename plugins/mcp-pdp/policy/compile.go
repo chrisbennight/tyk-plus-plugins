@@ -13,6 +13,8 @@ import (
 	"github.com/cedar-policy/cedar-go/x/exp/schema"
 	"github.com/cedar-policy/cedar-go/x/exp/schema/validate"
 	jsonv2 "github.com/go-json-experiment/json"
+
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
 )
 
 //go:embed schema.cedarschema
@@ -218,10 +220,17 @@ func Compile(in Inputs, version string) (*Snapshot, error) {
 			}
 			// Every approved definition has a fingerprint, so drift review can
 			// compare it exactly. Any definition that loads has one.
+			var definition []byte
 			if t.Definition != nil {
 				if t.Definition.fingerprint, err = DefinitionFingerprint(t.Definition.raw); err != nil {
 					return nil, fmt.Errorf("tool %q for proxy %q: %w", name, proxy, err)
 				}
+				definition = t.Definition.raw
+			}
+			// The same check refuses the approval during review; a set written
+			// by hand must not get past it.
+			if err := Unapprovable(name, definition); err != nil {
+				return nil, fmt.Errorf("tool %q for proxy %q: %w", name, proxy, err)
 			}
 		}
 	}
@@ -266,6 +275,11 @@ func Compile(in Inputs, version string) (*Snapshot, error) {
 		case "permitted", "policy_denied":
 		default:
 			return nil, fmt.Errorf("invalid expected outcome in activation check %d", i)
+		}
+		// Checks decide upstream tools, and the gateway refuses every upstream
+		// tool with a reserved name, whatever the rules say.
+		if c.Expect == "permitted" && strings.HasPrefix(c.Tool, toolcall.ReservedPrefix) {
+			return nil, fmt.Errorf("activation check %d expects %q to be permitted, but names starting with %q are reserved for the gateway's own Code Mode tools, so an upstream tool with one is always refused", i, c.Tool, toolcall.ReservedPrefix)
 		}
 		candidate := s
 		if h := c.HypotheticalTool; h != nil {

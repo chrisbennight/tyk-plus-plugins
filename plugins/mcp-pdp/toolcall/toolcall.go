@@ -178,6 +178,16 @@ func FoldName(name string) string {
 
 func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 
+// HoldsControl reports whether a member name holds a control character
+// (below U+0020, or U+007F), which some parsers drop or replace, so that
+// "name\u0000" can stand in for "name".
+func HoldsControl(name string) bool { return strings.ContainsFunc(name, isControl) }
+
+// ReservedPrefix starts the name of every tool the plug-in answers itself,
+// on every proxy. An upstream tool with such a name is never listed or
+// called, so no policy set may approve one.
+const ReservedPrefix = "codemode."
+
 // Envelope is the top level of a request other than a tools/call, as the
 // plug-in reads it.
 type Envelope struct {

@@ -274,6 +274,13 @@ func Apply(store, base, label string, actor policy.Actor, now func() time.Time, 
 			if d.Approve && !holds(d) {
 				return nil, fmt.Errorf("%s: the content does not have the fingerprint %s", Describe(d), d.Fingerprint)
 			}
+			// Compiling the new set would refuse it too; refusing here names
+			// the decision rather than the whole set.
+			if d.Approve && !d.Instructions {
+				if err := policy.Unapprovable(d.Tool, d.Definition); err != nil {
+					return nil, fmt.Errorf("%s: %w", Describe(d), err)
+				}
+			}
 			view, ok := active.Drift(d.Proxy)
 			if !ok {
 				return nil, fmt.Errorf("proxy %q is not under drift review in the active set", d.Proxy)

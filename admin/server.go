@@ -245,9 +245,11 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request, sess *session)
 // queueItem is one waiting change on the review queue.
 type queueItem struct {
 	Tool, Shown, Kind, Fingerprint, State, Gateway, Value string
-	Flags                                                 []driftreview.Flag
-	FirstSeen                                             time.Time
-	Instructions                                          bool
+	// Refusal says why no review may approve the change, or is empty.
+	Refusal      string
+	Flags        []driftreview.Flag
+	FirstSeen    time.Time
+	Instructions bool
 }
 
 func (s *server) queue(w http.ResponseWriter, r *http.Request, sess *session) {
@@ -278,7 +280,7 @@ func (s *server) queue(w http.ResponseWriter, r *http.Request, sess *session) {
 		}
 		items = append(items, queueItem{Tool: t.Entry.Tool, Shown: driftreview.ShownName(t.Entry.Tool), Kind: t.Kind + " tool",
 			Fingerprint: t.Entry.Fingerprint, State: state, Gateway: driftreview.ShownName(t.Entry.Gateway), FirstSeen: t.Entry.FirstSeen,
-			Value: item{Tool: t.Entry.Tool, Fingerprint: t.Entry.Fingerprint}.encode(),
+			Value: item{Tool: t.Entry.Tool, Fingerprint: t.Entry.Fingerprint}.encode(), Refusal: refusal(t.Entry.Tool, t.Entry.Definition),
 			Flags: driftreview.Flags(t.Entry.Definition, "", driftreview.OtherTools(names, t.Entry.Tool))})
 	}
 	for _, e := range instructions {
@@ -412,6 +414,7 @@ func (s *server) change(w http.ResponseWriter, r *http.Request, sess *session) {
 			data["NotDeclared"] = true
 		}
 		data["Kind"], data["FirstSeen"], data["Gateway"] = kind, entry.FirstSeen, driftreview.ShownName(entry.Gateway)
+		data["Refusal"] = refusal(tool, entry.Definition)
 		data["Flags"] = driftreview.Flags(entry.Definition, "", driftreview.OtherTools(names, tool))
 		data["Approved"] = approvedFingerprint == fingerprint
 		data["Rejected"] = view.Rejected(tool, fingerprint)
@@ -608,6 +611,11 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, sess *session) {
 			return
 		}
 		d.Definition = entry.Definition
+		if why := refusal(tool, entry.Definition); d.Approve && why != "" {
+			// The change page offers no approval; this form was made by hand.
+			s.fail(w, sess, http.StatusBadRequest, why)
+			return
+		}
 		if d.Approve {
 			// Gateways compare the approved definition with what the
 			// upstream declares now, so approving one it has since replaced
@@ -660,6 +668,15 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, sess *session) {
 	slog.Info("Decision made", "action", action, "proxy", proxy, "tool", tool, "instructions", instructions,
 		"fingerprint", fingerprint, "set", set, "issuer", sess.actor.Issuer, "subject", sess.actor.Subject)
 	http.Redirect(w, r, back+"&done="+map[string]string{"approve": "approved", "reject": "rejected"}[action], http.StatusSeeOther)
+}
+
+// refusal says, with hidden characters written out, why no review may
+// approve a tool definition, or returns "" when one may.
+func refusal(tool string, definition []byte) string {
+	if err := policy.Unapprovable(tool, definition); err != nil {
+		return driftreview.ShownName(strings.TrimPrefix(err.Error(), policy.ErrUnapprovable.Error()+": "))
+	}
+	return ""
 }
 
 func short(fp string) string {

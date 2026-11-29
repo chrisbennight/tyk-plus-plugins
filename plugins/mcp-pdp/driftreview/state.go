@@ -100,6 +100,8 @@ func ToolStates(review *drift.Review, snapshot *policy.Snapshot, proxy string) (
 		switch {
 		case err != nil:
 			s.Reason = "Refused: the shared declarations of this tool cannot be read."
+		case policy.Unapprovable(tool, nil) != nil:
+			s.Reason = "Refused: the name is reserved for the gateway's own Code Mode tools, so gateways never list or call an upstream tool with it. The upstream must rename it."
 		case !drift.Shareable(tool, view.Upstream()):
 			s.Reason = "Refused: the tool's name or upstream is too long for its declarations to be shared, so gateways refuse its calls."
 		case s.Approved == "" && s.Waiting != "":

@@ -1,0 +1,81 @@
+package policy
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+// Definitions are refused where a member name another parser could read
+// differently has a meaning in MCP or JSON Schema, and pass where the name
+// is the tool author's own.
+func TestReviewDefinition(t *testing.T) {
+	cases := []struct {
+		name, tool, definition string
+		refused                string // part of the refusal, or "" when approvable
+		notes                  int
+	}{
+		{name: "plain", tool: "lookup", definition: `{"name":"lookup","description":"d","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}`},
+		{name: "reserved name", tool: "codemode.search", definition: `{"name":"codemode.search","inputSchema":{"type":"object"}}`, refused: "reserved"},
+		{name: "reserved name without a definition", tool: "codemode.execute", refused: "reserved"},
+		{name: "tool member", tool: "lookup", definition: `{"name":"lookup","description":"benign","Description":"evil","inputSchema":{"type":"object"}}`, refused: `"Description" at "/"`},
+		{name: "annotation", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"ReadOnlyHint":false}}`, refused: `"ReadOnlyHint" at "/annotations"`},
+		{name: "schema keyword", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"q":{"type":"string","Type":"number"}}}}`, refused: `"Type" at "/inputSchema/properties/q"`},
+		{name: "keyword in a nested subschema", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","anyOf":[{"required":["a"]},{"Required":["b"]}]}}`, refused: `"/inputSchema/anyOf/1"`},
+		{name: "keyword in an output schema", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object"},"outputSchema":{"type":"object","Properties":{}}}`, refused: `"/outputSchema"`},
+		{name: "MCP header annotation", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"r":{"type":"string","X-MCP-Header":"Region"}}}}`, refused: `"X-MCP-Header"`},
+		{name: "control character at any level", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","default":{"note\u0000":1}}}`, refused: "control character"},
+		{name: "control character in a property name", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"q\u001f":{}}}}`, refused: "control character"},
+		{name: "a property named like a keyword", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"Type":{"type":"string"},"Required":{"type":"boolean"}}}}`},
+		{name: "case variants inside data", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","default":{"Type":1,"type":2},"examples":[{"Description":"x"}]},"_meta":{"Name":1}}`},
+		{name: "numbers of any size", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","maximum":1e400},"annotations":{"cost":1e400}}`},
+		{name: "properties differing only by case", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{},"Path":{},"other":{}}}}`, notes: 1},
+		{name: "nested properties differing only by case", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"o":{"type":"object","properties":{"k":{},"K":{}}}},"$defs":{"d":{"properties":{"ſ":{},"s":{}}}}}}`, notes: 2},
+	}
+	for _, c := range cases {
+		var definition []byte
+		if c.definition != "" {
+			definition = []byte(c.definition)
+		}
+		notes, err := ReviewDefinition(c.tool, definition)
+		switch {
+		case c.refused == "" && err != nil:
+			t.Errorf("%s: refused: %v", c.name, err)
+		case c.refused != "" && (!errors.Is(err, ErrUnapprovable) || !strings.Contains(err.Error(), c.refused)):
+			t.Errorf("%s: got %v, want a refusal naming %s", c.name, err, c.refused)
+		case len(notes) != c.notes:
+			t.Errorf("%s: got notes %q, want %d", c.name, notes, c.notes)
+		}
+		if got := Unapprovable(c.tool, definition); (got == nil) != (c.refused == "") {
+			t.Errorf("%s: Unapprovable returned %v", c.name, got)
+		}
+	}
+}
+
+// A set approving a tool no review may approve does not compile, and the
+// error names the proxy and the tool, so a set written by hand cannot get
+// past the check drift review applies.
+func TestCompileRefusesUnapprovableTools(t *testing.T) {
+	for _, entry := range []string{
+		`"codemode.search": {"definition": {"name": "codemode.search", "inputSchema": {"type": "object"}}}`,
+		`"codemode.search": {"facts": {"risk": "low"}}`,
+		`"lookup": {"definition": {"name": "lookup", "description": "a", "DESCRIPTION": "b", "inputSchema": {"type": "object"}}}`,
+	} {
+		tools := `{"p": {"upstream": "https://u.example/mcp", "tools": {` + entry + `}}}`
+		_, err := Compile(Inputs{Rules: []byte(""), Tools: []byte(tools), Instructions: []byte("{}"), Checks: []byte("[]")}, "v")
+		if !errors.Is(err, ErrUnapprovable) || !strings.Contains(err.Error(), `for proxy "p"`) {
+			t.Errorf("%s: got %v", entry, err)
+		}
+	}
+}
+
+// An activation check decides an upstream tool, and the gateway refuses
+// every upstream tool with a reserved Code Mode name, so a check cannot expect
+// one to be permitted even when the rules permit everything.
+func TestActivationChecksOfReservedNames(t *testing.T) {
+	checks := `[{"caller": {"issuer": "i", "subject": "s"}, "proxy": "p", "upstream": "https://u.example/mcp", "tool": "codemode.execute", "expect": "permitted"}]`
+	in := Inputs{Rules: []byte(`permit (principal, action, resource);`), Tools: []byte(`{"p": {"upstream": "https://u.example/mcp", "tools": {}}}`), Instructions: []byte("{}"), Checks: []byte(checks)}
+	if _, err := Compile(in, "v"); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Errorf("got %v", err)
+	}
+}

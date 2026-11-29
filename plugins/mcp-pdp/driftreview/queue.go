@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/argschema"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/drift"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
 	jsonv2 "github.com/go-json-experiment/json"
@@ -188,26 +187,6 @@ type Decision struct {
 	// opted out of refusing members its definition does not declare. Unset,
 	// the tool keeps its current setting.
 	ForwardUndeclared *bool
-}
-
-// SchemaWarnings names the parts of a tool definition's input schema that
-// the gateway leaves open, because it cannot tell which members they
-// declare, and the defaults it does not fill in, so a reviewer knows where
-// undeclared members are not refused and where rules decide without a
-// default.
-func SchemaWarnings(definition jsontext.Value) []string {
-	var d struct {
-		InputSchema jsontext.Value `json:"inputSchema"`
-	}
-	if jsonv2.Unmarshal(definition, &d) != nil {
-		return nil
-	}
-	_, warnings := argschema.Compile(d.InputSchema, false)
-	out := make([]string, 0, len(warnings))
-	for _, w := range warnings {
-		out = append(out, w.String())
-	}
-	return out
 }
 
 // Describe names a decision's subject for a terminal, with hidden

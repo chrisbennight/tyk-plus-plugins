@@ -82,13 +82,50 @@ func (o *object) target() *object {
 	return o
 }
 
+// Kind says what a Warning reports.
+type Kind int
+
+const (
+	// Open is a part of the schema the gateway leaves open, because it
+	// cannot tell which members it declares, so undeclared members there are
+	// not refused.
+	Open Kind = iota
+	// Unfilled is a default the gateway does not fill in.
+	Unfilled
+	// Refusing is a default the gateway fills in, but whose Mcp-Param
+	// headers would pass the limits it sends, so a call that leaves the
+	// member out is refused.
+	Refusing
+	kinds
+)
+
+// Counts holds how many warnings of each kind a list reports.
+type Counts struct {
+	Open, Unfilled, Refusing int
+}
+
 // Warning describes part of a schema the gateway leaves open because it
-// cannot tell which members it declares, or a default it does not fill in.
+// cannot tell which members it declares, or a default it does not fill in
+// or that refuses calls.
 type Warning struct {
+	Kind Kind
 	// Path names the object, as property names joined by ".", or "" for the
 	// top level.
 	Path   string
 	Reason string
+	// More is set only on the summary that ends a list past maxWarnings: it
+	// counts the warnings of its Kind left out of the list.
+	More int
+}
+
+// Count returns how many warnings of each kind a list from Compile reports,
+// including those its summaries count.
+func Count(warnings []Warning) Counts {
+	var counts [kinds]int
+	for _, w := range warnings {
+		counts[w.Kind] += max(w.More, 1)
+	}
+	return Counts{Open: counts[Open], Unfilled: counts[Unfilled], Refusing: counts[Refusing]}
 }
 
 func (w Warning) String() string {
@@ -107,7 +144,7 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	// pointers it follows then read without decoding again.
 	var root map[string]any
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
-		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
+		return &Shape{}, []Warning{{Kind: Open, Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
 	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}}
 	headerNames := map[string]bool{}
@@ -115,8 +152,18 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	shape := &Shape{root: c.walk(root, "", "", headers, true), headers: headers, headerNames: slices.Sorted(maps.Keys(headerNames))}
 	c.shortenLinks()
 	shape.filling = c.checkDefaults(inputSchema)
-	if c.dropped > 0 {
-		c.warnings = append(c.warnings, Warning{Reason: fmt.Sprintf("%d more parts of the schema are left open", c.dropped)})
+	if n := c.dropped[Open]; n > 0 {
+		c.warnings = append(c.warnings, Warning{Kind: Open, Reason: fmt.Sprintf("%d more parts of the schema are left open", n), More: n})
+	}
+	if n := c.dropped[Unfilled]; n > 0 {
+		reason := fmt.Sprintf("%d more defaults are not filled in", n)
+		if m := c.droppedUndeclared; m > 0 {
+			reason += fmt.Sprintf(", %d of them only when undeclared arguments are refused (the default)", m)
+		}
+		c.warnings = append(c.warnings, Warning{Kind: Unfilled, Reason: reason, More: n})
+	}
+	if n := c.dropped[Refusing]; n > 0 {
+		c.warnings = append(c.warnings, Warning{Kind: Refusing, Reason: fmt.Sprintf("%d more defaults refuse calls that leave them out", n), More: n})
 	}
 	return shape, c.warnings
 }
@@ -150,8 +197,11 @@ type compiler struct {
 	// depth counts the objects being read, one inside another, within the
 	// input schema or the reference target being compiled.
 	depth int
-	// dropped counts warnings past maxWarnings.
-	dropped int
+	// dropped counts the warnings of each kind past maxWarnings, and
+	// droppedUndeclared those of them about defaults holding undeclared
+	// members, which a tool opted out fills.
+	dropped           [kinds]int
+	droppedUndeclared int
 	// names holds the reference each reference object was made for, to name
 	// it in a warning.
 	names map[*object]string
@@ -192,7 +242,7 @@ func (c *compiler) shortenLinks() {
 		case current.link == nil:
 			target = current
 		default:
-			c.warn(c.names[current], "a chain of references loops back on itself, so the object it names is left open")
+			c.warn(Open, c.names[current], "a chain of references loops back on itself, so the object it names is left open")
 			target = &object{properties: map[string]*object{}}
 		}
 		for _, o := range chain {
@@ -202,14 +252,15 @@ func (c *compiler) shortenLinks() {
 	}
 }
 
-// warn records a part of the schema left open. At most maxWarnings are
-// kept, so a definition cannot make its review page hold an unbounded list.
-func (c *compiler) warn(path, format string, args ...any) {
+// warn records a warning of the given kind. At most maxWarnings are kept,
+// and the rest counted, so a definition cannot make its review page hold an
+// unbounded list.
+func (c *compiler) warn(kind Kind, path, format string, args ...any) {
 	if len(c.warnings) >= maxWarnings {
-		c.dropped++
+		c.dropped[kind]++
 		return
 	}
-	c.warnings = append(c.warnings, Warning{Path: path, Reason: fmt.Sprintf(format, args...)})
+	c.warnings = append(c.warnings, Warning{Kind: kind, Path: path, Reason: fmt.Sprintf(format, args...)})
 }
 
 // walk reads one schema at path, whose JSON Pointer within the input schema
@@ -222,7 +273,7 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 	// first: the object they build is not the reference's target alone.
 	for _, keyword := range composed {
 		if _, ok := schema[keyword]; ok {
-			c.warn(path, "%q may declare members this gateway does not read, so the object is left open", keyword)
+			c.warn(Open, path, "%q may declare members this gateway does not read, so the object is left open", keyword)
 			return nil
 		}
 	}
@@ -231,7 +282,7 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 	if deps, ok := schema["dependencies"].(map[string]any); ok {
 		for _, value := range deps {
 			if _, isSchema := value.(map[string]any); isSchema {
-				c.warn(path, "%q may declare members this gateway does not read, so the object is left open", "dependencies")
+				c.warn(Open, path, "%q may declare members this gateway does not read, so the object is left open", "dependencies")
 				return nil
 			}
 		}
@@ -239,7 +290,7 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 	if _, ok := schema["$id"]; ok && !root {
 		// A nested $id starts another schema resource, against which the
 		// references inside it resolve.
-		c.warn(path, "%q starts another schema resource, so the object is left open", "$id")
+		c.warn(Open, path, "%q starts another schema resource, so the object is left open", "$id")
 		return nil
 	}
 	if raw, ok := schema["$ref"]; ok {
@@ -250,13 +301,13 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 		return o
 	}
 	if c.depth >= maxDepth {
-		c.warn(path, "the schema nests more than %d levels deep, so the objects below are left open", maxDepth)
+		c.warn(Open, path, "the schema nests more than %d levels deep, so the objects below are left open", maxDepth)
 		return nil
 	}
 	if _, ok := schema["patternProperties"]; ok {
 		// JSON Schema patterns are ECMA-262 regular expressions, which Go's
 		// regexp does not match the same way, such as for \s.
-		c.warn(path, "%q uses regular expressions this gateway does not evaluate, so the object is left open", "patternProperties")
+		c.warn(Open, path, "%q uses regular expressions this gateway does not evaluate, so the object is left open", "patternProperties")
 		return nil
 	}
 	rawProperties, ok := schema["properties"]
@@ -266,7 +317,7 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 	}
 	properties, ok := rawProperties.(map[string]any)
 	if !ok {
-		c.warn(path, "%q is not an object, so the object is left open", "properties")
+		c.warn(Open, path, "%q is not an object, so the object is left open", "properties")
 		return nil
 	}
 	o := &object{properties: map[string]*object{}, accepted: slices.Sorted(maps.Keys(properties))}
@@ -364,13 +415,13 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	ref, _ := raw.(string)
 	for _, own := range []string{"properties", "patternProperties", "additionalProperties"} {
 		if _, ok := schema[own]; ok {
-			c.warn(path, "%q beside %q applies both, so the object is left open", "$ref", own)
+			c.warn(Open, path, "%q beside %q applies both, so the object is left open", "$ref", own)
 			return nil
 		}
 	}
 	tokens, ok := pointer(ref)
 	if !ok {
-		c.warn(path, "the reference %s is not within this schema, so the object is left open", quote(ref))
+		c.warn(Open, path, "the reference %s is not within this schema, so the object is left open", quote(ref))
 		return nil
 	}
 	// Each token is quoted, so no two pointers share a key.
@@ -384,7 +435,7 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	c.refs[key], c.names[o] = o, cut(ref)
 	target, ok := c.resolve(tokens)
 	if !ok {
-		c.warn(cut(ref), "the reference does not name a schema this gateway can follow, so the object is left open")
+		c.warn(Open, cut(ref), "the reference does not name a schema this gateway can follow, so the object is left open")
 		return o
 	}
 	// The target's warnings name its place in the schema, once, rather than

@@ -2,17 +2,13 @@ package argschema
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"maps"
-	"math"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
-	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -26,6 +22,9 @@ type candidate struct {
 	// within the input schema, and value the pointer of its default, beside
 	// it or in the schema its reference names.
 	path, at, value string
+	// headers holds the annotated arguments of object, when it is reached
+	// from the input schema through "properties" keys alone.
+	headers *headerNode
 }
 
 // defaultValue is one default the gateway fills in.
@@ -33,23 +32,12 @@ type defaultValue struct {
 	name string
 	// value is the default as the schema writes it.
 	value jsontext.Value
-	// headers carry the member, and any annotated member inside it, on
-	// calls of MCP 2026-07-28 and later.
-	headers []Header
-}
-
-// Header is an HTTP header the upstream needs beside a filled-in member.
-type Header struct {
-	Name, Value string
 }
 
 // Filled is one member the gateway filled in.
 type Filled struct {
 	// Path names the member, as a Warning names an object.
 	Path string
-	// Headers are the Mcp-Param headers that carry the member, and any
-	// annotated member inside it, on calls of MCP 2026-07-28 and later.
-	Headers []Header
 }
 
 // ErrTooLarge reports a call that filling its defaults would make larger
@@ -120,13 +108,15 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 			c.warn(d.path, "its default holds members the schema does not declare, so it is not filled in")
 			continue
 		}
-		fill := defaultValue{name: d.name, value: value}
-		if !collectHeaders(d.object, d.name, value, c.annotated, &fill.headers) {
-			c.warn(d.path, "its default holds members of an object the gateway does not read, which may need headers, so it is not filled in")
+		// A filled-in default reaches the upstream with the Mcp-Param
+		// headers of the annotated values in it, which the gateway writes
+		// from the call it forwards.
+		if !defaultCarriesHeaders(d.headers, d.name, value) {
+			c.warn(d.path, "its default holds an annotated value no Mcp-Param header can carry, so it is not filled in")
 			continue
 		}
 		// Candidates are found in each object's name order.
-		d.object.defaults = append(d.object.defaults, fill)
+		d.object.defaults = append(d.object.defaults, defaultValue{name: d.name, value: value})
 		filling = true
 	}
 	return filling
@@ -329,86 +319,6 @@ func tokensPointer(tokens []string) string {
 	return b.String()
 }
 
-// maxSafeInteger is the largest integer MCP allows in an Mcp-Param header:
-// 2^53-1, the largest JavaScript represents exactly.
-const maxSafeInteger = 1<<53 - 1
-
-// collectHeaders appends the Mcp-Param headers carrying a member of o and
-// every annotated member inside its value, as a client writes them from the
-// call's body. When the schema uses x-mcp-header, it returns false for a
-// value holding members of an object the gateway does not read, whose
-// annotations it cannot know.
-func collectHeaders(o *object, name string, value jsontext.Value, annotated bool, headers *[]Header) bool {
-	if header, ok := o.headers[name]; ok {
-		if text, ok := headerValue(value); ok {
-			*headers = append(*headers, Header{Name: header, Value: text})
-		}
-	}
-	if value.Kind() != '{' {
-		return true
-	}
-	var members map[string]jsontext.Value
-	if jsonv2.Unmarshal(value, &members) != nil {
-		return false
-	}
-	child := o.properties[name]
-	if child == nil {
-		return !annotated || len(members) == 0
-	}
-	child = child.target()
-	for _, member := range slices.Sorted(maps.Keys(members)) {
-		if !collectHeaders(child, member, members[member], annotated, headers) {
-			return false
-		}
-	}
-	return true
-}
-
-// headerValue writes a member's value as MCP 2026-07-28 writes it in an
-// Mcp-Param header. Only strings, integers in the safe range and booleans
-// have a header form; a null value has no header.
-func headerValue(value jsontext.Value) (string, bool) {
-	switch value.Kind() {
-	case 't':
-		return "true", true
-	case 'f':
-		return "false", true
-	case '"':
-		var text string
-		if jsonv2.Unmarshal(value, &text) != nil {
-			return "", false
-		}
-		return headerText(text), true
-	case '0':
-		if n, err := strconv.ParseInt(string(value), 10, 64); err == nil && n >= -maxSafeInteger && n <= maxSafeInteger {
-			return strconv.FormatInt(n, 10), true
-		}
-		// An integer may be written with a fraction or exponent, as 2.0 or
-		// 2e3.
-		f, err := strconv.ParseFloat(string(value), 64)
-		if err == nil && f == math.Trunc(f) && math.Abs(f) <= maxSafeInteger {
-			return strconv.FormatInt(int64(f), 10), true
-		}
-	}
-	return "", false
-}
-
-// headerText writes a string as an Mcp-Param value: as it is when it is
-// visible ASCII or spaces, without leading or trailing whitespace, and does
-// not look like an encoded value, and otherwise Base64-encoded between the
-// markers MCP defines.
-func headerText(text string) string {
-	plain := !strings.HasPrefix(text, " ") && !strings.HasSuffix(text, " ") &&
-		!(strings.HasPrefix(text, "=?base64?") && strings.HasSuffix(text, "?="))
-	for i := 0; plain && i < len(text); i++ {
-		plain = text[i] >= 0x20 && text[i] <= 0x7e
-	}
-	if plain {
-		return text
-	}
-	return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(text)) + "?="
-}
-
 // isToken reports whether name is an HTTP field-name token (RFC 9110,
 // section 5.1), as MCP requires of x-mcp-header.
 func isToken(name string) bool {
@@ -488,7 +398,7 @@ func (s *Shape) Fill(arguments json.RawMessage) (json.RawMessage, []Filled, erro
 				if out.Len() > maxFilledBytes {
 					return arguments, nil, ErrTooLarge
 				}
-				filled = append(filled, Filled{Path: schemaPath(top.path, d.name), Headers: d.headers})
+				filled = append(filled, Filled{Path: schemaPath(top.path, d.name)})
 			}
 			if enc.WriteToken(tok) != nil {
 				return arguments, nil, nil

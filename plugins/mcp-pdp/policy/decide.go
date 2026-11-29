@@ -192,6 +192,33 @@ func (s *Snapshot) FillDefaults(proxy, name string, args json.RawMessage) (json.
 	return t.shape.Fill(args)
 }
 
+// CheckParamHeaders reports whether a call's Mcp-Param headers, which
+// values returns by canonical name, are those a client writes for its
+// arguments under the tool's approved definition; see
+// argschema.Shape.CheckHeaders. A tool without an approved definition
+// declares no headers the gateway can check.
+func (s *Snapshot) CheckParamHeaders(proxy, name string, args json.RawMessage, values func(string) []string) bool {
+	t := s.tools[proxy].Tools[name]
+	if t == nil || t.shape == nil {
+		return true
+	}
+	return t.shape.CheckHeaders(args, values)
+}
+
+// ParamHeaders returns the Mcp-Param headers the upstream receives with a
+// call's arguments under the tool's approved definition, and false when an
+// annotated argument holds a value no header can carry. governed is false
+// for a tool without an approved definition, whose headers the gateway
+// leaves as the client sent them.
+func (s *Snapshot) ParamHeaders(proxy, name string, args json.RawMessage) (headers []argschema.Header, ok, governed bool) {
+	t := s.tools[proxy].Tools[name]
+	if t == nil || t.shape == nil {
+		return nil, true, false
+	}
+	headers, ok = t.shape.ParamHeaders(args)
+	return headers, ok, true
+}
+
 // UndeclaredArguments returns the message refusing a call's members that the
 // tool's approved definition does not declare, or "" when there are none or
 // the tool has no approved definition.

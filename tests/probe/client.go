@@ -249,6 +249,11 @@ func (c *conn) reopen(cred credential) bool {
 
 // rpc sends one request with a fresh ID. A JSON-RPC reply must echo that ID.
 func (c *conn) rpc(cred credential, method string, params map[string]any) response {
+	return c.rpcWith(cred, method, params, nil)
+}
+
+// rpcWith sends a request as rpc does, with extra headers added.
+func (c *conn) rpcWith(cred credential, method string, params map[string]any, extra http.Header) response {
 	name, _ := params["name"].(string)
 	c.lastID++
 	id := c.lastID
@@ -256,6 +261,11 @@ func (c *conn) rpc(cred credential, method string, params map[string]any) respon
 	send := func() *http.Response {
 		req, _ := http.NewRequest(http.MethodPost, c.url, bytes.NewReader(body))
 		req.Header = c.headers(cred, method, name)
+		for k, values := range extra {
+			for _, v := range values {
+				req.Header.Add(k, v)
+			}
+		}
 		res, err := httpClient.Do(req)
 		check(err == nil, "%s: %v", method, err)
 		return res

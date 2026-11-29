@@ -8,7 +8,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/textproto"
 	"strconv"
+	"strings"
 
 	"github.com/TykTechnologies/tyk/ctx"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/argschema"
@@ -99,10 +101,16 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	// builtIn is set when the plug-in answers the call itself.
 	builtIn := false
-	// forwarded is the call as the upstream receives it when permitted, and
-	// filled the defaults filled into it.
+	// forwarded is the call as the upstream receives it when permitted,
+	// filled the defaults filled into it, and paramHeaders its Mcp-Param
+	// headers when governed is set.
 	var forwarded []byte
 	var filled []argschema.Filled
+	var paramHeaders []argschema.Header
+	governed := false
+	// Calls of MCP 2026-07-28 and later carry Mcp-Param headers. Tyk refuses
+	// a protocol version that is not a date, so revisions compare as text.
+	headerCall := r.Header.Get("Mcp-Protocol-Version") >= headerVersion
 	// The call is read once, and the decision and any built-in tool use only
 	// this reading.
 	call, parseErr := req.call, req.callErr
@@ -145,6 +153,7 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		reason = "invalid_call"
 		proxy := oas.GetTykExtension().Info.ID
 		if validBody && call.Method == "tools/call" && call.Name == name {
+			sent := call.Arguments
 			// The defaults of the tool's approved definition are filled in
 			// first, so the decision, the check for undeclared members and
 			// the upstream all read the same call. A call filling would make
@@ -171,6 +180,9 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 				if reason == "" {
 					reason, rules = state.DecideFilled(who, proxy, oas.GetTykExtension().Upstream.URL, name, call.Arguments)
 				}
+				if reason == "permitted" && headerCall {
+					reason, paramHeaders, governed = paramHeadersFor(r, state, proxy, name, sent, call.Arguments, isNested)
+				}
 			}
 		}
 	}
@@ -182,6 +194,12 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		attrs = append(attrs, "filled", filledPaths(filled))
 	}
 	slog.Info("Cedar authorization", attrs...)
+	if reason == "header_mismatch" {
+		// MCP 2026-07-28 answers a header that does not match the body with
+		// 400 and HeaderMismatch.
+		refuseWith(w, req.id, http.StatusBadRequest, -32020, "Header mismatch")
+		return
+	}
 	if reason == "undeclared_argument" {
 		// MCP treats input validation errors as tool execution errors
 		// (SEP-1303), so the model is told which members to drop and can
@@ -199,7 +217,9 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		// not the client's bytes, so its own JSON parser cannot read a
 		// different call.
 		setRequestBody(r, forwarded)
-		setFilledHeaders(r, filled)
+		if headerCall && governed {
+			setParamHeaders(r, paramHeaders)
+		}
 		// Only a permitted call reaches the identity provider.
 		upstreamCredential(w, r, data, req.id)
 		return
@@ -223,19 +243,39 @@ func setRequestBody(r *http.Request, body []byte) {
 // headers.
 const headerVersion = "2026-07-28"
 
-// setFilledHeaders adds the Mcp-Param header of each filled-in member that
-// has one, on calls of an MCP revision that carries them, since a server
-// refuses a call whose body holds an annotated value without its header.
-// Tyk refuses a protocol version that is not a date, so revisions compare
-// as text.
-func setFilledHeaders(r *http.Request, filled []argschema.Filled) {
-	if r.Header.Get("Mcp-Protocol-Version") < headerVersion {
-		return
+// paramHeadersFor checks the Mcp-Param headers of a permitted call of MCP
+// 2026-07-28 or later against the arguments the client sent, and returns
+// the headers the upstream receives with the arguments forwarded. It
+// returns "header_mismatch" when they differ, as a server reading the body
+// must refuse such a call, or when no header can carry an annotated value.
+// They are checked only once rules permit the call, so a caller they refuse
+// learns nothing about the tool's headers. Code Mode's nested calls are
+// written by the plug-in, which sends no such headers, so only the headers
+// forwarded with them are written. governed is false for a tool without an
+// approved definition, whose headers are forwarded as the client sent them.
+func paramHeadersFor(r *http.Request, state *policy.Snapshot, proxy, name string, sent, forwarded json.RawMessage, nested bool) (reason string, headers []argschema.Header, governed bool) {
+	if !nested && !state.CheckParamHeaders(proxy, name, sent, r.Header.Values) {
+		return "header_mismatch", nil, false
 	}
-	for _, f := range filled {
-		for _, h := range f.Headers {
-			r.Header.Set(h.Name, h.Value)
+	headers, ok, governed := state.ParamHeaders(proxy, name, forwarded)
+	if !ok {
+		return "header_mismatch", nil, false
+	}
+	return "permitted", headers, governed
+}
+
+// setParamHeaders replaces the Mcp-Param headers forwarded upstream with
+// those written from the call the plug-in forwards, including any defaults
+// it filled in, so the upstream reads the same values as the body. Headers
+// the tool's definition does not declare are dropped: nothing checked them.
+func setParamHeaders(r *http.Request, headers []argschema.Header) {
+	for name := range r.Header {
+		if strings.HasPrefix(textproto.CanonicalMIMEHeaderKey(name), "Mcp-Param-") {
+			delete(r.Header, name)
 		}
+	}
+	for _, h := range headers {
+		r.Header.Set(h.Name, h.Value)
 	}
 }
 
@@ -334,9 +374,14 @@ func readBody(r *http.Request) ([]byte, error) {
 }
 
 func refuse(w http.ResponseWriter, id json.RawMessage, message string) {
+	refuseWith(w, id, http.StatusForbidden, -32002, message)
+}
+
+// refuseWith answers a request with a JSON-RPC error and an HTTP status.
+func refuseWith(w http.ResponseWriter, id json.RawMessage, status, code int, message string) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusForbidden)
-	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32002, "message": message}})
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": message}})
 }
 
 func main() {}

@@ -133,9 +133,23 @@ func policySuite(k keys) {
 	properties["region"] = map[string]any{"type": "string", "default": "eu-wést", "x-mcp-header": "Region"}
 	publishInventory(map[string]any{"lookup": map[string]any{"facts": args("readOnly", true), "definition": withDefault,
 		"arguments": args("count", "long")}}, upstream, "activated")
-	for _, each := range []*conn{c, connect(k.operator, newerProtocol)} {
-		filledCall(each, k.operator, "lookup", args("count", 1), args("count", 1, "region", "eu-wést"), "=?base64?ZXUtd8Opc3Q=?=")
-		filledCall(each, k.operator, "lookup", args("count", 1, "region", "us"), args("count", 1, "region", "us"), "")
+	newer := connect(k.operator, newerProtocol)
+	region := func(values ...string) http.Header { return http.Header{"Mcp-Param-Region": values} }
+	for _, each := range []*conn{c, newer} {
+		filledCall(each, k.operator, "lookup", args("count", 1), args("count", 1, "region", "eu-wést"), nil, "=?base64?ZXUtd8Opc3Q=?=")
+		filledCall(each, k.operator, "lookup", args("count", 1, "region", "us"), args("count", 1, "region", "us"), region("us"), "us")
+	}
+	// On the newer protocol a client's Mcp-Param headers must match the
+	// body: a matching header passes in either encoding, and a header the
+	// definition does not declare is dropped rather than forwarded. An
+	// upstream that speaks only the older protocol has no such headers.
+	if newer.version == newerProtocol {
+		filledCall(newer, k.operator, "lookup", args("count", 1, "region", "us"), args("count", 1, "region", "us"),
+			http.Header{"Mcp-Param-Region": {"=?base64?dXM=?="}, "Mcp-Param-Other": {"x"}}, "us")
+		headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), region("eu"))
+		headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), nil)
+		headerRefused(newer, k.operator, "lookup", args("count", 1), region("us"))
+		headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), region("us", "us"))
 	}
 	publishInventory(inventory, upstream, "activated")
 	// A null tool entry is rejected rather than treated as a reviewed tool.

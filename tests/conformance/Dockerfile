@@ -18,8 +18,8 @@ ENV PORT=3000
 EXPOSE 3000
 CMD ["npx", "--no-install", "tsx", "everything-server.ts"]
 
-# The suite and the proxy that adds the test caller's key, in one container so
-# the suite reaches the gateway through localhost.
+# The suite and the proxy that adds the test caller's key, in one container:
+# the suite reaches the proxy at localhost, and the proxy reaches the gateway.
 FROM node AS runner
 WORKDIR /conformance
 COPY runner/package.json runner/package-lock.json ./

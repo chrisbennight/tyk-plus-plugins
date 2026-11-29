@@ -228,8 +228,9 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 		// own client check does not apply to it, but the headers forwarded
 		// with it must still fit what the gateway sends: a value too long is
 		// answered with a result the program sees, and never reaches the
-		// upstream.
-		if version == newerProtocol {
+		// upstream. Its nested calls use the protocol the connection agreed,
+		// so the check runs only where that is the newer one.
+		if c.version == newerProtocol {
 			annotated := map[string]any{}
 			data, _ := json.Marshal(catalogOf(c, k.operator)["lookup"])
 			check(json.Unmarshal(data, &annotated) == nil, "lookup definition %s", data)

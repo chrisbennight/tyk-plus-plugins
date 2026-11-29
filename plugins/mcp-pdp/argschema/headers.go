@@ -345,32 +345,31 @@ func paramHeaders(root *headerNode, arguments []byte) ([]Header, bool) {
 	return headers, true
 }
 
-// defaultHeadersProblem returns why a default for member name of the
-// object whose annotated members headers holds cannot be filled in with
-// the headers the call it is filled into carries, or "" when it can: every
-// annotated value in it needs a header form, and those headers must fit
-// the limits the gateway forwards.
-func defaultHeadersProblem(headers *headerNode, name string, value jsontext.Value) string {
+// defaultHeaders checks the headers a default for member name of the
+// object whose annotated members headers holds puts on the call it is
+// filled into. carried is false when an annotated value in it has no header
+// form, so it cannot be filled in. tooLong is set when its headers alone
+// would pass the limits in force: it is still filled in, so rules decide on
+// the value an upstream applying the same default would use, and a call
+// that leaves the member out is refused when it is forwarded.
+func defaultHeaders(headers *headerNode, name string, value jsontext.Value) (carried, tooLong bool) {
 	if headers == nil {
-		return ""
+		return true, false
 	}
 	if _, annotated := headers.headers[name]; !annotated && headers.child(name) == nil {
-		return ""
+		return true, false
 	}
 	quoted, err := jsonv2.Marshal(name)
 	if err != nil {
-		return "its default holds an annotated value no Mcp-Param header can carry"
+		return false, false
 	}
 	doc := make([]byte, 0, len(quoted)+len(value)+3)
 	doc = append(append(append(append(doc, '{'), quoted...), ':'), value...)
-	carried, ok := paramHeaders(headers, append(doc, '}'))
+	written, ok := paramHeaders(headers, append(doc, '}'))
 	if !ok {
-		return "its default holds an annotated value no Mcp-Param header can carry"
+		return false, false
 	}
-	if CurrentHeaderLimits().Exceeded(carried) != "" {
-		return "its default holds an annotated value whose Mcp-Param header would be longer than this gateway sends"
-	}
-	return ""
+	return true, CurrentHeaderLimits().Exceeded(written) != ""
 }
 
 // ParamHeaders returns the Mcp-Param headers a client writes for a call's

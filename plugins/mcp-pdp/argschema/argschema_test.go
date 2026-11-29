@@ -95,6 +95,10 @@ func TestComposedSchemasStayOpen(t *testing.T) {
 		{`{"type": "object", "properties": {"o": {"$id": "https://x.example/o", "properties": {"a": {}}}}}`, `{"o": {"c": 1}}`, `o: "$id"`},
 		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/A"}}, "$defs": {"A": {"$id": "https://x.example/a", "properties": {"a": {}}}}}`, `{"o": {"c": 1}}`, `#/$defs/A: `},
 		{`[]`, `{"c": 1}`, `not a JSON object`},
+		// Draft-07 dependencies may hold schemas declaring more members.
+		{`{"type": "object", "properties": {"o": {"properties": {"a": {}}, "dependencies": {"a": {"properties": {"b": {}}}}}}}`, `{"o": {"a": 1, "b": 2}}`, `o: "dependencies"`},
+		// A name holding a separator is quoted, so it cannot read as a path.
+		{`{"type": "object", "properties": {"a.b": {"allOf": [{}]}}}`, `{"a.b": {"c": 1}}`, `"a.b": "allOf"`},
 	} {
 		shape, warnings := Compile([]byte(c.schema), false)
 		if got := shape.Undeclared([]byte(c.args)); got != "" {
@@ -103,6 +107,18 @@ func TestComposedSchemasStayOpen(t *testing.T) {
 		if len(warnings) != 1 || !strings.Contains(warnings[0].String(), c.warning) {
 			t.Errorf("%s: warnings %v, want one containing %q", c.schema, warnings, c.warning)
 		}
+	}
+}
+
+// Draft-07 dependencies listing only required names declare no members, so
+// the object stays closed.
+func TestRequiredDependenciesStayClosed(t *testing.T) {
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {"a": {}}, "dependencies": {"a": ["a"]}}`), false)
+	if len(warnings) != 0 {
+		t.Errorf("warnings %v", warnings)
+	}
+	if got := shape.Undeclared([]byte(`{"a": 1, "b": 2}`)); !strings.Contains(got, `"b"`) {
+		t.Errorf("got %q", got)
 	}
 }
 

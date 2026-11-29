@@ -198,6 +198,16 @@ func (c *compiler) walk(schema map[string]any, path string, root bool) *object {
 			return nil
 		}
 	}
+	// Draft-07 "dependencies" holds either lists of required names or, like
+	// "dependentSchemas", schemas that may declare more members.
+	if deps, ok := schema["dependencies"].(map[string]any); ok {
+		for _, value := range deps {
+			if _, isSchema := value.(map[string]any); isSchema {
+				c.warn(path, "%q may declare members this gateway does not read, so the object is left open", "dependencies")
+				return nil
+			}
+		}
+	}
 	if _, ok := schema["$id"]; ok && !root {
 		// A nested $id starts another schema resource, against which the
 		// references inside it resolve.
@@ -463,7 +473,13 @@ func quote(name string) string {
 // name cut to maxNameBytes, and the path to its last maxPathBytes, so a
 // deep or wide schema cannot make its warnings large.
 func schemaPath(path, name string) string {
-	path = join(path, cut(name))
+	name = cut(name)
+	if name == "" || strings.ContainsAny(name, ".:\"\\ ") || !strconv.CanBackquote(name) {
+		// Quoted, a name holding a separator cannot read as a path of
+		// several names.
+		name = strconv.Quote(name)
+	}
+	path = join(path, name)
 	if len(path) > maxPathBytes {
 		path = "…" + strings.ToValidUTF8(path[len(path)-maxPathBytes:], "")
 	}

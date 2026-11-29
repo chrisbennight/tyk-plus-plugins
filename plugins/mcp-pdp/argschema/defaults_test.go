@@ -249,7 +249,7 @@ func TestSharedDefaultCheckIsBounded(t *testing.T) {
 	// budget the work would grow with k squared.
 	build := func(k int) []byte {
 		var props strings.Builder
-		for i := range 125 * k {
+		for i := range 500 * k {
 			fmt.Fprintf(&props, `"p%d": {"$ref": "#/$defs/Big"},`, i)
 		}
 		return []byte(`{"type": "object", "properties": {` + props.String() + `"x": {}}, "$defs": {"Big": {"type": "string", "default": "` + strings.Repeat("x", 15<<10*k) + `"}}}`)

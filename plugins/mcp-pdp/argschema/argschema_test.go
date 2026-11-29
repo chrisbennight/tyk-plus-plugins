@@ -456,22 +456,30 @@ func TestManyReferencesIntoOneLoop(t *testing.T) {
 // than ten times as long. Linear work takes about four times as long, and
 // work quadratic in n about sixteen times, so the check holds on any
 // machine, however slow. prepare builds the input for a size outside the
-// timing and returns the work to time; each size takes the fastest of three
-// runs, and times under a millisecond count as one.
+// timing and returns the work to time. Each case is repeated until the
+// smaller takes about 20 ms, so timer noise and brief stalls stay small
+// beside it, and the two sizes take turns over five rounds, so contention on
+// a busy machine slows both alike; each takes its fastest round.
 func scales(t *testing.T, n int, prepare func(n int) func()) {
 	t.Helper()
-	fastest := func(n int) time.Duration {
-		run := prepare(n)
-		best := time.Duration(math.MaxInt64)
-		for range 3 {
-			start := time.Now()
+	small, large := prepare(n), prepare(4*n)
+	timed := func(run func(), reps int) time.Duration {
+		start := time.Now()
+		for range reps {
 			run()
-			best = min(best, time.Since(start))
 		}
-		return max(best, time.Millisecond)
+		return time.Since(start)
 	}
-	small, large := fastest(n), fastest(4*n)
-	if large > 10*small {
-		t.Errorf("four times the size took %v rather than %v", large, small)
+	reps := 1
+	for reps < 1<<12 && timed(small, reps) < 20*time.Millisecond {
+		reps *= 2
+	}
+	bestSmall, bestLarge := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for range 5 {
+		bestSmall = min(bestSmall, timed(small, reps))
+		bestLarge = min(bestLarge, timed(large, reps))
+	}
+	if bestLarge > 10*bestSmall {
+		t.Errorf("four times the size took %v rather than %v, each repeated %d times", bestLarge, bestSmall, reps)
 	}
 }

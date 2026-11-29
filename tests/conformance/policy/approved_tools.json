@@ -351,5 +351,218 @@
       "test_trigger_prompt_change": {},
       "test_trigger_tool_change": {}
     }
+  },
+  "conformance-ts": {
+    "upstream": "http://sdk-ts:8000/mcp",
+    "tools": {
+      "fill": {
+        "definition": {
+          "name": "fill",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "mode": {
+                "default": "gateway",
+                "type": "string"
+              },
+              "zone": {
+                "default": "b",
+                "x-mcp-header": "Zone",
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "locate": {
+        "definition": {
+          "name": "locate",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "count": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "region": {
+                "default": "us",
+                "x-mcp-header": "Region",
+                "type": "string"
+              }
+            },
+            "required": [
+              "count"
+            ]
+          }
+        }
+      },
+      "loose": {
+        "definition": {
+          "name": "loose",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": {}
+          }
+        }
+      },
+      "plain": {
+        "definition": {
+          "name": "plain",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ]
+          }
+        }
+      },
+      "strict": {
+        "definition": {
+          "name": "strict",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  },
+  "conformance-py": {
+    "upstream": "http://upstream:8000/mcp",
+    "tools": {
+      "fill": {
+        "definition": {
+          "description": "Defaults, one of them carried in an Mcp-Param header.\n\nThe schema advertises defaults other than the ones the SDK applies\nitself, so the echo shows whether the gateway filled them in.\n",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "default": "gateway",
+                "title": "Mode",
+                "type": "string"
+              },
+              "zone": {
+                "default": "b",
+                "title": "Zone",
+                "type": "string",
+                "x-mcp-header": "Zone"
+              }
+            },
+            "title": "fillArguments"
+          },
+          "name": "fill",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "fillOutput",
+            "type": "object"
+          }
+        }
+      },
+      "locate": {
+        "definition": {
+          "description": "An annotated argument whose default the gateway's rules refuse.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "title": "Count",
+                "type": "integer"
+              },
+              "region": {
+                "default": "us",
+                "title": "Region",
+                "type": "string",
+                "x-mcp-header": "Region"
+              }
+            },
+            "required": [
+              "count"
+            ],
+            "title": "locateArguments"
+          },
+          "name": "locate",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "locateOutput",
+            "type": "object"
+          }
+        }
+      },
+      "plain": {
+        "definition": {
+          "description": "A plain object: the SDK drops members it does not declare.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "title": "Text",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "title": "plainArguments"
+          },
+          "name": "plain",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "plainOutput",
+            "type": "object"
+          }
+        }
+      }
+    }
   }
 }

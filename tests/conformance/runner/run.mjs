@@ -6,10 +6,14 @@
 // request. The proxy keeps Host and Origin as the suite sent them, so the
 // gateway sees what a client would send.
 //
-// Usage: node run.mjs                 run every revision's requirement set
-//        node run.mjs 2025-11-25      run one revision's requirement set
-//        node run.mjs break           check that a broken reply fails the suite
-//        node run.mjs scenario NAME... run named scenarios at 2026-07-28
+// The proxy routes by the first path segment, so the suite reaches the
+// gateway proxy named there: /conformance/mcp reaches /conformance/.
+//
+// Usage: node run.mjs              run every revision's requirement set
+//        node run.mjs 2025-11-25   run one revision's requirement set
+//        node run.mjs headers      run the 2026-07-28 header scenarios against
+//                                  the SDK test servers
+//        node run.mjs break        check that a broken reply fails the suite
 import { spawn } from 'node:child_process';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,21 +21,26 @@ import http from 'node:http';
 
 const REVISIONS = ['2025-11-25', '2026-07-28'];
 const PROXY_PORT = 3100;
-const SUITE_URL = `http://localhost:${PROXY_PORT}/mcp`;
-const gatewayURL = new URL(process.env.GATEWAY_URL ?? 'http://gateway:8080/conformance/');
+// The gateway proxies the test caller may use, by Tyk API ID.
+const PROXIES = ['conformance', 'conformance-ts', 'conformance-py'];
+// The SDK test servers declare the x-mcp-header properties the header
+// scenarios need; the reference server declares none.
+const HEADER_PROXIES = ['conformance-ts', 'conformance-py'];
+const HEADER_SCENARIOS = ['http-header-validation', 'http-custom-header-server-validation'];
+const gatewayURL = new URL(process.env.GATEWAY_URL ?? 'http://gateway:8080/');
 const controlURL = process.env.CONTROL_URL ?? 'http://gateway:9696';
 const secret = process.env.TYK_GW_SECRET;
 if (!secret) throw new Error('TYK_GW_SECRET is required to create the test key');
 
-// Creates a key for the test caller on the conformance proxy. Tyk generates the
-// key; it exists only in this stack's Redis.
+// Creates a key for the test caller on this stack's proxies. Tyk generates
+// the key; it exists only in this stack's Redis.
 async function createKey() {
   const caller = JSON.parse(readFileSync(new URL('./caller.json', import.meta.url)));
   const res = await fetch(`${controlURL}/tyk/keys/create`, {
     method: 'POST',
     headers: { 'X-Tyk-Authorization': secret, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      access_rights: { conformance: { api_id: 'conformance', api_name: 'Conformance', versions: ['Default'] } },
+      access_rights: Object.fromEntries(PROXIES.map((id) => [id, { api_id: id, api_name: id, versions: ['Default'] }])),
       quota_max: -1, rate: 1000, per: 1,
       meta_data: { cedar: caller },
     }),
@@ -54,8 +63,14 @@ function breakVersion(message) {
 
 function serveProxy(key, broken) {
   const server = http.createServer((req, res) => {
-    const target = new URL(gatewayURL);
-    target.search = new URL(req.url, 'http://localhost').search;
+    const incoming = new URL(req.url, 'http://localhost');
+    const proxy = incoming.pathname.split('/')[1];
+    if (!PROXIES.includes(proxy)) {
+      res.writeHead(404).end();
+      return;
+    }
+    const target = new URL(`${proxy}/`, gatewayURL);
+    target.search = incoming.search;
     const upstream = http.request(target, {
       method: req.method,
       headers: { ...req.headers, 'x-api-key': key },
@@ -90,10 +105,12 @@ function serveProxy(key, broken) {
   return new Promise((resolve) => server.listen(PROXY_PORT, '127.0.0.1', () => resolve(server)));
 }
 
-// Runs the suite as a child process; the proxy keeps serving it meanwhile.
-function suite(args) {
+// Runs the suite against one gateway proxy as a child process; the proxy
+// keeps serving it meanwhile.
+function suite(proxy, args) {
+  const url = `http://localhost:${PROXY_PORT}/${proxy}/mcp`;
   return new Promise((resolve, reject) => {
-    const run = spawn('node_modules/.bin/conformance', ['server', '--url', SUITE_URL, ...args], { stdio: 'inherit' });
+    const run = spawn('node_modules/.bin/conformance', ['server', '--url', url, ...args], { stdio: 'inherit' });
     run.on('error', reject);
     run.on('exit', (code, signal) => resolve(signal ? 1 : code));
   });
@@ -112,15 +129,33 @@ async function requirements(revision) {
   const baseline = `expected-failures/${revision}.yaml`;
   if (existsSync(baseline)) args.push('--expected-failures', baseline);
   console.log(`\n=== Requirements for ${revision} ===`);
-  return await suite(args);
+  return await suite('conformance', args);
 }
 
-// The suite must fail when replies no longer match their requests. Exit 1 alone
+// Runs the 2026-07-28 header scenarios, which the suite keeps pending, by
+// name against each SDK test server. An expected-failures file, even an empty
+// one, makes the suite count warnings as failures, so a rejection without the
+// -32020 error code, which it grades only as a warning for standard headers,
+// fails the run.
+async function headers() {
+  let status = 0;
+  for (const proxy of HEADER_PROXIES) {
+    for (const scenario of HEADER_SCENARIOS) {
+      console.log(`\n=== ${scenario} through ${proxy} ===`);
+      const args = ['--scenario', scenario, '--spec-version', '2026-07-28',
+        '--expected-failures', 'expected-failures/headers.yaml', '-o', `results/headers/${proxy}`];
+      if (await suite(proxy, args) !== 0) status = 1;
+    }
+  }
+  return status;
+}
+
+// The suite must fail when replies break the protocol. Exit 1 alone
 // is not enough, since the suite also exits 1 when it cannot run at all, so the
 // results must hold a failed check.
 async function breakCheck() {
   console.log('\n=== Break check: replies with a wrong JSON-RPC version must fail the suite ===');
-  const status = await suite(['--scenario', 'tools-list', '--spec-version', '2026-07-28', '-o', 'results/break']);
+  const status = await suite('conformance', ['--scenario', 'tools-list', '--spec-version', '2026-07-28', '-o', 'results/break']);
   const failed = hasFailedCheck('results/break');
   if (status === 1 && failed) {
     console.log('Break check passed: the suite reported failed checks.');
@@ -130,7 +165,7 @@ async function breakCheck() {
   return 1;
 }
 
-const [mode, ...rest] = process.argv.slice(2);
+const [mode] = process.argv.slice(2);
 const key = await createKey();
 const broken = mode === 'break';
 const server = await serveProxy(key, broken);
@@ -138,11 +173,8 @@ let status = 0;
 try {
   if (broken) {
     status = await breakCheck();
-  } else if (mode === 'scenario') {
-    for (const name of rest) {
-      console.log(`\n=== Scenario ${name} at 2026-07-28 ===`);
-      if (await suite(['--scenario', name, '--spec-version', '2026-07-28', '-o', `results/${name}`]) !== 0) status = 1;
-    }
+  } else if (mode === 'headers') {
+    status = await headers();
   } else {
     for (const revision of mode ? [mode] : REVISIONS) {
       if (await requirements(revision) !== 0) status = 1;

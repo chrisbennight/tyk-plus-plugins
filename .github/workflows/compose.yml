@@ -204,7 +204,11 @@ jobs:
           # decides the job.
           docker cp conformance-runner:/conformance/results/. conformance-results/ || true
           docker rm conformance-runner
-          # The suite must also fail when replies no longer match requests.
+          # The 2026-07-28 header scenarios, against the SDK test servers.
+          docker compose run --name conformance-headers runner headers || status=$?
+          docker cp conformance-headers:/conformance/results/. conformance-results/ || true
+          docker rm conformance-headers
+          # The suite must also fail when replies break the protocol.
           docker compose run --rm runner break
           exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

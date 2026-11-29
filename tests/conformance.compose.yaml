@@ -73,18 +73,38 @@ services:
       target: reference-server
     network_mode: service:gateway
 
+  # The test upstreams built with the official MCP TypeScript and Python SDKs.
+  # They declare x-mcp-header properties, which the suite's header scenarios
+  # need and the reference server does not have. The Python server accepts
+  # only the Host name upstream:8000.
+  sdk-ts:
+    build:
+      context: .
+      target: upstream-ts
+  sdk-py:
+    build:
+      context: .
+      target: upstream-py
+    networks:
+      default:
+        aliases: [upstream]
+
   runner:
     build:
       context: ./conformance
       target: runner
     environment:
       TYK_GW_SECRET: ${TYK_GW_SECRET:?}
-      GATEWAY_URL: http://gateway:8080/conformance/
+      GATEWAY_URL: http://gateway:8080/
       CONTROL_URL: http://gateway:9696
     depends_on:
       gateway:
         condition: service_healthy
       reference-server:
+        condition: service_started
+      sdk-ts:
+        condition: service_started
+      sdk-py:
         condition: service_started
 
 # Nothing in this stack reaches outside it while it runs.

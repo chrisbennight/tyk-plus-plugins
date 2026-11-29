@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/internal/growth"
 )
 
 const schema = `{
@@ -239,17 +241,18 @@ func TestRefusalIsBounded(t *testing.T) {
 	}
 	shape, _ := Compile([]byte(`{"type": "object", "properties": {"n": {"$ref": "#/$defs/N"}},
 	  "$defs": {"N": {"type": "object", "properties": {"n": {"$ref": "#/$defs/N"}, `+props.String()+`}}}}`), false)
-	const depth = 5000
-	args := strings.Repeat(`{"extra": 1, "n": `, depth) + `{}` + strings.Repeat(`}`, depth)
-	args = `{"n": ` + args + `}`
-	start := time.Now()
-	got := shape.Undeclared([]byte(args))
-	if time.Since(start) > 5*time.Second {
-		t.Fatalf("checking %d nested objects took %v", depth, time.Since(start))
+	nested := func(depth int) []byte {
+		return []byte(`{"n": ` + strings.Repeat(`{"extra": 1, "n": `, depth) + `{}` + strings.Repeat(`}`, depth) + `}`)
 	}
+	const depth = 5000
+	got := shape.Undeclared(nested(depth))
 	if len(got) > 32<<10 || !strings.Contains(got, "Further arguments were not checked.") || !strings.Contains(got, " and 481 more") || !strings.Contains(got, `in ….`) {
 		t.Fatalf("message of %d bytes: %.300s", len(got), got)
 	}
+	growth.Linear(t, depth/4, func(depth int) func() {
+		args := nested(depth)
+		return func() { shape.Undeclared(args) }
+	})
 }
 
 // A reference that only names another reference is an alias: every alias
@@ -312,11 +315,7 @@ func TestReferenceLoopIsOpen(t *testing.T) {
 func TestDeepSchemaIsBounded(t *testing.T) {
 	const depth = 3000
 	schema := `{"type": "object", "properties": {"a": ` + strings.Repeat(`{"type": "object", "properties": {"a": `, depth) + `{}` + strings.Repeat(`}}`, depth) + `}}`
-	start := time.Now()
 	shape, warnings := Compile([]byte(schema), false)
-	if time.Since(start) > 5*time.Second {
-		t.Fatalf("compiling took %v", time.Since(start))
-	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "nests more than") {
 		t.Fatalf("warnings %v", warnings)
 	}
@@ -349,24 +348,30 @@ func TestPointerSpellingsShareOneTarget(t *testing.T) {
 
 // References into one large array index it without decoding it again.
 func TestManyReferencesIntoOneArray(t *testing.T) {
-	const n = 5000
-	var props, items strings.Builder
-	for i := range n {
-		if i > 0 {
-			props.WriteString(",")
-			items.WriteString(",")
+	build := func(n int) []byte {
+		var props, items strings.Builder
+		for i := range n {
+			if i > 0 {
+				props.WriteString(",")
+				items.WriteString(",")
+			}
+			fmt.Fprintf(&props, `"p%d": {"$ref": "#/$defs/list/%d"}`, i, i)
+			fmt.Fprintf(&items, `{"type": "object", "properties": {"k%d": {}}}`, i)
 		}
-		fmt.Fprintf(&props, `"p%d": {"$ref": "#/$defs/list/%d"}`, i, i)
-		fmt.Fprintf(&items, `{"type": "object", "properties": {"k%d": {}}}`, i)
+		return []byte(`{"type": "object", "properties": {` + props.String() + `}, "$defs": {"list": [` + items.String() + `]}}`)
 	}
-	start := time.Now()
-	shape, warnings := Compile([]byte(`{"type": "object", "properties": {`+props.String()+`}, "$defs": {"list": [`+items.String()+`]}}`), false)
-	if time.Since(start) > 5*time.Second || len(warnings) != 0 {
-		t.Fatalf("took %v, warnings %d", time.Since(start), len(warnings))
+	const n = 5000
+	shape, warnings := Compile(build(n), false)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings %v", warnings)
 	}
 	if got := shape.Undeclared([]byte(`{"p4999": {"z": 1}}`)); !strings.Contains(got, `in "p4999": "z".`) {
 		t.Errorf("got %q", got)
 	}
+	growth.Linear(t, n/4, func(n int) func() {
+		schema := build(n)
+		return func() { Compile(schema, false) }
+	})
 }
 
 // A definition first reached at the depth limit is still compiled in full,
@@ -420,25 +425,28 @@ func TestReferenceKeysDoNotCollide(t *testing.T) {
 // Many references leading into one loop are resolved in linear time, and
 // the loop is reported once.
 func TestManyReferencesIntoOneLoop(t *testing.T) {
-	const n = 20000
-	var props, defs strings.Builder
-	for i := range n {
-		if i > 0 {
-			props.WriteString(",")
+	build := func(n int) []byte {
+		var props, defs strings.Builder
+		for i := range n {
+			if i > 0 {
+				props.WriteString(",")
+			}
+			fmt.Fprintf(&props, `"p%d": {"$ref": "#/$defs/R%d"}`, i, i)
+			fmt.Fprintf(&defs, `"R%d": {"$ref": "#/$defs/R%d"},`, i, i+1)
 		}
-		fmt.Fprintf(&props, `"p%d": {"$ref": "#/$defs/R%d"}`, i, i)
-		fmt.Fprintf(&defs, `"R%d": {"$ref": "#/$defs/R%d"},`, i, i+1)
+		fmt.Fprintf(&defs, `"R%d": {"$ref": "#/$defs/L1"}, "L1": {"$ref": "#/$defs/L2"}, "L2": {"$ref": "#/$defs/L1"}`, n)
+		return []byte(`{"type": "object", "properties": {` + props.String() + `}, "$defs": {` + defs.String() + `}}`)
 	}
-	fmt.Fprintf(&defs, `"R%d": {"$ref": "#/$defs/L1"}, "L1": {"$ref": "#/$defs/L2"}, "L2": {"$ref": "#/$defs/L1"}`, n)
-	start := time.Now()
-	shape, warnings := Compile([]byte(`{"type": "object", "properties": {`+props.String()+`}, "$defs": {`+defs.String()+`}}`), false)
-	if time.Since(start) > 5*time.Second {
-		t.Fatalf("took %v", time.Since(start))
-	}
+	const n = 20000
+	shape, warnings := Compile(build(n), false)
 	if len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "loops back on itself") {
 		t.Fatalf("warnings %v", warnings)
 	}
 	if got := shape.Undeclared([]byte(`{"p0": {"z": 1}}`)); got != "" {
 		t.Errorf("got %q", got)
 	}
+	growth.Linear(t, n/4, func(n int) func() {
+		schema := build(n)
+		return func() { Compile(schema, false) }
+	})
 }

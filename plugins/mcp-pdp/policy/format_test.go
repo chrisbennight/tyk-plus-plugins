@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/internal/growth"
 )
 
 const formatTools = `{"governed": {"upstream": "https://u.example/mcp", "tools": {
@@ -229,14 +231,14 @@ func TestBrokenLinksInASourceAreNotSkipped(t *testing.T) {
 
 func TestDeeplyNestedDefinitionsFingerprintQuickly(t *testing.T) {
 	const depth = 5000
-	schema := strings.Repeat(`{"items":`, depth) + `{"type":"string","description":"` + strings.Repeat("x", 1000) + `"}` + strings.Repeat("}", depth)
-	start := time.Now()
-	if _, err := DefinitionFingerprint([]byte(`{"name":"lookup","inputSchema":` + schema + `}`)); err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("a %d-level definition took %s", depth, elapsed)
-	}
+	growth.Linear(t, depth/4, func(depth int) func() {
+		definition := []byte(`{"name":"lookup","inputSchema":` + strings.Repeat(`{"items":`, depth) + `{"type":"string","description":"` + strings.Repeat("x", 1000) + `"}` + strings.Repeat("}", depth) + `}`)
+		return func() {
+			if _, err := DefinitionFingerprint(definition); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 	// A large value deep inside is written once, not once per enclosing
 	// level. Its time is compared with the same value at the top level, so
 	// the test measures the cost of depth, not the speed of a busy machine:

@@ -3,12 +3,12 @@ package policy
 import (
 	"errors"
 	"fmt"
-	"math"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
-	"time"
+
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/internal/growth"
 )
 
 // Definitions are refused where a member name another parser could read
@@ -181,27 +181,18 @@ func TestReviewDefinitionStaysLinearWithSharedReferences(t *testing.T) {
 }
 
 // reviewScales fails when reviewing a definition four times the size takes
-// more than ten times as long. Work linear in the definition grows about
-// fourfold, and work quadratic in it about sixteenfold, so the check holds
-// on any machine, however slow. Each size takes the fastest of three runs.
+// work growing faster than its size, as growth.Linear measures it.
 func reviewScales(t *testing.T, build func(n int) []byte, n int, notes int) {
 	t.Helper()
-	fastest := func(definition []byte) time.Duration {
-		best := time.Duration(math.MaxInt64)
-		for range 3 {
-			start := time.Now()
+	growth.Linear(t, n, func(n int) func() {
+		definition := build(n)
+		return func() {
 			got, err := ReviewDefinition("wide", definition)
 			if err != nil || len(got) != notes {
 				t.Fatalf("notes %q, %v", got, err)
 			}
-			best = min(best, time.Since(start))
 		}
-		return best
-	}
-	small, large := fastest(build(n)), fastest(build(4*n))
-	if large > 10*small {
-		t.Errorf("reviewing four times the size took %v rather than %v", large, small)
-	}
+	})
 }
 
 // A branch's own review compares its properties with its reference

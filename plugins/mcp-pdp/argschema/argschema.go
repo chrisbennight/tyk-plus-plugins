@@ -47,6 +47,9 @@ var composed = []string{"allOf", "anyOf", "oneOf", "not", "if", "then", "else", 
 // closes.
 type Shape struct {
 	root *object
+	// filling is set when some object the gateway checks has a default to
+	// fill in.
+	filling bool
 }
 
 // object is one object of a tool's arguments that declares properties.
@@ -61,6 +64,9 @@ type object struct {
 	// link, set on the object of a reference, is the object its target
 	// compiled to; Compile shortens every link to one step.
 	link *object
+	// defaults lists, in name order, the defaults filled in when the call
+	// leaves out the member.
+	defaults []defaultValue
 }
 
 // target returns the object a reference's object stands for.
@@ -72,7 +78,7 @@ func (o *object) target() *object {
 }
 
 // Warning describes part of a schema the gateway leaves open because it
-// cannot tell which members it declares.
+// cannot tell which members it declares, or a default it does not fill in.
 type Warning struct {
 	// Path names the object, as property names joined by ".", or "" for the
 	// top level.
@@ -99,8 +105,9 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
 	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}}
-	shape := &Shape{root: c.walk(root, "", true)}
+	shape := &Shape{root: c.walk(root, "", "", true, true)}
 	c.shortenLinks()
+	shape.filling = c.checkDefaults(inputSchema)
 	if c.dropped > 0 {
 		c.warnings = append(c.warnings, Warning{Reason: fmt.Sprintf("%d more parts of the schema are left open", c.dropped)})
 	}
@@ -141,6 +148,9 @@ type compiler struct {
 	// names holds the reference each reference object was made for, to name
 	// it in a warning.
 	names map[*object]string
+	// candidates are the defaults found, checked once every object is
+	// compiled.
+	candidates []candidate
 }
 
 // shortenLinks points every reference's object straight at the object it
@@ -187,9 +197,11 @@ func (c *compiler) warn(path, format string, args ...any) {
 	c.warnings = append(c.warnings, Warning{Path: path, Reason: fmt.Sprintf(format, args...)})
 }
 
-// walk reads one schema at path; root is set for the input schema itself.
-// It returns nil for a schema whose members the gateway leaves open.
-func (c *compiler) walk(schema map[string]any, path string, root bool) *object {
+// walk reads one schema at path, whose JSON Pointer within the input schema
+// is at; plain is set while the schema is reached from the input schema
+// through "properties" keys alone, and root for the input schema itself. It
+// returns nil for a schema whose members the gateway leaves open.
+func (c *compiler) walk(schema map[string]any, path, at string, plain, root bool) *object {
 	// Composition keywords apply beside a reference too, so they are checked
 	// first: the object they build is not the reference's target alone.
 	for _, keyword := range composed {
@@ -247,13 +259,28 @@ func (c *compiler) walk(schema map[string]any, path string, root bool) *object {
 		// A schema for further members: the author allows them.
 		o.closed = false
 	}
+	// A required member is never filled: a call leaving it out is an error
+	// for the upstream to report, and a default does not satisfy "required".
+	required := map[string]bool{}
+	if list, ok := schema["required"].([]any); ok {
+		for _, name := range list {
+			if name, ok := name.(string); ok {
+				required[name] = true
+			}
+		}
+	}
 	c.depth++
 	defer func() { c.depth-- }()
 	for _, name := range o.accepted {
-		if sub, ok := properties[name].(map[string]any); ok {
-			o.properties[name] = c.walk(sub, schemaPath(path, name), false)
-		} else {
+		sub, ok := properties[name].(map[string]any)
+		if !ok {
 			o.properties[name] = nil
+			continue
+		}
+		subPath, subAt := schemaPath(path, name), at+"/properties/"+escapeToken(name)
+		o.properties[name] = c.walk(sub, subPath, subAt, plain, false)
+		if _, ok := sub["default"]; ok && !required[name] {
+			c.candidates = append(c.candidates, candidate{object: o, name: name, path: subPath, at: subAt, plain: plain, header: sub["x-mcp-header"]})
 		}
 	}
 	return o
@@ -293,7 +320,7 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	// whichever argument reached it first.
 	saved := c.depth
 	c.depth = 0
-	o.link = c.walk(target, cut(ref), false)
+	o.link = c.walk(target, cut(ref), tokensPointer(tokens), false, false)
 	c.depth = saved
 	return o
 }

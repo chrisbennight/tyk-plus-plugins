@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
 
 	"github.com/TykTechnologies/tyk/ctx"
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/argschema"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/codemode"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/drift"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/identity"
@@ -97,8 +99,10 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	// builtIn is set when the plug-in answers the call itself.
 	builtIn := false
-	// forwarded is the call as the upstream receives it when permitted.
+	// forwarded is the call as the upstream receives it when permitted, and
+	// filled the defaults filled into it.
 	var forwarded []byte
+	var filled []argschema.Filled
 	// The call is read once, and the decision and any built-in tool use only
 	// this reading.
 	call, parseErr := req.call, req.callErr
@@ -141,15 +145,28 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		reason = "invalid_call"
 		proxy := oas.GetTykExtension().Info.ID
 		if validBody && call.Method == "tools/call" && call.Name == name {
+			// The defaults of the tool's approved definition are filled in
+			// first, so the decision, the check for undeclared members and
+			// the upstream all read the same call. A call filling would make
+			// too large stays an invalid call.
+			arguments, fills, fillErr := state.FillDefaults(proxy, name, call.Arguments)
+			body := req.body
+			var encodeErr error
+			if fillErr == nil && len(fills) > 0 {
+				body, encodeErr = toolcall.WithArguments(req.body, arguments)
+			}
 			// The upstream receives every level of the call, so names an
 			// upstream could read differently are refused at every level.
-			var encodeErr error
-			forwarded, encodeErr = toolcall.Encode(req.body)
+			if fillErr == nil && encodeErr == nil {
+				forwarded, encodeErr = toolcall.Encode(body)
+			}
 			switch {
+			case fillErr != nil:
 			case errors.Is(encodeErr, toolcall.ErrAmbiguous):
 				reason = "ambiguous_call"
 			case encodeErr != nil:
 			default:
+				call.Arguments, filled = arguments, fills
 				reason = driftReason(state, proxy, name)
 				if reason == "" {
 					reason, rules = state.Decide(who, proxy, oas.GetTykExtension().Upstream.URL, name, call.Arguments)
@@ -160,6 +177,9 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	attrs := []any{"identity", method, "issuer", who.Issuer, "subject", who.Subject, "tool", name, "allowed", reason == "permitted", "reason", reason, "policy_version", version, "policy_label", label, "rules", rules}
 	if isNested {
 		attrs = append(attrs, "code_mode_run", nested.Run)
+	}
+	if len(filled) > 0 {
+		attrs = append(attrs, "filled", filledPaths(filled))
 	}
 	slog.Info("Cedar authorization", attrs...)
 	if reason == "undeclared_argument" {
@@ -179,6 +199,7 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		// not the client's bytes, so its own JSON parser cannot read a
 		// different call.
 		setRequestBody(r, forwarded)
+		setFilledHeaders(r, filled)
 		// Only a permitted call reaches the identity provider.
 		upstreamCredential(w, r, data, req.id)
 		return
@@ -196,6 +217,42 @@ func setRequestBody(r *http.Request, body []byte) {
 	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
 	r.Header.Del("Transfer-Encoding")
 	r.TransferEncoding = nil
+}
+
+// headerVersion is the first MCP revision whose calls carry Mcp-Param
+// headers.
+const headerVersion = "2026-07-28"
+
+// setFilledHeaders adds the Mcp-Param header of each filled-in member that
+// has one, on calls of an MCP revision that carries them, since a server
+// refuses a call whose body holds an annotated value without its header.
+// Tyk refuses a protocol version that is not a date, so revisions compare
+// as text.
+func setFilledHeaders(r *http.Request, filled []argschema.Filled) {
+	if r.Header.Get("Mcp-Protocol-Version") < headerVersion {
+		return
+	}
+	for _, f := range filled {
+		if f.Header != "" {
+			r.Header.Set(f.Header, f.Value)
+		}
+	}
+}
+
+// maxLoggedFills bounds the filled-in members named in one log entry.
+const maxLoggedFills = 20
+
+// filledPaths names the filled-in members for the log, at most
+// maxLoggedFills of them.
+func filledPaths(filled []argschema.Filled) []string {
+	paths := make([]string, 0, min(len(filled), maxLoggedFills)+1)
+	for _, f := range filled[:min(len(filled), maxLoggedFills)] {
+		paths = append(paths, f.Path)
+	}
+	if len(filled) > maxLoggedFills {
+		paths = append(paths, fmt.Sprintf("and %d more", len(filled)-maxLoggedFills))
+	}
+	return paths
 }
 
 // request is one reading of a request body. The body is read once, with the

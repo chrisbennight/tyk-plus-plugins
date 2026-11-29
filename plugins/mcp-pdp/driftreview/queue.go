@@ -192,7 +192,9 @@ type Decision struct {
 
 // SchemaWarnings names the parts of a tool definition's input schema that
 // the gateway leaves open, because it cannot tell which members they
-// declare, so a reviewer knows where undeclared members are not refused.
+// declare, and the defaults it does not fill in, so a reviewer knows where
+// undeclared members are not refused and where rules decide without a
+// default.
 func SchemaWarnings(definition jsontext.Value) []string {
 	var d struct {
 		InputSchema jsontext.Value `json:"inputSchema"`

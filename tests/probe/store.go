@@ -269,6 +269,29 @@ func encodedCall(c *conn, cred credential, name, arguments, expected string) {
 	check(got == string(want), "%s: upstream received\n%s\nwant\n%s", sent, got, want)
 }
 
+// filledCall makes a tool call and checks that it reaches the upstream once
+// with received, the arguments after the gateway fills in approved defaults,
+// and, on the newer protocol, with header as its Mcp-Param-Region header.
+func filledCall(c *conn, cred credential, name string, arguments, received map[string]any, header string) {
+	before, _ := observed()
+	r := c.rpc(cred, "tools/call", map[string]any{"name": name, "arguments": arguments})
+	after, args := observed()
+	check(r.Status == http.StatusOK && r.Error == nil, "%s: expected success, got %v", name, r)
+	check(after == before+1, "%s: expected one dispatch, requests %d -> %d", name, before, after)
+	check(sameJSON(args, received), "%s: upstream saw %v, want %v", name, args, received)
+	if c.version != newerProtocol {
+		header = ""
+	}
+	res, err := httpClient.Get("http://upstream:8000/requests")
+	check(err == nil, "upstream: %v", err)
+	defer res.Body.Close()
+	var body struct {
+		RegionHeader string `json:"regionHeader"`
+	}
+	check(json.NewDecoder(res.Body).Decode(&body) == nil, "upstream reply")
+	check(body.RegionHeader == header, "%s: Mcp-Param-Region %q, want %q", name, body.RegionHeader, header)
+}
+
 // lastCall returns the exact body of the last tools/call the upstream received.
 func lastCall() string {
 	res, err := httpClient.Get("http://upstream:8000/requests")

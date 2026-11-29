@@ -53,6 +53,12 @@ func sdkSuite() {
 			tools[name] = map[string]any{"definition": catalog[name]}
 		}
 		tools["locate"].(map[string]any)["arguments"] = args("region", "string")
+		if typescript {
+			// strict is opted out, so only the schema the SDK advertises,
+			// with additionalProperties false, makes the gateway refuse an
+			// undeclared member.
+			tools["strict"].(map[string]any)["undeclaredArguments"] = "forward"
+		}
 		publishInventory(tools, upstream, "activated")
 		publish("activated", map[string]string{"rules.cedar": sdkRules})
 
@@ -81,8 +87,8 @@ func sdkSuite() {
 		sdkEcho(c, operator, "locate", args("count", 1, "region", "eu"), region, args("count", 1, "region", "eu"))
 		if typescript {
 			// A schema refusing undeclared members is refused before the
-			// server; one passing them through is open, and the server receives
-			// them.
+			// server, even for a tool opted out; one passing them through is
+			// open, and the server receives them.
 			sdkRefused(c, operator, "strict", args("text", "x", "extra", 1))
 			sdkEcho(c, operator, "loose", args("text", "x", "extra", 1), nil, args("text", "x", "extra", 1))
 		}

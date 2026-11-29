@@ -316,7 +316,9 @@ func (r *reviewer) twins(s *node) {
 	// properties, and otherwise one number for its own reference target and
 	// one for each branch together with that branch's reference target, as
 	// the branch's own review compares those two. Every source but the
-	// schema's own is charged to the allowance.
+	// schema's own is charged to the allowance, but only once there are
+	// two sources to compare, so a schema that just names a shared model
+	// costs nothing.
 	type source struct {
 		p    *node
 		unit int
@@ -327,13 +329,12 @@ func (r *reviewer) twins(s *node) {
 	}
 	add := func(sub *node, unit int) {
 		p := sub.member("properties")
-		if sub.kind != '{' || p.kind != '{' || p == own || p.size() > r.spare {
+		if sub.kind != '{' || p.kind != '{' || p == own {
 			return
 		}
 		if n := len(sources); n > 0 && sources[n-1].unit == unit && sources[n-1].p == p {
 			return
 		}
-		r.spare -= p.size()
 		sources = append(sources, source{p, unit})
 	}
 	unit := 1
@@ -350,6 +351,16 @@ func (r *reviewer) twins(s *node) {
 		// schema's own review.
 		return
 	}
+	kept := sources[:0]
+	for _, src := range sources {
+		if src.unit == 0 || src.p.size() <= r.spare {
+			if src.unit != 0 {
+				r.spare -= src.p.size()
+			}
+			kept = append(kept, src)
+		}
+	}
+	sources = kept
 	// first and more hold each folded key's distinct names in the order
 	// read. most is, for each key, the largest group one unit other than
 	// this schema's own declares by itself, so that unit's review notes it.

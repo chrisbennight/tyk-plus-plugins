@@ -219,6 +219,26 @@ func TestReviewDefinitionStaysLinearAfterAWideSchema(t *testing.T) {
 	}
 }
 
+// Schemas that only name a shared model, as Pydantic writes nested models,
+// compare nothing and cost none of the allowance, so a split group later in
+// the same definition is still noted.
+func TestReviewDefinitionSharedModelsKeepTheAllowance(t *testing.T) {
+	var model, uses, branch []string
+	for i := range 200 {
+		model = append(model, fmt.Sprintf(`"m%d":{}`, i))
+		branch = append(branch, fmt.Sprintf(`"b%d":{}`, i))
+	}
+	for i := range 1000 {
+		uses = append(uses, fmt.Sprintf(`"u%d":{"$ref":"#/$defs/M"}`, i))
+	}
+	definition := []byte(`{"name":"lookup","inputSchema":{"type":"object","$defs":{"M":{"properties":{` + strings.Join(model, ",") + `}}},"properties":{` + strings.Join(uses, ",") +
+		`,"z":{"type":"object","properties":{"path":{}},"allOf":[{"properties":{` + strings.Join(branch, ",") + `,"Path":{}}}]}}}}`)
+	notes, err := ReviewDefinition("lookup", definition)
+	if err != nil || len(notes) != 1 || !strings.Contains(notes[0], `"/inputSchema/properties/z"`) {
+		t.Fatalf("notes %q, %v", notes, err)
+	}
+}
+
 // The policy guide's upgrade procedure for a tool refused for its
 // definition: keep the entry without its definition, leave checks that
 // expect a denial, and give checks that expect a permit a hypothetical tool

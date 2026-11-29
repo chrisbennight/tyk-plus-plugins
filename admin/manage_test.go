@@ -371,7 +371,7 @@ func TestBulkMessageNamesSkipReasons(t *testing.T) {
 		t.Errorf("after a bulk approval: %q", approved)
 	}
 	rejected := bulkMessage(url.Values{"done": {"bulk-rejected"}, "n": {"1"}, "skipped": {"1"}})
-	if !strings.HasSuffix(rejected, "Skipped 1 that were no longer waiting.") {
+	if !strings.HasSuffix(rejected, "Skipped 1 that were no longer waiting or were selected more than once.") {
 		t.Errorf("after a bulk rejection: %q", rejected)
 	}
 }

@@ -108,3 +108,16 @@ func TestLongRefusedDefinitionsAreNotPromisedApproval(t *testing.T) {
 		t.Fatalf("change page:\n%s", page)
 	}
 }
+
+// A bulk approval of only refused tools lists them with the reason and does
+// not say they are no longer waiting.
+func TestBulkApprovalOfOnlyRefusedTools(t *testing.T) {
+	d := newDashboard(t)
+	fp := d.queue("codemode.search", reservedTool)
+	cookie, csrf := d.signIn(reviewer)
+	page := html.UnescapeString(body(t, d.post("/bulk", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "base": {active(t, d.cfg.store)},
+		"promoted": {promotedAt(t, d.cfg.store)}, "action": {"approve"}, "item": {item{Tool: "codemode.search", Fingerprint: fp}.encode()}})))
+	if !strings.Contains(page, "it cannot be approved") || !strings.Contains(page, "Nothing selected can be decided this way, for the reasons above") {
+		t.Fatalf("confirmation page:\n%s", page)
+	}
+}

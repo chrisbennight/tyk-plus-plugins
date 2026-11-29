@@ -242,9 +242,13 @@ func candidates(review *drift.Review, snapshot *policy.Snapshot, view policy.Dri
 				skip("it is no longer waiting")
 				continue
 			}
-			if why := refusal(it.Tool, entry.Definition); approve && why != "" {
-				skip("it cannot be approved: " + why)
-				continue
+			if approve {
+				// Only an approval needs the check, and it reads the whole
+				// definition.
+				if why := refusal(it.Tool, entry.Definition); why != "" {
+					skip("it cannot be approved: " + why)
+					continue
+				}
 			}
 			if approve && driftreview.Current(review, view, proxy, it.Tool, it.Fingerprint) != nil {
 				// Only what gateways last saw the upstream declare, as on

@@ -227,7 +227,7 @@
 <button type="submit">{{if eq .Action "approve"}}Approve{{else}}Reject{{end}}</button>
 <a href="{{$.Base}}/queue?proxy={{.Proxy}}">Cancel</a>
 </form>
-{{else}}<p>Nothing selected is still waiting. <a href="{{$.Base}}/queue?proxy={{.Proxy}}">Back to the queue</a></p>{{end}}
+{{else}}<p>Nothing selected can be decided this way{{if .Skipped}}, for the reasons above{{end}}. <a href="{{$.Base}}/queue?proxy={{.Proxy}}">Back to the queue</a></p>{{end}}
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "history"}}{{template "head" .}}{{with .Content}}

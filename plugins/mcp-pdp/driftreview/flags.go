@@ -78,7 +78,7 @@ func Flags(content jsontext.Value, text string, tools []string) []Flag {
 	if len(content) > 0 {
 		notes, _ := policy.ReviewDefinition("", content)
 		for _, note := range notes {
-			flags = append(flags, Flag{"case", VisibleLine(note) + "; the gateway refuses any call that sends more than one of them, and an upstream that matches names regardless of case may read them as one"})
+			flags = append(flags, Flag{"case", VisibleLine(note) + "; the gateway refuses a call when one object in it holds more than one of them, and an upstream that matches names regardless of case may read them as one"})
 		}
 	}
 	return flags

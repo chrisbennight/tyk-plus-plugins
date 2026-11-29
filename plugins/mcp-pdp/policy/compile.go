@@ -234,9 +234,6 @@ func Compile(in Inputs, version string) (*Snapshot, error) {
 			if name == "" || t == nil {
 				return nil, fmt.Errorf("tool %q for proxy %q must be a named object", name, proxy)
 			}
-			if err := t.prepare(name); err != nil {
-				return nil, err
-			}
 			// Every approved definition has a fingerprint, so drift review can
 			// compare it exactly. Any definition that loads has one.
 			var definition []byte
@@ -247,9 +244,14 @@ func Compile(in Inputs, version string) (*Snapshot, error) {
 				definition = t.Definition.raw
 			}
 			// The same check refuses the approval during review; a set written
-			// by hand must not get past it.
+			// by hand must not get past it. It runs before the definition is
+			// read for its name and schema, so a definition whose only name
+			// member is "Name" gets the refusal that explains it.
 			if err := unapprovableApproved(name, definition); err != nil {
 				return nil, fmt.Errorf("tool %q for proxy %q: %w", name, proxy, err)
+			}
+			if err := t.prepare(name); err != nil {
+				return nil, fmt.Errorf("proxy %q: %w", proxy, err)
 			}
 		}
 	}

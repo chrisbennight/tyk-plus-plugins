@@ -362,3 +362,16 @@ func TestBulkApprovalFlagsOpenSchemaParts(t *testing.T) {
 		t.Fatalf("rejection confirmation page:\n%s", reject)
 	}
 }
+
+// The notice after a bulk decision names every reason a selection can be
+// skipped for that decision, including tools that can only be rejected.
+func TestBulkMessageNamesSkipReasons(t *testing.T) {
+	approved := bulkMessage(url.Values{"done": {"bulk-approved"}, "n": {"1"}, "skipped": {"2"}})
+	if !strings.Contains(approved, "Skipped 2 that cannot be approved in bulk. Open any that are still waiting on their change pages.") {
+		t.Errorf("after a bulk approval: %q", approved)
+	}
+	rejected := bulkMessage(url.Values{"done": {"bulk-rejected"}, "n": {"1"}, "skipped": {"1"}})
+	if !strings.HasSuffix(rejected, "Skipped 1 that were no longer waiting or were selected more than once.") {
+		t.Errorf("after a bulk rejection: %q", rejected)
+	}
+}

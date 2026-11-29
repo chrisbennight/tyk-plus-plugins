@@ -224,6 +224,40 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 		execute(c, k.support, "return input.length;", strings.Repeat("x", 2000), map[string]any{"limits": map[string]any{"value_bytes": 1000}}).
 			failedWith(version+" input size", "limit", "value size limit")
 		execute(c, k.support, "throw new Error('stop here');", nil, nil).failedWith(version+" exception", "exception", "stop here")
+		// A program's call carries no Mcp-Param headers, so the gateway's
+		// own client check does not apply to it, but the headers forwarded
+		// with it must still fit what the gateway sends: a value too long is
+		// answered with a result the program sees, and never reaches the
+		// upstream. Its nested calls use the protocol the connection agreed,
+		// so the check runs only where that is the newer one.
+		if c.version == newerProtocol {
+			annotated := map[string]any{}
+			data, _ := json.Marshal(catalogOf(c, k.operator)["lookup"])
+			check(json.Unmarshal(data, &annotated) == nil, "lookup definition %s", data)
+			properties, _ := annotated["inputSchema"].(map[string]any)["properties"].(map[string]any)
+			check(properties != nil, "lookup declares no properties: %s", data)
+			properties["region"] = map[string]any{"type": "string", "x-mcp-header": "Region"}
+			withHeader := map[string]any{}
+			for name, tool := range tools {
+				withHeader[name] = tool
+			}
+			withHeader["lookup"] = map[string]any{"facts": args("readOnly", true), "definition": annotated, "arguments": args("count", "long")}
+			headerInventory, _ := json.Marshal(map[string]any{
+				"governed":  map[string]any{"upstream": upstream, "tools": withHeader},
+				"governed2": map[string]any{"upstream": upstream, "tools": tools},
+			})
+			publish("activated", map[string]string{"approved_tools.json": string(headerInventory)})
+			seen, dispatched := programCall(c, k.support, "governed", "lookup", args("count", 7, "region", strings.Repeat("u", 8000)))
+			ok, _ := seen["ok"].(map[string]any)
+			content, _ := ok["content"].([]any)
+			text := ""
+			if len(content) == 1 {
+				text, _ = content[0].(map[string]any)["text"].(string)
+			}
+			check(dispatched == 0 && ok["isError"] == true && strings.Contains(text, "its Mcp-Param-Region header"),
+				"%s: a header too long to forward in a program: %v, %d dispatched", version, seen, dispatched)
+			publish("activated", map[string]string{"approved_tools.json": string(inventory)})
+		}
 		fmt.Printf("Verified Code Mode runs with the %s protocol.\n", version)
 	}
 

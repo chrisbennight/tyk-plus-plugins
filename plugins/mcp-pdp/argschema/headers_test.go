@@ -154,3 +154,71 @@ func TestExactInteger(t *testing.T) {
 		}
 	}
 }
+
+// withHeaderLimits sets the limits on forwarded headers for one test.
+func withHeaderLimits(t *testing.T, l HeaderLimits) {
+	t.Helper()
+	before := CurrentHeaderLimits()
+	SetHeaderLimits(l)
+	t.Cleanup(func() { SetHeaderLimits(before) })
+}
+
+// A forwarded header's line, name and value together, must fit the line
+// limit, and a call's lines together the total, so an upstream behind a
+// common HTTP server does not refuse them. The message names the header,
+// its length and the limit, for the caller to send a shorter value.
+func TestHeaderLimits(t *testing.T) {
+	limits := DefaultHeaderLimits
+	header := func(name string, valueBytes int) Header {
+		return Header{Name: "Mcp-Param-" + name, Value: strings.Repeat("u", valueBytes)}
+	}
+	// "Mcp-Param-Region: " is 18 bytes of the line.
+	fits := header("Region", limits.Line-18)
+	if got := limits.Exceeded([]Header{fits}); got != "" {
+		t.Errorf("a line of exactly the limit: %s", got)
+	}
+	over := header("Region", limits.Line-17)
+	if got := limits.Exceeded([]Header{fits, over}); !strings.Contains(got, "Mcp-Param-Region header") ||
+		!strings.Contains(got, "8001 bytes") || !strings.Contains(got, "at most 8000 bytes per Mcp-Param header") {
+		t.Errorf("a line one byte over: %q", got)
+	}
+	// Two lines each within the line limit can pass the total together.
+	half := header("A", limits.Total/2)
+	if got := limits.Exceeded([]Header{half, header("B", limits.Total/2)}); !strings.Contains(got, "at most 12288 bytes of them per call") {
+		t.Errorf("two lines over the total: %q", got)
+	}
+	if got := limits.Exceeded([]Header{header("A", 100), header("B", 100)}); got != "" {
+		t.Errorf("small lines: %s", got)
+	}
+	if got := limits.Exceeded(nil); got != "" {
+		t.Errorf("no headers: %s", got)
+	}
+}
+
+// The limits can be set, and a limit that is not positive keeps its
+// default.
+func TestSetHeaderLimits(t *testing.T) {
+	withHeaderLimits(t, HeaderLimits{Line: 100, Total: 0})
+	if got := CurrentHeaderLimits(); got != (HeaderLimits{Line: 100, Total: DefaultHeaderLimits.Total}) {
+		t.Errorf("got %+v", got)
+	}
+	SetHeaderLimits(HeaderLimits{Line: -1, Total: 300})
+	if got := CurrentHeaderLimits(); got != (HeaderLimits{Line: DefaultHeaderLimits.Line, Total: 300}) {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// The limits count the value as it is sent: a value that must be
+// Base64-encoded is about a third longer than its text.
+func TestHeaderLimitsCountEncodedValues(t *testing.T) {
+	shape, _ := Compile([]byte(headerSchema), false)
+	text := strings.Repeat("é", 2500) // 5,000 bytes of UTF-8, about 6,700 encoded
+	args, _ := json.Marshal(map[string]any{"region": text})
+	headers, ok := shape.ParamHeaders(args)
+	if !ok || len(headers) != 1 || !strings.HasPrefix(headers[0].Value, "=?base64?") {
+		t.Fatalf("headers %+v, %v", headers, ok)
+	}
+	if got := (HeaderLimits{Line: 6000, Total: 1 << 20}).Exceeded(headers); got == "" {
+		t.Errorf("an encoded value longer than the line limit fit")
+	}
+}

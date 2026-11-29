@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,7 +65,7 @@ var (
 // case or drop control characters, and could read such a member in place of
 // the one the reviewer read.
 func Unapprovable(name string, definition []byte) error {
-	_, refusal := ReviewDefinition(name, definition)
+	_, refusal := review(name, definition, false)
 	return refusal
 }
 
@@ -85,14 +86,20 @@ func unapprovableApproved(name string, definition []byte) error {
 }
 
 // ReviewDefinition returns a note when the definition's input schema
-// declares properties whose names differ only by letter case, naming the
-// first such group and counting the rest. Such properties are valid, as JSON
-// Schema compares names exactly, but the gateway refuses any call that sends
-// more than one of them, and an upstream that matches names regardless of
-// case reads them as one. It also returns Unapprovable's refusal, and then no
+// declares properties for one object whose names differ only by letter case,
+// naming the first such group and counting the rest. Such properties are
+// valid, as JSON Schema compares names exactly, but the gateway refuses a
+// call when one object in it holds more than one of them, and an upstream
+// that matches names regardless of case reads them as one. It also returns Unapprovable's refusal, and then no
 // note. The top-level _meta is not part of a definition's fingerprint and is
 // never approved, so it is not checked.
 func ReviewDefinition(name string, definition []byte) ([]string, error) {
+	return review(name, definition, true)
+}
+
+// review is ReviewDefinition. Without notes it only looks for a refusal, as
+// compiling a policy set needs, and skips comparing property names.
+func review(name string, definition []byte, notes bool) ([]string, error) {
 	if strings.HasPrefix(name, toolcall.ReservedPrefix) {
 		return nil, fmt.Errorf("%w: names starting with %q are reserved for the gateway's own Code Mode tools on every proxy, so the gateway never lists or calls an upstream tool with one; the upstream must rename the tool", ErrUnapprovable, toolcall.ReservedPrefix)
 	}
@@ -103,7 +110,10 @@ func ReviewDefinition(name string, definition []byte) ([]string, error) {
 	if err != nil || tool.kind != '{' {
 		return nil, fmt.Errorf("%w: the definition is not a JSON object with unique member names", ErrUnapprovable)
 	}
-	r := &reviewer{}
+	r := &reviewer{notes: notes, root: none, spare: len(definition)}
+	if root := tool.member("inputSchema"); notes && !nestedID(root) {
+		r.root = root
+	}
 	r.object(tool, toolMembers)
 	if annotations := tool.member("annotations"); annotations.kind == '{' {
 		r.object(annotations, annotationNames)
@@ -121,7 +131,7 @@ func ReviewDefinition(name string, definition []byte) ([]string, error) {
 	if r.groups == 0 {
 		return nil, nil
 	}
-	note := r.first
+	note := r.note
 	if r.groups > 1 {
 		note += fmt.Sprintf(" (and %d more such group(s))", r.groups-1)
 	}
@@ -132,10 +142,16 @@ func ReviewDefinition(name string, definition []byte) ([]string, error) {
 // so numbers of any size are never converted. Each node knows its parent, so
 // its location is worked out only when it is reported.
 type node struct {
-	kind    jsontext.Kind
-	parent  *node
-	key     string
-	names   []string
+	kind   jsontext.Kind
+	parent *node
+	key    string
+	// ref is the text of a string under a "$ref" member, which twins
+	// follows within the input schema.
+	ref   string
+	names []string
+	// folds and bytes cache what twins reads of an object's names.
+	folds   []string
+	bytes   int
 	members map[string]*node
 	items   []*node
 }
@@ -209,6 +225,9 @@ func read(dec *jsontext.Decoder, parent *node, key string) (*node, error) {
 			n.items = append(n.items, child)
 		}
 	default:
+		if n.kind == '"' && key == "$ref" {
+			n.ref = tok.String()
+		}
 		return n, nil
 	}
 	_, err = dec.ReadToken()
@@ -220,9 +239,18 @@ func read(dec *jsontext.Decoder, parent *node, key string) (*node, error) {
 // walking a definition. Keeping one description keeps the note no larger than
 // the definition.
 type reviewer struct {
+	notes   bool
 	refusal error
-	first   string
+	note    string
 	groups  int
+	// root is the input schema, against which "$ref" values are resolved,
+	// or none when references are not followed.
+	root *node
+	// spare is how many more bytes of property names twins may read from
+	// other subschemas. It starts at the definition's size, so the review
+	// stays linear in it even when many schemas refer to one large
+	// definition.
+	spare int
 }
 
 // object refuses a member of obj whose name differs from one of known only by
@@ -247,6 +275,9 @@ func (r *reviewer) schema(s *node, input bool) {
 		return
 	}
 	r.object(s, schemaKeywords)
+	if input && r.notes {
+		r.twins(s)
+	}
 	for _, k := range oneSchema {
 		r.schema(s.member(k), input)
 	}
@@ -260,40 +291,216 @@ func (r *reviewer) schema(s *node, input bool) {
 		if m.kind != '{' {
 			continue
 		}
-		if k == "properties" && input {
-			r.twins(m)
-		}
 		for _, name := range m.names {
 			r.schema(m.members[name], input)
 		}
 	}
 }
 
-// twins notes property names of properties that are equal under case
-// folding.
-func (r *reviewer) twins(properties *node) {
-	groups := map[string][]string{}
-	var order []string
-	for _, name := range properties.names {
-		key := toolcall.FoldName(name)
-		if groups[key] == nil {
-			order = append(order, key)
-		}
-		groups[key] = append(groups[key], name)
+// composed are the keywords whose subschemas describe the same object as the
+// schema that holds them.
+var composed = []string{"allOf", "anyOf", "oneOf"}
+
+// twins notes property names that are equal under case folding among those
+// declared for the object a schema describes: in its own properties, in the
+// properties of its allOf, anyOf and oneOf branches, and in the properties of
+// a schema in the same document that it or one of those branches names with
+// "$ref". That covers inheritance written as allOf of a "$ref" and the
+// schema's own properties. A group found entirely within a branch or a
+// referenced schema is left to the review of that schema, so it is counted
+// once. References are followed one step, within the input schema, and are
+// not checked against a nested "$id".
+func (r *reviewer) twins(s *node) {
+	own := s.member("properties")
+	// unit says whose review covers each source: 0 for this schema's own
+	// properties, and otherwise one number for its own reference target and
+	// one for each branch together with that branch's reference target, as
+	// the branch's own review compares those two. Every source but the
+	// schema's own is charged to the allowance, but only once there are
+	// two sources to compare, so a schema that just names a shared model
+	// costs nothing.
+	type source struct {
+		p    *node
+		unit int
 	}
+	var sources []source
+	if own.kind == '{' {
+		sources = append(sources, source{own, 0})
+	}
+	add := func(sub *node, unit int) {
+		p := sub.member("properties")
+		if sub.kind != '{' || p.kind != '{' || p == own {
+			return
+		}
+		if n := len(sources); n > 0 && sources[n-1].unit == unit && sources[n-1].p == p {
+			return
+		}
+		sources = append(sources, source{p, unit})
+	}
+	unit := 1
+	add(r.resolve(s.member("$ref")), unit)
+	for _, k := range composed {
+		for _, branch := range s.member(k).items {
+			unit++
+			add(branch, unit)
+			add(r.resolve(branch.member("$ref")), unit)
+		}
+	}
+	if len(sources) == 0 || (own.kind != '{' && len(sources) == 1) {
+		// A group within one branch or referenced schema is noted by that
+		// schema's own review.
+		return
+	}
+	kept := sources[:0]
+	for _, src := range sources {
+		if src.unit == 0 || src.p.size() <= r.spare {
+			if src.unit != 0 {
+				r.spare -= src.p.size()
+			}
+			kept = append(kept, src)
+		}
+	}
+	sources = kept
+	// first and more hold each folded key's distinct names in the order
+	// read. most is, for each key, the largest group one unit other than
+	// this schema's own declares by itself, so that unit's review notes it.
+	// The maps hold only names read here, which the allowance bounds.
+	first, more := map[string]string{}, map[string][]string{}
+	most, count := map[string]int{}, map[string]int{}
+	seen, inUnit := map[string]bool{}, map[string]bool{}
+	var order []string
+	// A map keeps its size after its entries are deleted, so each unit gets
+	// new ones, and reading them costs only that unit's names.
+	flush := func() {
+		for key, n := range count {
+			most[key] = max(most[key], n)
+		}
+		count, inUnit = map[string]int{}, map[string]bool{}
+	}
+	for i, src := range sources {
+		if i > 0 && src.unit != sources[i-1].unit {
+			flush()
+		}
+		for j, name := range src.p.names {
+			key := src.p.folded()[j]
+			if !seen[name] {
+				seen[name] = true
+				if _, ok := first[key]; !ok {
+					first[key] = name
+				} else {
+					if more[key] == nil {
+						order = append(order, key)
+					}
+					more[key] = append(more[key], name)
+				}
+			}
+			if src.unit != 0 && !inUnit[name] {
+				inUnit[name] = true
+				count[key]++
+			}
+		}
+	}
+	flush()
 	for _, key := range order {
-		g := groups[key]
-		if len(g) < 2 {
+		g := append([]string{first[key]}, more[key]...)
+		if most[key] == len(g) {
 			continue
 		}
 		if r.groups++; r.groups == 1 {
 			quoted := make([]string, len(g))
+			ownOnly := true
 			for i, name := range g {
 				quoted[i] = fmt.Sprintf("%q", name)
+				_, declared := own.members[name]
+				ownOnly = ownOnly && declared
 			}
-			r.first = fmt.Sprintf("properties %s at %q differ only by letter case", strings.Join(quoted, ", "), properties.pointer())
+			if ownOnly {
+				r.note = fmt.Sprintf("properties %s at %q differ only by letter case", strings.Join(quoted, ", "), own.pointer())
+			} else {
+				r.note = fmt.Sprintf("properties %s, declared in different subschemas for the object at %q, differ only by letter case", strings.Join(quoted, ", "), s.pointer())
+			}
 		}
 	}
+}
+
+// size is what reading an object's member names costs twins: their bytes,
+// and one for the object.
+func (n *node) size() int {
+	if n.bytes == 0 {
+		n.bytes = 1
+		for _, name := range n.names {
+			n.bytes += len(name)
+		}
+	}
+	return n.bytes
+}
+
+// nestedID reports whether any object inside a schema, below its root, has
+// an "$id" member. That starts another schema resource, against which a
+// "$ref" inside it resolves, so references are then not followed at all
+// rather than resolved against the wrong schema. A property named "$id"
+// counts too, which only turns following off.
+func nestedID(root *node) bool {
+	stack := []*node{root}
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if _, ok := n.members["$id"]; ok && n != root {
+			return true
+		}
+		for _, name := range n.names {
+			stack = append(stack, n.members[name])
+		}
+		stack = append(stack, n.items...)
+	}
+	return false
+}
+
+// folded returns the case-folded keys of an object's member names, worked out
+// once however many schemas refer to the object.
+func (n *node) folded() []string {
+	if n.folds == nil {
+		n.folds = make([]string, len(n.names))
+		for i, name := range n.names {
+			n.folds[i] = toolcall.FoldName(name)
+		}
+	}
+	return n.folds
+}
+
+// resolve returns the schema a "$ref" value names within the input schema,
+// as a JSON Pointer in a URI fragment, or none for any other reference.
+func (r *reviewer) resolve(ref *node) *node {
+	fragment, ok := strings.CutPrefix(ref.ref, "#")
+	if ref.kind != '"' || !ok {
+		return none
+	}
+	pointer, err := url.PathUnescape(fragment)
+	if err != nil || (pointer != "" && !strings.HasPrefix(pointer, "/")) {
+		return none
+	}
+	n := r.root
+	for _, token := range strings.Split(pointer, "/")[1:] {
+		// "~" only starts the escapes "~0" and "~1".
+		if strings.Count(token, "~") != strings.Count(token, "~0")+strings.Count(token, "~1") {
+			return none
+		}
+		token = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
+		switch n.kind {
+		case '{':
+			n = n.member(token)
+		case '[':
+			// JSON Pointer writes an index in its shortest decimal form.
+			i, err := strconv.Atoi(token)
+			if err != nil || strconv.Itoa(i) != token || i < 0 || i >= len(n.items) {
+				return none
+			}
+			n = n.items[i]
+		default:
+			return none
+		}
+	}
+	return n
 }
 
 // control refuses member of n, or any member name inside its value, that

@@ -266,7 +266,7 @@ func driftShow(out io.Writer, review *drift.Review, f driftFlags, fingerprint st
 		fmt.Fprintf(&b, "Cannot be approved: %s\n", driftreview.ShownName(refusal.Error()))
 	}
 	for _, note := range notes {
-		fmt.Fprintf(&b, "Warning: %s; the gateway refuses any call that sends more than one of them.\n", driftreview.ShownName(note))
+		fmt.Fprintf(&b, "Warning: %s; the gateway refuses a call when one object in it holds more than one of them.\n", driftreview.ShownName(note))
 	}
 	if !isApproved {
 		hints, err := driftreview.RenameHints(review, view, f.proxy, entry)

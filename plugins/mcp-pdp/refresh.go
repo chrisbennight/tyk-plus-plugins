@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/argschema"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/drift"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
 )
@@ -65,6 +66,12 @@ func init() {
 	if gateway == "" {
 		gateway, _ = os.Hostname()
 	}
+	// The limits on forwarded Mcp-Param headers apply to the defaults the
+	// policy sets compile, so they are set before the first set loads.
+	argschema.SetHeaderLimits(argschema.HeaderLimits{
+		Line:  positiveSetting("CEDAR_PARAM_HEADER_MAX_LINE_BYTES", argschema.DefaultHeaderLimits.Line),
+		Total: positiveSetting("CEDAR_PARAM_HEADERS_MAX_TOTAL_BYTES", argschema.DefaultHeaderLimits.Total),
+	})
 	shared = drift.OpenPending(os.Getenv("CEDAR_PENDING_DIR"), gateway, limits)
 	reloader := policy.NewReloader(storeRoot, os.Getenv("CEDAR_STATUS_FILE"), &active)
 	// A new set's shared declarations are read before it becomes active, so

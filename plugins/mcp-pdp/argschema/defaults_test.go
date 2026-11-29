@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/internal/growth"
 )
 
 func fill(t *testing.T, schema, args string) (string, []Filled, []Warning) {
@@ -244,20 +246,47 @@ func TestManyLargeDefaultsAcrossObjects(t *testing.T) {
 }
 
 // Checking defaults is bounded by the schema's size, however many members
-// share one default.
+// share one default: the defaults that fit the budget are checked and every
+// one past it is left unfilled with a warning. Counting those warnings
+// measures the work exactly, so the test does not depend on how fast the
+// machine runs it.
 func TestSharedDefaultCheckIsBounded(t *testing.T) {
+	const members = 2000
 	var props strings.Builder
-	for i := range 2000 {
+	for i := range members {
 		fmt.Fprintf(&props, `"p%d": {"$ref": "#/$defs/Big"},`, i)
 	}
-	schema := `{"type": "object", "properties": {` + props.String() + `"x": {}}, "$defs": {"Big": {"type": "string", "default": "` + strings.Repeat("x", 60<<10) + `"}}}`
-	start := time.Now()
+	value := `"` + strings.Repeat("x", 60<<10) + `"`
+	schema := `{"type": "object", "properties": {` + props.String() + `"x": {}}, "$defs": {"Big": {"type": "string", "default": ` + value + `}}}`
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	_, warnings := Compile([]byte(schema), false)
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("took %v", elapsed)
+	runtime.ReadMemStats(&after)
+	// Checking the budget's worth of defaults allocates a few hundred times
+	// the schema's size, since the validator compiles the schema once.
+	// Checking every member's copy of the default, as happens when a check
+	// runs before the budget is consulted, allocates thousands of times its
+	// size.
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1000*uint64(len(schema)) {
+		t.Errorf("compiling a %d-byte schema allocated %d bytes", len(schema), allocated)
 	}
-	if !strings.Contains(fmt.Sprint(warnings), "more defaults than this gateway checks") {
-		t.Errorf("warnings %v", warnings)
+	unchecked := 0
+	for _, w := range warnings {
+		// Warnings past the first few are summed into one, without a path.
+		var more int
+		if _, err := fmt.Sscanf(w.Reason, "%d more parts of the schema are left open", &more); err == nil && w.Path == "" {
+			unchecked += more
+		} else if strings.Contains(w.Reason, "more defaults than this gateway checks") {
+			unchecked++
+		} else {
+			t.Errorf("unexpected warning %v", w)
+		}
+	}
+	// The defaults checked fit the budget exactly, and the budget is a few
+	// times the schema's own size.
+	checked := members - unchecked
+	if want := checkBudget(len(schema)) / len(value); checked != want || checked*len(value) > 8*len(schema) {
+		t.Errorf("checked %d defaults of %d bytes in a %d-byte schema, want %d", checked, len(value), len(schema), want)
 	}
 	// A larger schema has no default filled in, with one warning.
 	big := `{"type": "object", "properties": {"a": {"default": 1}, "pad": {"description": "` + strings.Repeat("x", maxCheckedSchemaBytes) + `"}}}`
@@ -288,19 +317,62 @@ func TestObjectDefaultsThroughUnreadObjects(t *testing.T) {
 // on a recursive schema cannot make it grow with the square of the depth.
 func TestFillWorkIsLinear(t *testing.T) {
 	shape, _ := Compile([]byte(`{"$ref": "#/$defs/N", "$defs": {"N": {"type": "object", "properties": {"n": {"default": 0}, "o": {"$ref": "#/$defs/N"}}}}}`), false)
-	depth := 4000
-	args := json.RawMessage(strings.Repeat(`{"o":`, depth) + `{}` + strings.Repeat(`}`, depth))
-	start := time.Now()
-	_, filled, err := shape.Fill(args)
-	if err != nil || len(filled) != depth+1 {
-		t.Fatalf("filled %d, %v", len(filled), err)
-	}
-	for _, f := range filled {
-		if len(f.Path) > maxPathBytes+len("…")+maxNameBytes+8 {
-			t.Fatalf("path of %d bytes", len(f.Path))
+	growth.Linear(t, 2000, func(depth int) func() {
+		args := json.RawMessage(strings.Repeat(`{"o":`, depth) + `{}` + strings.Repeat(`}`, depth))
+		return func() {
+			_, filled, err := shape.Fill(args)
+			if err != nil || len(filled) != depth+1 {
+				t.Fatalf("filled %d, %v", len(filled), err)
+			}
+			for _, f := range filled {
+				if len(f.Path) > maxPathBytes+len("…")+maxNameBytes+8 {
+					t.Fatalf("path of %d bytes", len(f.Path))
+				}
+			}
 		}
+	})
+}
+
+// A default whose Mcp-Param headers would pass the limits the gateway sends
+// is still filled in, so rules decide on the value an upstream applying the
+// same default would use, and the reviewer is warned that a call leaving it
+// out is refused when it is forwarded. The limits in force when a schema is
+// compiled apply to the warning, never to what is filled in.
+func TestDefaultHeaderTooLong(t *testing.T) {
+	schema := func(valueBytes int) string {
+		return `{"type": "object", "properties": {"region": {"type": "string", "x-mcp-header": "Region", "default": "` +
+			strings.Repeat("u", valueBytes) + `"}}}`
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("took %v", elapsed)
+	tooLong := func(warnings []Warning) bool {
+		return len(warnings) == 1 && warnings[0].Path == "region" &&
+			strings.Contains(warnings[0].Reason, "would pass the limits this gateway sends, so a call that leaves it out is refused")
+	}
+	// "Mcp-Param-Region: " is 18 bytes of the line.
+	limit := DefaultHeaderLimits.Line - 18
+	if _, filled, warnings := fill(t, schema(limit), `{}`); len(filled) != 1 || len(warnings) != 0 {
+		t.Errorf("a default at the limit: filled %v, warnings %v", filled, warnings)
+	}
+	got, filled, warnings := fill(t, schema(limit+1), `{}`)
+	if len(filled) != 1 || !tooLong(warnings) {
+		t.Errorf("a default over the limit: filled %v, warnings %v", filled, warnings)
+	}
+	// The call it is filled into carries headers the gateway refuses to send.
+	shape, _ := Compile([]byte(schema(limit+1)), false)
+	headers, ok := shape.ParamHeaders(json.RawMessage(got))
+	if !ok || CurrentHeaderLimits().Exceeded(headers) == "" {
+		t.Errorf("the filled call's headers fit: %v", headers)
+	}
+	withHeaderLimits(t, HeaderLimits{Line: 100})
+	if _, filled, warnings := fill(t, schema(83), `{}`); len(filled) != 1 || !tooLong(warnings) {
+		t.Errorf("a lowered limit: filled %v, warnings %v", filled, warnings)
+	}
+	// An object default is checked against the total of the headers it
+	// carries.
+	withHeaderLimits(t, HeaderLimits{Line: 100, Total: 150})
+	_, filled, warnings = fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {
+	  "a": {"type": "string", "x-mcp-header": "A"}, "b": {"type": "string", "x-mcp-header": "B"}},
+	  "default": {"a": "`+strings.Repeat("u", 70)+`", "b": "`+strings.Repeat("u", 70)+`"}}}}`, `{}`)
+	if len(filled) != 1 || len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "would pass the limits") {
+		t.Errorf("an object default over the total: filled %v, warnings %v", filled, warnings)
 	}
 }

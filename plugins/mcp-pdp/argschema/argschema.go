@@ -90,13 +90,23 @@ const (
 	// cannot tell which members it declares, so undeclared members there are
 	// not refused.
 	Open Kind = iota
-	// Unfilled is a default the gateway does not fill in, or fills in only
-	// to refuse a call that leaves it out, so it never takes effect.
+	// Unfilled is a default the gateway does not fill in.
 	Unfilled
+	// Refusing is a default the gateway fills in, but whose Mcp-Param
+	// headers would pass the limits it sends, so a call that leaves the
+	// member out is refused.
+	Refusing
+	kinds
 )
 
+// Counts holds how many warnings of each kind a list reports.
+type Counts struct {
+	Open, Unfilled, Refusing int
+}
+
 // Warning describes part of a schema the gateway leaves open because it
-// cannot tell which members it declares, or a default it does not fill in.
+// cannot tell which members it declares, or a default it does not fill in
+// or that refuses calls.
 type Warning struct {
 	Kind Kind
 	// Path names the object, as property names joined by ".", or "" for the
@@ -108,14 +118,14 @@ type Warning struct {
 	More int
 }
 
-// Count returns how many parts left open and defaults not filled in a list
-// of warnings from Compile reports, including those its summaries count.
-func Count(warnings []Warning) (open, unfilled int) {
-	counts := [2]int{}
+// Count returns how many warnings of each kind a list from Compile reports,
+// including those its summaries count.
+func Count(warnings []Warning) Counts {
+	var counts [kinds]int
 	for _, w := range warnings {
 		counts[w.Kind] += max(w.More, 1)
 	}
-	return counts[Open], counts[Unfilled]
+	return Counts{Open: counts[Open], Unfilled: counts[Unfilled], Refusing: counts[Refusing]}
 }
 
 func (w Warning) String() string {
@@ -152,6 +162,9 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 		}
 		c.warnings = append(c.warnings, Warning{Kind: Unfilled, Reason: reason, More: n})
 	}
+	if n := c.dropped[Refusing]; n > 0 {
+		c.warnings = append(c.warnings, Warning{Kind: Refusing, Reason: fmt.Sprintf("%d more defaults refuse calls that leave them out", n), More: n})
+	}
 	return shape, c.warnings
 }
 
@@ -187,7 +200,7 @@ type compiler struct {
 	// dropped counts the warnings of each kind past maxWarnings, and
 	// droppedUndeclared those of them about defaults holding undeclared
 	// members, which a tool opted out fills.
-	dropped           [2]int
+	dropped           [kinds]int
 	droppedUndeclared int
 	// names holds the reference each reference object was made for, to name
 	// it in a warning.

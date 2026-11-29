@@ -131,7 +131,7 @@
 {{if .LookAlike}}<p class="warning">Contains {{.LookAlike}} look-alike character(s), each followed by ⟨U+XXXX⟩.</p>{{end}}
 {{if .Flags}}<div class="warning"><p>Worth a closer look. These flags are hints only: text without them can still be harmful.</p><ul>{{range .Flags}}<li><strong>{{.Name}}</strong>: {{.Detail}}</li>{{end}}</ul></div>{{end}}
 {{range .Hints}}<p class="notice">This may be a rename of {{.}}, which is approved but no longer declared.</p>{{end}}
-{{if .SchemaWarnings}}<div class="warning"><p>Schema warnings: {{.WarningSummary}}. The gateway fills in this definition's defaults and, unless the tool forwards undeclared arguments (the option below), refuses arguments it does not declare, but not in these places. Where arguments are not checked, because the gateway cannot tell which members that part declares, they reach the upstream unchecked. Where a default is not filled in, rules decide without it, and the upstream may still apply it.</p><ul>{{range .SchemaWarnings}}<li><strong>{{.Name}}</strong>: {{.Detail}}</li>{{end}}</ul></div>{{end}}
+{{if .SchemaWarnings}}<div class="warning"><p>Schema warnings: {{.WarningSummary}}. The gateway fills in this definition's defaults and, unless the tool forwards undeclared arguments (the option below), refuses arguments it does not declare. These warnings name the exceptions. Where arguments are not checked, because the gateway cannot tell which members that part declares, they reach the upstream unchecked. Where a default is not filled in, rules decide without it, and the upstream may still apply it. Where a default refuses calls, it is filled in, but its Mcp-Param headers would pass the gateway's default limits, so a call that leaves it out is refused.</p><ul>{{range .SchemaWarnings}}<li><strong>{{.Name}}</strong>: {{.Detail}}</li>{{end}}</ul></div>{{end}}
 {{if .Diff}}
 <h2>What changed</h2>
 <div class="diff" role="table" aria-label="Differences from the approved version">
@@ -197,7 +197,7 @@
   </tbody>
 </table>
 {{else}}<p>The active set reviews no tools for this proxy.</p>{{end}}
-<p>A tool allowed here still needs Cedar's rules to permit each call. Schema warnings name the parts of an approved definition where the gateway does not refuse undeclared arguments or fill in defaults; a tool without them can still leave open maps, objects whose additionalProperties is a schema, objects inside arrays, and, when it forwards undeclared arguments, every object its schema does not close itself.</p>
+<p>A tool allowed here still needs Cedar's rules to permit each call. Schema warnings name the parts of an approved definition where the gateway does not refuse undeclared arguments or fill in defaults, and the defaults that refuse calls leaving them out; a tool without them can still leave open maps, objects whose additionalProperties is a schema, objects inside arrays, and, when it forwards undeclared arguments, every object its schema does not close itself.</p>
 {{if $.Reviewer}}<p>Revoke withdraws a tool's approved definition, so gateways refuse its calls until a definition is approved again. It applies to the approval shown, against the set active when this page loaded.</p>{{end}}
 {{end}}{{template "foot" .}}{{end}}
 

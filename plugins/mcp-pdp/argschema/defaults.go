@@ -131,10 +131,7 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 			continue
 		}
 		if tooLong {
-			// Filled in, but a call that leaves it out is refused, so the
-			// default never takes effect: reported with the defaults not
-			// filled in.
-			c.warn(Unfilled, d.path, "its default's Mcp-Param headers would pass the limits this gateway sends, so a call that leaves it out is refused")
+			c.warn(Refusing, d.path, "its default's Mcp-Param headers would pass the limits this gateway sends, so a call that leaves it out is refused")
 		}
 		// Candidates are found in each object's name order.
 		d.object.defaults = append(d.object.defaults, defaultValue{name: d.name, value: value})

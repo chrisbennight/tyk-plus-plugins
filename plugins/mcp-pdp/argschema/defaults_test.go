@@ -276,8 +276,9 @@ func TestSharedDefaultCheckIsBounded(t *testing.T) {
 			t.Errorf("unexpected warning %v", w)
 		}
 	}
-	open, unchecked := Count(warnings)
-	if open != 0 {
+	counts := Count(warnings)
+	open, unchecked := counts.Open, counts.Unfilled
+	if open != 0 || counts.Refusing != 0 {
 		t.Errorf("%d parts left open, want none", open)
 	}
 	// The defaults checked fit the budget exactly, and the budget is a few
@@ -290,7 +291,7 @@ func TestSharedDefaultCheckIsBounded(t *testing.T) {
 	// so they are counted.
 	big := `{"type": "object", "properties": {"a": {"default": 1}, "b": {"default": 2}, "pad": {"description": "` + strings.Repeat("x", maxCheckedSchemaBytes) + `"}}}`
 	got, _, warnings := fill(t, big, `{}`)
-	if _, unfilled := Count(warnings); got != `{}` || unfilled != 2 || warnings[0].Path != "a" || !strings.Contains(warnings[0].Reason, "larger than") {
+	if got != `{}` || Count(warnings).Unfilled != 2 || warnings[0].Path != "a" || !strings.Contains(warnings[0].Reason, "larger than") {
 		t.Errorf("got %s, warnings %v", got, warnings)
 	}
 }
@@ -383,8 +384,8 @@ func TestWarningsOfBothKindsAreCountedPastTheLimit(t *testing.T) {
 		summaries[1].Kind != Unfilled || summaries[1].More != 5 || summaries[1].Reason != "5 more defaults are not filled in" {
 		t.Errorf("summaries %+v", summaries)
 	}
-	if open, unfilled := Count(warnings); open != 25 || unfilled != 5 {
-		t.Errorf("counted %d and %d, want 25 and 5", open, unfilled)
+	if counts := Count(warnings); counts != (Counts{Open: 25, Unfilled: 5}) {
+		t.Errorf("counted %+v, want 25 parts left open and 5 defaults not filled in", counts)
 	}
 }
 
@@ -415,7 +416,7 @@ func TestDefaultHeaderTooLong(t *testing.T) {
 			strings.Repeat("u", valueBytes) + `"}}}`
 	}
 	tooLong := func(warnings []Warning) bool {
-		return len(warnings) == 1 && warnings[0].Path == "region" &&
+		return len(warnings) == 1 && warnings[0].Path == "region" && warnings[0].Kind == Refusing &&
 			strings.Contains(warnings[0].Reason, "would pass the limits this gateway sends, so a call that leaves it out is refused")
 	}
 	// "Mcp-Param-Region: " is 18 bytes of the line.
@@ -443,7 +444,7 @@ func TestDefaultHeaderTooLong(t *testing.T) {
 	_, filled, warnings = fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {
 	  "a": {"type": "string", "x-mcp-header": "A"}, "b": {"type": "string", "x-mcp-header": "B"}},
 	  "default": {"a": "`+strings.Repeat("u", 70)+`", "b": "`+strings.Repeat("u", 70)+`"}}}}`, `{}`)
-	if len(filled) != 1 || len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "would pass the limits") {
+	if len(filled) != 1 || len(warnings) != 1 || warnings[0].Kind != Refusing || !strings.Contains(warnings[0].Reason, "would pass the limits") {
 		t.Errorf("an object default over the total: filled %v, warnings %v", filled, warnings)
 	}
 }

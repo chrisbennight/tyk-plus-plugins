@@ -60,8 +60,11 @@ func WarningText(w argschema.Warning) string {
 
 // WarningLabel names a kind of warning for a reviewer.
 func WarningLabel(kind argschema.Kind) string {
-	if kind == argschema.Unfilled {
+	switch kind {
+	case argschema.Unfilled:
 		return "Default not filled in"
+	case argschema.Refusing:
+		return "Default refuses calls"
 	}
 	return "Arguments not checked"
 }
@@ -70,13 +73,16 @@ func WarningLabel(kind argschema.Kind) string {
 // not checked · 1 default not filled in", including those a list's summary
 // counts, or returns "" for none.
 func WarningSummary(warnings []argschema.Warning) string {
-	open, unfilled := argschema.Count(warnings)
+	counts := argschema.Count(warnings)
 	var parts []string
-	if open > 0 {
-		parts = append(parts, plural(open, "part", "parts")+" not checked")
+	if counts.Open > 0 {
+		parts = append(parts, plural(counts.Open, "part", "parts")+" not checked")
 	}
-	if unfilled > 0 {
-		parts = append(parts, plural(unfilled, "default", "defaults")+" not filled in")
+	if counts.Unfilled > 0 {
+		parts = append(parts, plural(counts.Unfilled, "default", "defaults")+" not filled in")
+	}
+	if counts.Refusing > 0 {
+		parts = append(parts, plural(counts.Refusing, "default refuses", "defaults refuse")+" calls")
 	}
 	return strings.Join(parts, " · ")
 }

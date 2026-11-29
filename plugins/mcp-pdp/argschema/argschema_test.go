@@ -411,8 +411,8 @@ func TestWarningsAreBounded(t *testing.T) {
 		!strings.Contains(last.Reason, "more parts of the schema are left open") {
 		t.Fatalf("%d warnings, last %v", len(warnings), last)
 	}
-	if open, unfilled := Count(warnings); open != 200 || unfilled != 0 {
-		t.Errorf("counted %d parts left open and %d defaults not filled in, want 200 and 0", open, unfilled)
+	if counts := Count(warnings); counts != (Counts{Open: 200}) {
+		t.Errorf("counted %+v, want 200 parts left open", counts)
 	}
 	for _, w := range warnings {
 		if len(w.Path) > maxPathBytes+8 {

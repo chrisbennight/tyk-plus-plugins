@@ -17,11 +17,12 @@ type toolWarnings struct {
 	Proxy              string `json:"proxy"`
 	Tool               string `json:"tool"`
 	ForwardsUndeclared bool   `json:"forwardsUndeclared"`
-	// PartsNotChecked and DefaultsNotFilled count every warning of each
-	// kind, including those past the list's limit.
-	PartsNotChecked   int            `json:"partsNotChecked"`
-	DefaultsNotFilled int            `json:"defaultsNotFilled"`
-	Warnings          []shownWarning `json:"warnings"`
+	// PartsNotChecked, DefaultsNotFilled and DefaultsRefusingCalls count
+	// every warning of each kind, including those past the list's limit.
+	PartsNotChecked       int            `json:"partsNotChecked"`
+	DefaultsNotFilled     int            `json:"defaultsNotFilled"`
+	DefaultsRefusingCalls int            `json:"defaultsRefusingCalls"`
+	Warnings              []shownWarning `json:"warnings"`
 }
 
 type shownWarning struct {
@@ -52,13 +53,13 @@ func showActive(store string, warnings bool, out io.Writer) error {
 		if warnings {
 			list := []toolWarnings{}
 			for _, t := range snapshot.SchemaWarnings() {
-				open, unfilled := argschema.Count(t.Warnings)
+				counts := argschema.Count(t.Warnings)
 				shown := make([]shownWarning, 0, len(t.Warnings))
 				for _, flag := range driftreview.WarningFlags(t.Warnings) {
 					shown = append(shown, shownWarning{Kind: flag.Name, Warning: flag.Detail})
 				}
 				list = append(list, toolWarnings{Proxy: t.Proxy, Tool: t.Name, ForwardsUndeclared: t.ForwardsUndeclared,
-					PartsNotChecked: open, DefaultsNotFilled: unfilled, Warnings: shown})
+					PartsNotChecked: counts.Open, DefaultsNotFilled: counts.Unfilled, DefaultsRefusingCalls: counts.Refusing, Warnings: shown})
 			}
 			view.SchemaWarnings = &list
 		}

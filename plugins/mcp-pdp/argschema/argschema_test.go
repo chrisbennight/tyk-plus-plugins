@@ -281,10 +281,13 @@ func TestAnnotatedRecursiveAlias(t *testing.T) {
 // A chain of references that loops back on itself stands for no schema,
 // and is left open rather than looping.
 func TestReferenceLoopIsOpen(t *testing.T) {
-	shape, _ := Compile([]byte(`{"type": "object", "properties": {"x": {"$ref": "#/$defs/A"}},
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {"x": {"$ref": "#/$defs/A"}},
 	  "$defs": {"A": {"$ref": "#/$defs/B"}, "B": {"$ref": "#/$defs/A"}}}`), false)
 	if got := shape.Undeclared([]byte(`{"x": {"z": 1}}`)); got != "" {
 		t.Errorf("got %q", got)
+	}
+	if len(warnings) == 0 || !strings.Contains(warnings[0].Reason, "loops back on itself") {
+		t.Errorf("warnings %v", warnings)
 	}
 }
 
@@ -359,5 +362,41 @@ func TestDeepFirstReferenceStaysChecked(t *testing.T) {
 	  "$defs": {"T": {"type": "object", "properties": {"k": {}}}}}`), false)
 	if got := shape.Undeclared([]byte(`{"z": {"q": 1}}`)); !strings.Contains(got, `in "z": "q".`) {
 		t.Errorf("got %q", got)
+	}
+}
+
+// A definition with many open parts, nested deep under long names, gets a
+// bounded list of short warnings.
+func TestWarningsAreBounded(t *testing.T) {
+	long := strings.Repeat("n", 10000)
+	var props strings.Builder
+	for i := range 200 {
+		if i > 0 {
+			props.WriteString(",")
+		}
+		fmt.Fprintf(&props, `"%s%d": {"anyOf": [{}]}`, long, i)
+	}
+	nested := strings.Repeat(`{"type": "object", "properties": {"`+long+`": `, 40) + `{"type": "object", "properties": {` + props.String() + `}}` + strings.Repeat(`}}`, 40)
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {"a": `+nested+`}}`), false)
+	if len(warnings) != maxWarnings+1 || !strings.Contains(warnings[maxWarnings].Reason, "more parts of the schema are left open") {
+		t.Fatalf("%d warnings, last %v", len(warnings), warnings[len(warnings)-1])
+	}
+	for _, w := range warnings {
+		if len(w.Path) > maxPathBytes+8 {
+			t.Fatalf("a warning path of %d bytes", len(w.Path))
+		}
+	}
+}
+
+// The pointer tokens ["$defs", "a\x00b"] and ["$defs", "a", "b"] are
+// different pointers, and compile separately.
+func TestReferenceKeysDoNotCollide(t *testing.T) {
+	shape, _ := Compile([]byte(`{"type": "object", "properties": {"x": {"$ref": "#/$defs/a%00b"}, "y": {"$ref": "#/$defs/a/b"}},
+	  "$defs": {"a\u0000b": {"type": "object", "properties": {"k": {}}}, "a": {"b": {"type": "object", "properties": {"m": {}}}}}}`), false)
+	if got := shape.Undeclared([]byte(`{"y": {"m": 1}}`)); got != "" {
+		t.Errorf("y: got %q", got)
+	}
+	if got := shape.Undeclared([]byte(`{"x": {"k": 1}}`)); got != "" {
+		t.Errorf("x: got %q", got)
 	}
 }

@@ -110,11 +110,15 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 		}
 		if end.link != nil {
 			o.link = &object{properties: map[string]*object{}}
+			c.warn("", "a chain of references loops back on itself, so the object it names is left open")
 			continue
 		}
 		if end != o {
 			o.link = end
 		}
+	}
+	if c.dropped > 0 {
+		c.warnings = append(c.warnings, Warning{Reason: fmt.Sprintf("%d more parts of the schema are left open", c.dropped)})
 	}
 	return shape, c.warnings
 }
@@ -126,6 +130,9 @@ const (
 	maxNames     = 20
 	maxNameBytes = 64
 	maxPathNames = 8
+	// maxWarnings and maxPathBytes bound the warnings shown to a reviewer.
+	maxWarnings  = 20
+	maxPathBytes = 512
 	// maxDepth bounds how deeply objects nest within one schema the
 	// compiler reads, counting from the input schema or a reference's
 	// target; deeper objects are left open, with a warning. No tool schema
@@ -145,9 +152,17 @@ type compiler struct {
 	// depth counts the objects being read, one inside another, within the
 	// input schema or the reference target being compiled.
 	depth int
+	// dropped counts warnings past maxWarnings.
+	dropped int
 }
 
+// warn records a part of the schema left open. At most maxWarnings are
+// kept, so a definition cannot make its review page hold an unbounded list.
 func (c *compiler) warn(path, format string, args ...any) {
+	if len(c.warnings) >= maxWarnings {
+		c.dropped++
+		return
+	}
 	c.warnings = append(c.warnings, Warning{Path: path, Reason: fmt.Sprintf(format, args...)})
 }
 
@@ -205,7 +220,7 @@ func (c *compiler) walk(schema map[string]any, path string, root bool) *object {
 	defer func() { c.depth-- }()
 	for _, name := range o.accepted {
 		if sub, ok := properties[name].(map[string]any); ok {
-			o.properties[name] = c.walk(sub, join(path, name), false)
+			o.properties[name] = c.walk(sub, schemaPath(path, name), false)
 		} else {
 			o.properties[name] = nil
 		}
@@ -226,10 +241,11 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	}
 	tokens, ok := pointer(ref)
 	if !ok {
-		c.warn(path, "the reference %q is not within this schema, so the object is left open", ref)
+		c.warn(path, "the reference %s is not within this schema, so the object is left open", quote(ref))
 		return nil
 	}
-	key := strings.Join(tokens, "\x00")
+	// Each token is quoted, so no two pointers share a key.
+	key := fmt.Sprintf("%q", tokens)
 	if o, seen := c.refs[key]; seen {
 		return o
 	}
@@ -239,14 +255,14 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	c.refs[key] = o
 	target, ok := c.resolve(tokens)
 	if !ok {
-		c.warn(ref, "the reference does not name a schema this gateway can follow, so the object is left open")
+		c.warn(cut(ref), "the reference does not name a schema this gateway can follow, so the object is left open")
 		return o
 	}
 	// The target's warnings name its place in the schema, once, rather than
 	// whichever argument reached it first.
 	saved := c.depth
 	c.depth = 0
-	o.link = c.walk(target, ref, false)
+	o.link = c.walk(target, cut(ref), false)
 	c.depth = saved
 	return o
 }
@@ -419,10 +435,26 @@ func names(list []string, count int) string {
 
 // quote writes a name as a JSON string, cut to maxNameBytes.
 func quote(name string) string {
-	if len(name) > maxNameBytes {
-		name = strings.ToValidUTF8(name[:maxNameBytes], "") + "…"
+	return strconv.Quote(cut(name))
+}
+
+// schemaPath names a property's place in the schema for a warning: each
+// name cut to maxNameBytes, and the path to its last maxPathBytes, so a
+// deep or wide schema cannot make its warnings large.
+func schemaPath(path, name string) string {
+	path = join(path, cut(name))
+	if len(path) > maxPathBytes {
+		path = "…" + strings.ToValidUTF8(path[len(path)-maxPathBytes:], "")
 	}
-	return strconv.Quote(name)
+	return path
+}
+
+// cut shortens text to maxNameBytes.
+func cut(text string) string {
+	if len(text) > maxNameBytes {
+		return strings.ToValidUTF8(text[:maxNameBytes], "") + "…"
+	}
+	return text
 }
 
 func join(path, name string) string {

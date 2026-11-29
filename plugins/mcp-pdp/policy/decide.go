@@ -163,6 +163,14 @@ func (s *Snapshot) Decide(who Caller, proxy, upstream, name string, args json.Ra
 	if err != nil {
 		return "invalid_call", nil
 	}
+	return s.DecideFilled(who, proxy, upstream, name, args)
+}
+
+// DecideFilled decides a call as Decide does, on arguments FillDefaults has
+// already filled in. Filling is not repeated: a second fill would reach
+// into objects the first one added, so the call decided would differ from
+// the one forwarded.
+func (s *Snapshot) DecideFilled(who Caller, proxy, upstream, name string, args json.RawMessage) (string, []string) {
 	reason, ids := s.decideRules(who, proxy, upstream, name, args)
 	if reason == "permitted" && s.UndeclaredArguments(proxy, name, args) != "" {
 		return "undeclared_argument", ids
@@ -173,7 +181,8 @@ func (s *Snapshot) Decide(who Caller, proxy, upstream, name string, args json.Ra
 // FillDefaults returns a call's arguments with the defaults of the tool's
 // approved definition filled in where the call leaves out an optional
 // member, and the members filled; see argschema.Shape.Fill. Filling the
-// result again adds nothing. A tool without an approved definition has no
+// result again may add defaults inside the objects it added, so a call is
+// filled once. A tool without an approved definition has no
 // defaults to fill.
 func (s *Snapshot) FillDefaults(proxy, name string, args json.RawMessage) (json.RawMessage, []argschema.Filled, error) {
 	t := s.tools[proxy].Tools[name]

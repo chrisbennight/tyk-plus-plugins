@@ -169,7 +169,7 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 				call.Arguments, filled = arguments, fills
 				reason = driftReason(state, proxy, name)
 				if reason == "" {
-					reason, rules = state.Decide(who, proxy, oas.GetTykExtension().Upstream.URL, name, call.Arguments)
+					reason, rules = state.DecideFilled(who, proxy, oas.GetTykExtension().Upstream.URL, name, call.Arguments)
 				}
 			}
 		}
@@ -233,8 +233,8 @@ func setFilledHeaders(r *http.Request, filled []argschema.Filled) {
 		return
 	}
 	for _, f := range filled {
-		if f.Header != "" {
-			r.Header.Set(f.Header, f.Value)
+		for _, h := range f.Headers {
+			r.Header.Set(h.Name, h.Value)
 		}
 	}
 }

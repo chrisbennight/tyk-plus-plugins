@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,13 +22,10 @@ import (
 type candidate struct {
 	object *object
 	name   string
-	// path names the member in a warning, and at is its schema's JSON
-	// Pointer within the input schema.
-	path, at string
-	// plain is set when the member is reached from the input schema through
-	// "properties" keys alone, where MCP allows x-mcp-header.
-	plain  bool
-	header any
+	// path names the member in a warning, at is its schema's JSON Pointer
+	// within the input schema, and value the pointer of its default, beside
+	// it or in the schema its reference names.
+	path, at, value string
 }
 
 // defaultValue is one default the gateway fills in.
@@ -34,18 +33,23 @@ type defaultValue struct {
 	name string
 	// value is the default as the schema writes it.
 	value jsontext.Value
-	// header and headerValue are the Mcp-Param header carrying the member,
-	// or "" when it has none.
-	header, headerValue string
+	// headers carry the member, and any annotated member inside it, on
+	// calls of MCP 2026-07-28 and later.
+	headers []Header
+}
+
+// Header is an HTTP header the upstream needs beside a filled-in member.
+type Header struct {
+	Name, Value string
 }
 
 // Filled is one member the gateway filled in.
 type Filled struct {
 	// Path names the member, as a Warning names an object.
 	Path string
-	// Header and Value are the HTTP header that carries the member on calls
-	// of MCP 2026-07-28 and later, or "" when it has none.
-	Header, Value string
+	// Headers are the Mcp-Param headers that carry the member, and any
+	// annotated member inside it, on calls of MCP 2026-07-28 and later.
+	Headers []Header
 }
 
 // ErrTooLarge reports a call that filling its defaults would make larger
@@ -71,12 +75,17 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 	if len(c.candidates) == 0 {
 		return false
 	}
-	texts := defaultTexts(inputSchema)
+	wanted := make([]string, len(c.candidates))
+	for i, d := range c.candidates {
+		wanted[i] = d.value
+	}
+	texts := defaultTexts(inputSchema, wanted)
 	checker := newDefaultChecker(inputSchema)
 	filling := false
 	for _, d := range c.candidates {
-		value, ok := texts[d.at+"/default"]
+		value, ok := texts[d.value]
 		if !ok {
+			c.warn(d.path, "its default cannot be read, so it is not filled in")
 			continue
 		}
 		if reason := checker.check(d.at, value); reason != "" {
@@ -88,9 +97,7 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 			continue
 		}
 		fill := defaultValue{name: d.name, value: value}
-		if d.plain {
-			fill.header, fill.headerValue = paramHeader(d.header, value)
-		}
+		collectHeaders(d.object, d.name, value, &fill.headers)
 		// Candidates are found in each object's name order.
 		d.object.defaults = append(d.object.defaults, fill)
 		filling = true
@@ -98,33 +105,93 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 	return filling
 }
 
-// defaultTexts returns the text of every "default" member in the schema, by
-// the JSON Pointer of the member, so a filled-in default keeps its number
-// text exactly.
-func defaultTexts(schema []byte) map[string]jsontext.Value {
+// pointerTrie holds JSON Pointers by their tokens.
+type pointerTrie struct {
+	children map[string]*pointerTrie
+	// end is set where a pointer ends.
+	end bool
+}
+
+// defaultTexts returns the text of the value at each of the wanted JSON
+// Pointers, so a filled-in default keeps its number text exactly. It reads
+// the schema once, skipping every part no wanted pointer enters, so its work
+// is linear in the schema's size.
+func defaultTexts(schema []byte, wanted []string) map[string]jsontext.Value {
+	root := &pointerTrie{}
+	for _, at := range wanted {
+		node := root
+		tokens, _ := pointer("#" + at)
+		for _, token := range tokens {
+			if node.children == nil {
+				node.children = map[string]*pointerTrie{}
+			}
+			next := node.children[token]
+			if next == nil {
+				next = &pointerTrie{}
+				node.children[token] = next
+			}
+			node = next
+		}
+		node.end = true
+	}
 	texts := map[string]jsontext.Value{}
+	type frame struct {
+		node  *pointerTrie
+		array bool
+		index int
+		at    string
+	}
 	dec := jsontext.NewDecoder(bytes.NewReader(schema))
-	for {
-		kind, length := dec.StackIndex(dec.StackDepth())
-		if kind == '{' && length%2 == 0 && dec.PeekKind() == '"' {
-			tok, err := dec.ReadToken()
+	// read reads the value at node, whose pointer is at.
+	read := func(node *pointerTrie, at string, stack []frame) ([]frame, bool) {
+		if node == nil {
+			return stack, dec.SkipValue() == nil
+		}
+		if node.end {
+			value, err := dec.ReadValue()
 			if err != nil {
-				return texts
+				return stack, false
 			}
-			if tok.String() == "default" {
-				at := string(dec.StackPointer())
-				value, err := dec.ReadValue()
-				if err != nil {
-					return texts
-				}
-				texts[at] = bytes.Clone(value)
+			texts[at] = bytes.Clone(value)
+			return stack, true
+		}
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return stack, false
+		}
+		switch tok.Kind() {
+		case '{':
+			stack = append(stack, frame{node: node, at: at})
+		case '[':
+			stack = append(stack, frame{node: node, array: true, at: at})
+		}
+		return stack, true
+	}
+	stack, ok := read(root, "", nil)
+	for ok && len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		if kind := dec.PeekKind(); kind == '}' || kind == ']' {
+			if _, err := dec.ReadToken(); err != nil {
+				break
 			}
+			stack = stack[:len(stack)-1]
 			continue
 		}
-		if _, err := dec.ReadToken(); err != nil {
-			return texts
+		token := ""
+		if top.array {
+			token = strconv.Itoa(top.index)
+			top.index++
+		} else {
+			tok, err := dec.ReadToken()
+			if err != nil {
+				break
+			}
+			token = tok.String()
 		}
+		node, at := top.node.children[token], top.at+"/"+escapeToken(token)
+		stack, ok = read(node, at, stack)
 	}
+	return texts
 }
 
 // defaultChecker validates defaults against the input schema.
@@ -215,39 +282,56 @@ func tokensPointer(tokens []string) string {
 // 2^53-1, the largest JavaScript represents exactly.
 const maxSafeInteger = 1<<53 - 1
 
-// paramHeader returns the Mcp-Param header carrying a member's value, as
-// MCP 2026-07-28 writes it, or "" when the member's x-mcp-header annotation
-// is not a valid header name or its value has no header form: only strings,
-// integers in the safe range and booleans do.
-func paramHeader(annotation any, value jsontext.Value) (string, string) {
-	name, ok := annotation.(string)
-	if !ok || !isToken(name) {
-		return "", ""
+// collectHeaders appends the Mcp-Param headers carrying a member of o and
+// every annotated member inside its value, as a client writes them from the
+// call's body.
+func collectHeaders(o *object, name string, value jsontext.Value, headers *[]Header) {
+	if header, ok := o.headers[name]; ok {
+		if text, ok := headerValue(value); ok {
+			*headers = append(*headers, Header{Name: header, Value: text})
+		}
 	}
-	header := "Mcp-Param-" + name
+	child := o.properties[name]
+	if child == nil || value.Kind() != '{' {
+		return
+	}
+	var members map[string]jsontext.Value
+	if jsonv2.Unmarshal(value, &members) != nil {
+		return
+	}
+	child = child.target()
+	for _, member := range slices.Sorted(maps.Keys(members)) {
+		collectHeaders(child, member, members[member], headers)
+	}
+}
+
+// headerValue writes a member's value as MCP 2026-07-28 writes it in an
+// Mcp-Param header. Only strings, integers in the safe range and booleans
+// have a header form; a null value has no header.
+func headerValue(value jsontext.Value) (string, bool) {
 	switch value.Kind() {
 	case 't':
-		return header, "true"
+		return "true", true
 	case 'f':
-		return header, "false"
+		return "false", true
 	case '"':
 		var text string
 		if jsonv2.Unmarshal(value, &text) != nil {
-			return "", ""
+			return "", false
 		}
-		return header, headerText(text)
+		return headerText(text), true
 	case '0':
 		if n, err := strconv.ParseInt(string(value), 10, 64); err == nil && n >= -maxSafeInteger && n <= maxSafeInteger {
-			return header, strconv.FormatInt(n, 10)
+			return strconv.FormatInt(n, 10), true
 		}
 		// An integer may be written with a fraction or exponent, as 2.0 or
 		// 2e3.
 		f, err := strconv.ParseFloat(string(value), 64)
 		if err == nil && f == math.Trunc(f) && math.Abs(f) <= maxSafeInteger {
-			return header, strconv.FormatInt(int64(f), 10)
+			return strconv.FormatInt(int64(f), 10), true
 		}
 	}
-	return "", ""
+	return "", false
 }
 
 // headerText writes a string as an Mcp-Param value: as it is when it is
@@ -301,29 +385,21 @@ func (s *Shape) Fill(arguments json.RawMessage) (json.RawMessage, []Filled, erro
 	}
 	type frame struct {
 		object *object
-		parent *frame
-		name   string
+		// required names the members a reference requires beside its target.
+		required map[string]bool
+		// path names the object, bounded as schemaPath bounds it, so naming
+		// each filled member takes the same work however deep it is.
+		path string
 		// seen holds the members the call sends, when the object has
 		// defaults.
 		seen map[string]bool
 	}
-	open := func(o *object, parent *frame, name string) *frame {
-		f := &frame{object: o.target(), parent: parent, name: name}
+	open := func(o *object, path string) *frame {
+		f := &frame{object: o.target(), required: o.required, path: path}
 		if len(f.object.defaults) > 0 {
 			f.seen = map[string]bool{}
 		}
 		return f
-	}
-	path := func(f *frame, name string) string {
-		var names []string
-		for ; f.parent != nil; f = f.parent {
-			names = append(names, f.name)
-		}
-		p := ""
-		for i := len(names) - 1; i >= 0; i-- {
-			p = schemaPath(p, names[i])
-		}
-		return schemaPath(p, name)
 	}
 	dec := jsontext.NewDecoder(bytes.NewReader(in))
 	var out bytes.Buffer
@@ -332,7 +408,7 @@ func (s *Shape) Fill(arguments json.RawMessage) (json.RawMessage, []Filled, erro
 	if err != nil || tok.Kind() != '{' || enc.WriteToken(tok) != nil {
 		return arguments, nil, nil
 	}
-	stack := []*frame{open(s.root, nil, "")}
+	stack := []*frame{open(s.root, "")}
 	var filled []Filled
 	for len(stack) > 0 {
 		if out.Len() > maxFilledBytes {
@@ -345,13 +421,13 @@ func (s *Shape) Fill(arguments json.RawMessage) (json.RawMessage, []Filled, erro
 		}
 		if tok.Kind() == '}' {
 			for _, d := range top.object.defaults {
-				if top.seen[d.name] {
+				if top.seen[d.name] || top.required[d.name] {
 					continue
 				}
 				if enc.WriteToken(jsontext.String(d.name)) != nil || enc.WriteValue(d.value) != nil {
 					return arguments, nil, nil
 				}
-				filled = append(filled, Filled{Path: path(top, d.name), Header: d.header, Value: d.headerValue})
+				filled = append(filled, Filled{Path: schemaPath(top.path, d.name), Headers: d.headers})
 			}
 			if enc.WriteToken(tok) != nil {
 				return arguments, nil, nil
@@ -371,7 +447,7 @@ func (s *Shape) Fill(arguments json.RawMessage) (json.RawMessage, []Filled, erro
 			if err != nil || enc.WriteToken(tok) != nil {
 				return arguments, nil, nil
 			}
-			stack = append(stack, open(child, top, name))
+			stack = append(stack, open(child, schemaPath(top.path, name)))
 			continue
 		}
 		value, err := dec.ReadValue()

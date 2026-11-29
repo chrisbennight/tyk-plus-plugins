@@ -3,8 +3,10 @@ package argschema
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fill(t *testing.T, schema, args string) (string, []Filled, []Warning) {
@@ -51,7 +53,7 @@ func TestFillDefaults(t *testing.T) {
 			t.Errorf("warnings %v", warnings)
 		}
 	}
-	// Filling again adds nothing, so a decision and the call forwarded agree.
+	// A call already holding every member gets nothing more.
 	once, _, _ := fill(t, schema, `{"q": "a"}`)
 	if twice, filled, _ := fill(t, schema, once); twice != once || len(filled) != 0 {
 		t.Errorf("second fill changed %s to %s", once, twice)
@@ -157,12 +159,12 @@ func TestFilledHeaders(t *testing.T) {
 		if len(filled) != 1 || len(warnings) != 0 {
 			t.Fatalf("%s: filled %v, warnings %v", c.value, filled, warnings)
 		}
-		want := Filled{Path: "o.v", Header: "Mcp-Param-Region", Value: c.header}
-		if c.header == "" {
-			want.Header = ""
+		var want []Header
+		if c.header != "" {
+			want = []Header{{Name: "Mcp-Param-Region", Value: c.header}}
 		}
-		if filled[0] != want {
-			t.Errorf("%s: got %+v, want %+v", c.value, filled[0], want)
+		if filled[0].Path != "o.v" || !slices.Equal(filled[0].Headers, want) {
+			t.Errorf("%s: got %+v, want %v", c.value, filled[0], want)
 		}
 	}
 	// Not through a reference, and not with a name that is not a header name.
@@ -171,8 +173,72 @@ func TestFilledHeaders(t *testing.T) {
 		`{"type": "object", "properties": {"o": {"type": "object", "properties": {"v": {"x-mcp-header": "Re gion", "default": "a"}}}}}`,
 	} {
 		_, filled, _ := fill(t, schema, `{"o": {}}`)
-		if len(filled) != 1 || filled[0].Header != "" {
+		if len(filled) != 1 || len(filled[0].Headers) != 0 {
 			t.Errorf("%s: filled %v", schema, filled)
 		}
+	}
+	// An object default carries the headers of the annotated members it
+	// holds, since the upstream reads them from the body.
+	_, filled, _ := fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {"v": {"type": "string", "x-mcp-header": "Region"}, "n": {"type": "integer", "x-mcp-header": "N"}}, "default": {"v": "eu", "n": 3}}}}`, `{}`)
+	if want := []Header{{"Mcp-Param-N", "3"}, {"Mcp-Param-Region", "eu"}}; len(filled) != 1 || !slices.Equal(filled[0].Headers, want) {
+		t.Errorf("filled %+v, want headers %v", filled, want)
+	}
+}
+
+// A property may be named "default", and its own default is still found.
+func TestPropertyNamedDefault(t *testing.T) {
+	got, _, warnings := fill(t, `{"type": "object", "properties": {"default": {"type": "string", "default": "x"}, "o": {"type": "object", "properties": {"default": {"default": 1}}}}}`, `{"o": {}}`)
+	if got != `{"o":{"default":1},"default":"x"}` || len(warnings) != 0 {
+		t.Errorf("got %s, warnings %v", got, warnings)
+	}
+}
+
+// A default in the schema a reference names applies to the member, as
+// JSON Schema applies a reference's annotations, through a chain of
+// references; a default beside the reference takes precedence.
+func TestReferencedDefaults(t *testing.T) {
+	got, _, warnings := fill(t, `{"type": "object", "properties": {
+	  "mode": {"$ref": "#/$defs/Mode"}, "level": {"$ref": "#/$defs/Alias"}, "own": {"$ref": "#/$defs/Mode", "default": "slow"}},
+	  "$defs": {"Mode": {"enum": ["fast", "slow"], "default": "fast"}, "Alias": {"$ref": "#/$defs/Level"}, "Level": {"type": "integer", "default": 2}}}`, `{}`)
+	if got != `{"level":2,"mode":"fast","own":"slow"}` || len(warnings) != 0 {
+		t.Errorf("got %s, warnings %v", got, warnings)
+	}
+}
+
+// "required" beside a reference applies to the object the reference names,
+// so a member it requires is never filled there, though the same target is
+// filled where nothing requires it.
+func TestRequiredBesideReference(t *testing.T) {
+	const schema = `{"type": "object", "properties": {
+	  "strict": {"$ref": "#/$defs/O", "required": ["a"]}, "loose": {"$ref": "#/$defs/O"}},
+	  "$defs": {"O": {"type": "object", "properties": {"a": {"default": 1}, "b": {"default": 2}}}}}`
+	got, _, warnings := fill(t, schema, `{"strict": {}, "loose": {}}`)
+	if got != `{"strict":{"b":2},"loose":{"a":1,"b":2}}` || len(warnings) != 0 {
+		t.Errorf("got %s, warnings %v", got, warnings)
+	}
+	shape, _ := Compile([]byte(schema), false)
+	if got := shape.Undeclared(json.RawMessage(`{"strict": {"c": 1}}`)); !strings.Contains(got, `"c"`) {
+		t.Errorf("the reference's object is not checked: %q", got)
+	}
+}
+
+// Naming filled members takes the same work at any depth, so a deep call
+// on a recursive schema cannot make it grow with the square of the depth.
+func TestFillWorkIsLinear(t *testing.T) {
+	shape, _ := Compile([]byte(`{"$ref": "#/$defs/N", "$defs": {"N": {"type": "object", "properties": {"n": {"default": 0}, "o": {"$ref": "#/$defs/N"}}}}}`), false)
+	depth := 4000
+	args := json.RawMessage(strings.Repeat(`{"o":`, depth) + `{}` + strings.Repeat(`}`, depth))
+	start := time.Now()
+	_, filled, err := shape.Fill(args)
+	if err != nil || len(filled) != depth+1 {
+		t.Fatalf("filled %d, %v", len(filled), err)
+	}
+	for _, f := range filled {
+		if len(f.Path) > maxPathBytes+len("…")+maxNameBytes+8 {
+			t.Fatalf("path of %d bytes", len(f.Path))
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("took %v", elapsed)
 	}
 }

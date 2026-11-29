@@ -67,6 +67,13 @@ type object struct {
 	// defaults lists, in name order, the defaults filled in when the call
 	// leaves out the member.
 	defaults []defaultValue
+	// headers maps each member annotated with x-mcp-header, in an object
+	// reached from the input schema through "properties" keys alone, to its
+	// Mcp-Param header.
+	headers map[string]string
+	// required, set on the object of a reference whose schema also lists
+	// "required", names the members never filled through it.
+	required map[string]bool
 }
 
 // target returns the object a reference's object stands for.
@@ -107,6 +114,9 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}}
 	shape := &Shape{root: c.walk(root, "", "", true, true)}
 	c.shortenLinks()
+	for _, o := range c.requiring {
+		o.link = o.link.target()
+	}
 	shape.filling = c.checkDefaults(inputSchema)
 	if c.dropped > 0 {
 		c.warnings = append(c.warnings, Warning{Reason: fmt.Sprintf("%d more parts of the schema are left open", c.dropped)})
@@ -151,6 +161,9 @@ type compiler struct {
 	// candidates are the defaults found, checked once every object is
 	// compiled.
 	candidates []candidate
+	// requiring holds the objects of references whose schema also lists
+	// "required"; Compile points each at the object it stands for.
+	requiring []*object
 }
 
 // shortenLinks points every reference's object straight at the object it
@@ -227,7 +240,16 @@ func (c *compiler) walk(schema map[string]any, path, at string, plain, root bool
 		return nil
 	}
 	if raw, ok := schema["$ref"]; ok {
-		return c.reference(schema, raw, path)
+		o := c.reference(schema, raw, path)
+		// "required" beside a reference applies to the same object, but the
+		// target's object is shared by every reference to it, so the
+		// members required here are kept on an object of this reference's
+		// own.
+		if names := requiredNames(schema); o != nil && len(names) > 0 {
+			o = &object{link: o, required: names}
+			c.requiring = append(c.requiring, o)
+		}
+		return o
 	}
 	if c.depth >= maxDepth {
 		c.warn(path, "the schema nests more than %d levels deep, so the objects below are left open", maxDepth)
@@ -261,14 +283,7 @@ func (c *compiler) walk(schema map[string]any, path, at string, plain, root bool
 	}
 	// A required member is never filled: a call leaving it out is an error
 	// for the upstream to report, and a default does not satisfy "required".
-	required := map[string]bool{}
-	if list, ok := schema["required"].([]any); ok {
-		for _, name := range list {
-			if name, ok := name.(string); ok {
-				required[name] = true
-			}
-		}
-	}
+	required := requiredNames(schema)
 	c.depth++
 	defer func() { c.depth-- }()
 	for _, name := range o.accepted {
@@ -279,11 +294,58 @@ func (c *compiler) walk(schema map[string]any, path, at string, plain, root bool
 		}
 		subPath, subAt := schemaPath(path, name), at+"/properties/"+escapeToken(name)
 		o.properties[name] = c.walk(sub, subPath, subAt, plain, false)
-		if _, ok := sub["default"]; ok && !required[name] {
-			c.candidates = append(c.candidates, candidate{object: o, name: name, path: subPath, at: subAt, plain: plain, header: sub["x-mcp-header"]})
+		if header, ok := sub["x-mcp-header"].(string); ok && plain && isToken(header) {
+			if o.headers == nil {
+				o.headers = map[string]string{}
+			}
+			o.headers[name] = "Mcp-Param-" + header
+		}
+		if required[name] {
+			continue
+		}
+		if _, ok := sub["default"]; ok {
+			c.candidates = append(c.candidates, candidate{object: o, name: name, path: subPath, at: subAt, value: subAt + "/default"})
+		} else if value, ok := c.referencedDefault(sub); ok {
+			c.candidates = append(c.candidates, candidate{object: o, name: name, path: subPath, at: subAt, value: value})
 		}
 	}
 	return o
+}
+
+// requiredNames returns the members a schema lists as "required".
+func requiredNames(schema map[string]any) map[string]bool {
+	list, _ := schema["required"].([]any)
+	names := map[string]bool{}
+	for _, name := range list {
+		if name, ok := name.(string); ok {
+			names[name] = true
+		}
+	}
+	return names
+}
+
+// referencedDefault returns the JSON Pointer of the default a member's
+// schema takes from the schema its reference names, following a chain of
+// references within this schema, as JSON Schema applies the annotations of
+// a reference's target to the same value.
+func (c *compiler) referencedDefault(schema map[string]any) (string, bool) {
+	for range maxDepth {
+		ref, ok := schema["$ref"].(string)
+		if !ok {
+			return "", false
+		}
+		tokens, ok := pointer(ref)
+		if !ok {
+			return "", false
+		}
+		if schema, ok = c.resolve(tokens); !ok {
+			return "", false
+		}
+		if _, ok := schema["default"]; ok {
+			return tokensPointer(tokens) + "/default", true
+		}
+	}
+	return "", false
 }
 
 // reference reads a schema holding "$ref". A target within this schema is

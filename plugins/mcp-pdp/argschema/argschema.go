@@ -92,11 +92,13 @@ func (w Warning) String() string {
 // a tool a reviewer opted out. A schema that is not a JSON object closes
 // nothing, with a warning.
 func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
-	var root map[string]jsontext.Value
+	// The schema is decoded once into a tree, which the compiler and the
+	// pointers it follows then read without decoding again.
+	var root map[string]any
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, decoded: map[string]map[string]jsontext.Value{}}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}}
 	shape := &Shape{root: c.walk(root, "", true)}
 	// Shorten every reference's link to the object it finally stands for,
 	// so checking a call follows at most one link. A chain of references
@@ -124,26 +126,24 @@ const (
 	maxNames     = 20
 	maxNameBytes = 64
 	maxPathNames = 8
-	// maxDepth bounds how deeply nested schemas are read, so compiling a
-	// definition costs at most this many passes over it; deeper objects
-	// are left open, with a warning. No tool schema in practice nests so
-	// deeply.
+	// maxDepth bounds how deeply objects nest within one schema the
+	// compiler reads, counting from the input schema or a reference's
+	// target; deeper objects are left open, with a warning. No tool schema
+	// in practice nests so deeply.
 	maxDepth = 64
 )
 
 type compiler struct {
-	root     map[string]jsontext.Value
+	root     map[string]any
 	forward  bool
 	warnings []Warning
-	// refs holds the object for each reference target, created before the
-	// target is read, so every reference to it, including a recursive one,
-	// shares one object: compiling is linear in the size of the schema, and
-	// a recursive schema is closed at every depth.
+	// refs holds the object for each reference target, by its decoded JSON
+	// Pointer, so every spelling of one target shares one object. The object
+	// is created before its target is read, so a reference back to it from
+	// inside the target shares it too.
 	refs map[string]*object
-	// decoded holds each object a pointer passed through, by pointer prefix,
-	// so references into one large map decode it once.
-	decoded map[string]map[string]jsontext.Value
-	// depth counts the schemas being read, one inside another.
+	// depth counts the objects being read, one inside another, within the
+	// input schema or the reference target being compiled.
 	depth int
 }
 
@@ -153,13 +153,7 @@ func (c *compiler) warn(path, format string, args ...any) {
 
 // walk reads one schema at path; root is set for the input schema itself.
 // It returns nil for a schema whose members the gateway leaves open.
-func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool) *object {
-	if c.depth >= maxDepth {
-		c.warn(path, "the schema nests more than %d levels deep, so the objects below are left open", maxDepth)
-		return nil
-	}
-	c.depth++
-	defer func() { c.depth-- }()
+func (c *compiler) walk(schema map[string]any, path string, root bool) *object {
 	// Composition keywords apply beside a reference too, so they are checked
 	// first: the object they build is not the reference's target alone.
 	for _, keyword := range composed {
@@ -175,37 +169,11 @@ func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool
 		return nil
 	}
 	if raw, ok := schema["$ref"]; ok {
-		var ref string
-		_ = jsonv2.Unmarshal(raw, &ref)
-		for _, own := range []string{"properties", "patternProperties", "additionalProperties"} {
-			if _, ok := schema[own]; ok {
-				c.warn(path, "%q beside %q applies both, so the object is left open", "$ref", own)
-				return nil
-			}
-		}
-		if !strings.HasPrefix(ref, "#/") {
-			c.warn(path, "the reference %q is not within this schema, so the object is left open", ref)
-			return nil
-		}
-		if o, seen := c.refs[ref]; seen {
-			return o
-		}
-		// The object exists before its target is read, so a reference back
-		// to it from inside the target shares it, and it links to what the
-		// target compiles to, which may itself be another reference's object.
-		// An object left open has no declared members and is not closed, so
-		// it refuses nothing.
-		o := &object{properties: map[string]*object{}}
-		c.refs[ref] = o
-		target, ok := c.resolve(ref)
-		if !ok {
-			c.warn(ref, "the reference does not name a schema this gateway can follow, so the object is left open")
-			return o
-		}
-		// A target's warnings name its place in the schema, once, rather
-		// than whichever argument reached it first.
-		o.link = c.walk(target, ref, false)
-		return o
+		return c.reference(schema, raw, path)
+	}
+	if c.depth >= maxDepth {
+		c.warn(path, "the schema nests more than %d levels deep, so the objects below are left open", maxDepth)
+		return nil
 	}
 	if _, ok := schema["patternProperties"]; ok {
 		// JSON Schema patterns are ECMA-262 regular expressions, which Go's
@@ -218,80 +186,125 @@ func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool
 		// A map whose keys the author left free.
 		return nil
 	}
-	var properties map[string]jsontext.Value
-	if jsonv2.Unmarshal(rawProperties, &properties) != nil || properties == nil {
+	properties, ok := rawProperties.(map[string]any)
+	if !ok {
 		c.warn(path, "%q is not an object, so the object is left open", "properties")
 		return nil
 	}
 	o := &object{properties: map[string]*object{}, accepted: slices.Sorted(maps.Keys(properties))}
-	switch additional := strings.TrimSpace(string(schema["additionalProperties"])); additional {
-	case "false":
+	switch additional := schema["additionalProperties"]; additional {
+	case false:
 		o.closed = true
-	case "", "true":
+	case nil, true:
 		o.closed = !c.forward
 	default:
 		// A schema for further members: the author allows them.
 		o.closed = false
 	}
+	c.depth++
+	defer func() { c.depth-- }()
 	for _, name := range o.accepted {
-		var sub map[string]jsontext.Value
-		if jsonv2.Unmarshal(properties[name], &sub) != nil || sub == nil {
+		if sub, ok := properties[name].(map[string]any); ok {
+			o.properties[name] = c.walk(sub, join(path, name), false)
+		} else {
 			o.properties[name] = nil
-			continue
 		}
-		o.properties[name] = c.walk(sub, join(path, name), false)
 	}
 	return o
 }
 
-// resolve follows a URI fragment holding a JSON Pointer (RFC 6901) from the
-// schema's root, through objects and arrays. It does not follow a pointer
-// whose path or target sets $id, since references there resolve against
-// another schema resource.
-func (c *compiler) resolve(ref string) (map[string]jsontext.Value, bool) {
-	fragment, err := url.PathUnescape(strings.TrimPrefix(ref, "#"))
-	if err != nil || !strings.HasPrefix(fragment, "/") {
+// reference reads a schema holding "$ref". A target within this schema is
+// compiled once, with its own depth count, and every reference to it, from
+// any depth and in any spelling, shares the result.
+func (c *compiler) reference(schema map[string]any, raw any, path string) *object {
+	ref, _ := raw.(string)
+	for _, own := range []string{"properties", "patternProperties", "additionalProperties"} {
+		if _, ok := schema[own]; ok {
+			c.warn(path, "%q beside %q applies both, so the object is left open", "$ref", own)
+			return nil
+		}
+	}
+	tokens, ok := pointer(ref)
+	if !ok {
+		c.warn(path, "the reference %q is not within this schema, so the object is left open", ref)
+		return nil
+	}
+	key := strings.Join(tokens, "\x00")
+	if o, seen := c.refs[key]; seen {
+		return o
+	}
+	// An object left open has no declared members and is not closed, so it
+	// refuses nothing.
+	o := &object{properties: map[string]*object{}}
+	c.refs[key] = o
+	target, ok := c.resolve(tokens)
+	if !ok {
+		c.warn(ref, "the reference does not name a schema this gateway can follow, so the object is left open")
+		return o
+	}
+	// The target's warnings name its place in the schema, once, rather than
+	// whichever argument reached it first.
+	saved := c.depth
+	c.depth = 0
+	o.link = c.walk(target, ref, false)
+	c.depth = saved
+	return o
+}
+
+// pointer reads a reference within this schema: a URI fragment holding a
+// JSON Pointer (RFC 6901), percent-decoded, as its tokens.
+func pointer(ref string) ([]string, bool) {
+	if !strings.HasPrefix(ref, "#/") {
 		return nil, false
 	}
-	current := jsontext.Value(nil)
-	object := c.root
-	prefix := ""
+	fragment, err := url.PathUnescape(ref[1:])
+	if err != nil {
+		return nil, false
+	}
+	tokens := strings.Split(fragment[1:], "/")
+	for i, token := range tokens {
+		tokens[i] = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
+	}
+	return tokens, true
+}
+
+// resolve follows a pointer's tokens from the schema's root, through objects
+// and arrays. It does not follow a pointer whose path or target is a schema
+// that sets $id, since references there resolve against another schema
+// resource.
+func (c *compiler) resolve(tokens []string) (map[string]any, bool) {
+	var current any = c.root
 	// dictionary is set while the pointer is inside a map of named schemas,
 	// such as $defs, whose keys are names rather than schema keywords.
 	dictionary := false
-	for _, token := range strings.Split(fragment[1:], "/") {
-		prefix += "/" + token
-		token = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
-		if object != nil {
-			raw, ok := object[token]
+	for _, token := range tokens {
+		switch node := current.(type) {
+		case map[string]any:
+			next, ok := node[token]
 			if !ok {
 				return nil, false
 			}
-			current = raw
-		} else {
-			var items []jsontext.Value
+			current = next
+		case []any:
 			index, err := strconv.Atoi(token)
-			if jsonv2.Unmarshal(current, &items) != nil || err != nil || index < 0 || index >= len(items) || token != strconv.Itoa(index) {
+			if err != nil || index < 0 || index >= len(node) || token != strconv.Itoa(index) {
 				return nil, false
 			}
-			current = items[index]
-		}
-		next, cached := c.decoded[prefix]
-		if !cached {
-			if jsonv2.Unmarshal(current, &next) != nil {
-				next = nil
-			}
-			c.decoded[prefix] = next
+			current = node[index]
+		default:
+			return nil, false
 		}
 		// A map entered through a keyword such as $defs maps names to
 		// schemas; a map entered through one of its names is a schema.
 		dictionary = !dictionary && slices.Contains(dictionaries, token)
-		if _, ok := next["$id"]; ok && !dictionary {
-			return nil, false
+		if schema, ok := current.(map[string]any); ok && !dictionary {
+			if _, ok := schema["$id"]; ok {
+				return nil, false
+			}
 		}
-		object = next
 	}
-	return object, object != nil
+	target, ok := current.(map[string]any)
+	return target, ok
 }
 
 // Undeclared returns a message naming the members of arguments that the

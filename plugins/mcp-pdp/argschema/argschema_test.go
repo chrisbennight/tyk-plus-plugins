@@ -317,3 +317,47 @@ func TestNullPropertiesIsOpen(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// Every spelling of one pointer shares one compiled target, so a shared
+// target is compiled, and warned about, once.
+func TestPointerSpellingsShareOneTarget(t *testing.T) {
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {"x": {"$ref": "#/$defs/a b"}, "y": {"$ref": "#/$defs/a%20b"}},
+	  "$defs": {"a b": {"anyOf": [{}]}}}`), false)
+	if len(warnings) != 1 {
+		t.Fatalf("warnings %v", warnings)
+	}
+}
+
+// References into one large array index it without decoding it again.
+func TestManyReferencesIntoOneArray(t *testing.T) {
+	const n = 5000
+	var props, items strings.Builder
+	for i := range n {
+		if i > 0 {
+			props.WriteString(",")
+			items.WriteString(",")
+		}
+		fmt.Fprintf(&props, `"p%d": {"$ref": "#/$defs/list/%d"}`, i, i)
+		fmt.Fprintf(&items, `{"type": "object", "properties": {"k%d": {}}}`, i)
+	}
+	start := time.Now()
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {`+props.String()+`}, "$defs": {"list": [`+items.String()+`]}}`), false)
+	if time.Since(start) > 5*time.Second || len(warnings) != 0 {
+		t.Fatalf("took %v, warnings %d", time.Since(start), len(warnings))
+	}
+	if got := shape.Undeclared([]byte(`{"p4999": {"z": 1}}`)); !strings.Contains(got, `in "p4999": "z".`) {
+		t.Errorf("got %q", got)
+	}
+}
+
+// A definition first reached at the depth limit is still compiled in full,
+// since each target counts depth from itself, so a shallow use stays
+// checked.
+func TestDeepFirstReferenceStaysChecked(t *testing.T) {
+	deep := strings.Repeat(`{"type": "object", "properties": {"a": `, maxDepth) + `{"$ref": "#/$defs/T"}` + strings.Repeat(`}}`, maxDepth)
+	shape, _ := Compile([]byte(`{"type": "object", "properties": {"a": `+deep+`, "z": {"$ref": "#/$defs/T"}},
+	  "$defs": {"T": {"type": "object", "properties": {"k": {}}}}}`), false)
+	if got := shape.Undeclared([]byte(`{"z": {"q": 1}}`)); !strings.Contains(got, `in "z": "q".`) {
+		t.Errorf("got %q", got)
+	}
+}

@@ -51,6 +51,9 @@ func TestReviewDefinition(t *testing.T) {
 		// A nested "$id" starts another schema resource, so references are
 		// not followed rather than resolved against the wrong schema.
 		{name: "a nested schema resource", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"$defs":{"B":{"$id":"https://example.com/b.json","properties":{"Path":{}}}},"allOf":[{"$ref":"#/$defs/B"}]}}`},
+		// JSON Pointer writes array indexes in their shortest form.
+		{name: "a reference by array index", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"$defs":{"L":[{"properties":{"Path":{}}}]},"allOf":[{"$ref":"#/$defs/L/0"}]}}`, notes: 1},
+		{name: "a reference by a padded index", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"$defs":{"L":[{"properties":{"Path":{}}}]},"allOf":[{"$ref":"#/$defs/L/00"},{"$ref":"#/$defs/L/+0"}]}}`},
 		{name: "output properties split across branches", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"path":{}},"allOf":[{"properties":{"Path":{}}}]}}`},
 	}
 	for _, c := range cases {
@@ -162,12 +165,27 @@ func TestReviewDefinitionStaysLinearWithSharedReferences(t *testing.T) {
 	definition := []byte(`{"name":"wide","inputSchema":{"type":"object","$defs":{"Big":{"properties":{` + strings.Join(props, ",") + `}}},"properties":{` + strings.Join(refs, ",") + `}}}`)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
+	start := time.Now()
 	if _, err := ReviewDefinition("wide", definition); err != nil {
 		t.Fatal(err)
 	}
+	elapsed := time.Since(start)
 	runtime.ReadMemStats(&after)
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 200*uint64(len(definition)) {
 		t.Errorf("reviewing %d bytes allocated %d bytes", len(definition), allocated)
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("reviewing %d bytes took %v", len(definition), elapsed)
+	}
+}
+
+// A branch's own review compares its properties with its reference
+// target's, so a group split between the two is counted once, there.
+func TestReviewDefinitionCountsABranchGroupOnce(t *testing.T) {
+	definition := []byte(`{"name":"lookup","inputSchema":{"type":"object","properties":{"x":{}},"$defs":{"B":{"properties":{"k":{}}}},"allOf":[{"$ref":"#/$defs/B","properties":{"K":{}}}]}}`)
+	notes, err := ReviewDefinition("lookup", definition)
+	if err != nil || len(notes) != 1 || strings.Contains(notes[0], "more") || !strings.Contains(notes[0], `"/inputSchema/allOf/0"`) {
+		t.Fatalf("notes %q, %v", notes, err)
 	}
 }
 

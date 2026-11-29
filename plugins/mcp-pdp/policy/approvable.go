@@ -151,8 +151,10 @@ type node struct {
 	names []string
 	// folds caches the case-folded names, and stamp marks the schema
 	// whose review last read them, for twins.
-	folds   []string
-	stamp   int
+	folds []string
+	stamp int
+	// bytes caches size.
+	bytes   int
 	members map[string]*node
 	items   []*node
 }
@@ -254,6 +256,9 @@ type reviewer struct {
 	spare int
 	// Reused by twins for each schema.
 	sources     []*node
+	units       []int
+	keys, names []string
+	inUnit      map[string]bool
 	stamp       int
 	first       map[string]string
 	more        map[string][]string
@@ -324,29 +329,35 @@ func (r *reviewer) twins(s *node) {
 	// schema's stamp, and every source costs at least one unit of spare, so
 	// the work stays linear in the definition however it is composed.
 	r.stamp++
-	sources := r.sources[:0]
+	// units says whose review covers each source: 0 for this schema's own
+	// properties, and otherwise one number for its own reference target and
+	// one for each branch together with that branch's reference target, as
+	// the branch's own review compares those two.
+	sources, units := r.sources[:0], r.units[:0]
 	if own.kind == '{' {
 		// The shared none is never written, as reviews run concurrently.
 		own.stamp = r.stamp
-		sources = append(sources, own)
+		sources, units = append(sources, own), append(units, 0)
 	}
-	add := func(sub *node) {
+	add := func(sub *node, unit int) {
 		p := sub.member("properties")
 		if sub.kind != '{' || p.kind != '{' || p.stamp == r.stamp || p.size() > r.spare {
 			return
 		}
 		p.stamp = r.stamp
 		r.spare -= p.size()
-		sources = append(sources, p)
+		sources, units = append(sources, p), append(units, unit)
 	}
-	add(r.resolve(s.member("$ref")))
+	unit := 1
+	add(r.resolve(s.member("$ref")), unit)
 	for _, k := range composed {
 		for _, branch := range s.member(k).items {
-			add(branch)
-			add(r.resolve(branch.member("$ref")))
+			unit++
+			add(branch, unit)
+			add(r.resolve(branch.member("$ref")), unit)
 		}
 	}
-	r.sources = sources
+	r.sources, r.units = sources, units
 	if len(sources) == 0 || (own.kind != '{' && len(sources) == 1) {
 		// A group within one branch or referenced schema is noted by that
 		// schema's own review.
@@ -355,14 +366,32 @@ func (r *reviewer) twins(s *node) {
 	// The maps are kept between schemas, so reading the same names again
 	// for each schema that refers to them allocates nothing new.
 	if r.first == nil {
-		r.first, r.more, r.count, r.most, r.seen = map[string]string{}, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]bool{}
+		r.first, r.more, r.count, r.most = map[string]string{}, map[string][]string{}, map[string]int{}, map[string]int{}
+		r.seen, r.inUnit = map[string]bool{}, map[string]bool{}
 	}
 	clear(r.first)
 	clear(r.more)
 	clear(r.most)
 	clear(r.seen)
 	var order []string
-	for _, p := range sources {
+	// most records, for each key, the largest group one unit other than
+	// this schema's own declares by itself; count and inUnit hold the unit
+	// being read, and keys and names what to reset after it.
+	keys, names := r.keys[:0], r.names[:0]
+	flush := func() {
+		for _, key := range keys {
+			r.most[key] = max(r.most[key], r.count[key])
+			delete(r.count, key)
+		}
+		for _, name := range names {
+			delete(r.inUnit, name)
+		}
+		keys, names = keys[:0], names[:0]
+	}
+	for i, p := range sources {
+		if i > 0 && units[i] != units[i-1] {
+			flush()
+		}
 		for j, name := range p.names {
 			key := p.folded()[j]
 			if !r.seen[name] {
@@ -376,20 +405,18 @@ func (r *reviewer) twins(s *node) {
 					r.more[key] = append(r.more[key], name)
 				}
 			}
-			if p != own {
+			if units[i] != 0 && !r.inUnit[name] {
+				r.inUnit[name] = true
+				names = append(names, name)
+				if r.count[key] == 0 {
+					keys = append(keys, key)
+				}
 				r.count[key]++
 			}
 		}
-		// most records, for each name, the largest group one branch or
-		// referenced schema declares by itself. Names within one
-		// properties object are distinct, so counting them is enough.
-		for _, key := range p.folded() {
-			if n, ok := r.count[key]; ok {
-				r.most[key] = max(r.most[key], n)
-				delete(r.count, key)
-			}
-		}
 	}
+	flush()
+	r.keys, r.names = keys, names
 	for _, key := range order {
 		g := append([]string{r.first[key]}, r.more[key]...)
 		if r.most[key] == len(g) {
@@ -416,11 +443,13 @@ func (r *reviewer) twins(s *node) {
 // size is what reading an object's member names costs twins: their bytes,
 // and one for the object.
 func (n *node) size() int {
-	size := 1
-	for _, name := range n.names {
-		size += len(name)
+	if n.bytes == 0 {
+		n.bytes = 1
+		for _, name := range n.names {
+			n.bytes += len(name)
+		}
 	}
-	return size
+	return n.bytes
 }
 
 // nestedID reports whether any object inside a schema, below its root, has
@@ -474,8 +503,9 @@ func (r *reviewer) resolve(ref *node) *node {
 		case '{':
 			n = n.member(token)
 		case '[':
+			// JSON Pointer writes an index in its shortest decimal form.
 			i, err := strconv.Atoi(token)
-			if err != nil || i < 0 || i >= len(n.items) {
+			if err != nil || strconv.Itoa(i) != token || i < 0 || i >= len(n.items) {
 				return none
 			}
 			n = n.items[i]

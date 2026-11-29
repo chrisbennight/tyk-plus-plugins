@@ -110,9 +110,9 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 		}
 		// A filled-in default reaches the upstream with the Mcp-Param
 		// headers of the annotated values in it, which the gateway writes
-		// from the call it forwards.
-		if !defaultCarriesHeaders(d.headers, d.name, value) {
-			c.warn(d.path, "its default holds an annotated value no Mcp-Param header can carry, so it is not filled in")
+		// from the call it forwards, within the limits it sends.
+		if problem := defaultHeadersProblem(d.headers, d.name, value); problem != "" {
+			c.warn(d.path, "%s, so it is not filled in", problem)
 			continue
 		}
 		// Candidates are found in each object's name order.

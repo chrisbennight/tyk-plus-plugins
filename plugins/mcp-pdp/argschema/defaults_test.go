@@ -332,3 +332,37 @@ func TestFillWorkIsLinear(t *testing.T) {
 		}
 	})
 }
+
+// A default whose Mcp-Param header would be longer than the gateway sends
+// is not filled in, with a warning, so a call never needs a header too long
+// to forward only because of a default. The limits in force when a schema
+// is compiled apply.
+func TestDefaultHeaderTooLong(t *testing.T) {
+	schema := func(valueBytes int) string {
+		return `{"type": "object", "properties": {"region": {"type": "string", "x-mcp-header": "Region", "default": "` +
+			strings.Repeat("u", valueBytes) + `"}}}`
+	}
+	// "Mcp-Param-Region: " is 18 bytes of the line.
+	limit := DefaultHeaderLimits.Line - 18
+	if _, filled, warnings := fill(t, schema(limit), `{}`); len(filled) != 1 || len(warnings) != 0 {
+		t.Errorf("a default at the limit: filled %v, warnings %v", filled, warnings)
+	}
+	_, filled, warnings := fill(t, schema(limit+1), `{}`)
+	if len(filled) != 0 || len(warnings) != 1 || warnings[0].Path != "region" ||
+		!strings.Contains(warnings[0].Reason, "longer than this gateway sends, so it is not filled in") {
+		t.Errorf("a default over the limit: filled %v, warnings %v", filled, warnings)
+	}
+	withHeaderLimits(t, HeaderLimits{Line: 100})
+	if _, filled, warnings := fill(t, schema(83), `{}`); len(filled) != 0 || len(warnings) != 1 {
+		t.Errorf("a lowered limit: filled %v, warnings %v", filled, warnings)
+	}
+	// An object default is checked against the total of the headers it
+	// carries.
+	withHeaderLimits(t, HeaderLimits{Line: 100, Total: 150})
+	_, filled, warnings = fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {
+	  "a": {"type": "string", "x-mcp-header": "A"}, "b": {"type": "string", "x-mcp-header": "B"}},
+	  "default": {"a": "`+strings.Repeat("u", 70)+`", "b": "`+strings.Repeat("u", 70)+`"}}}}`, `{}`)
+	if len(filled) != 0 || len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "longer than this gateway sends") {
+		t.Errorf("an object default over the total: filled %v, warnings %v", filled, warnings)
+	}
+}

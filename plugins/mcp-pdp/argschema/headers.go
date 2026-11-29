@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/textproto"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	jsonv2 "github.com/go-json-experiment/json"
@@ -37,6 +39,70 @@ const maxSafeInteger = 1<<53 - 1
 // maxHeaderBytes bounds an Mcp-Param header the gateway reads, before it is
 // decoded. MCP sets no limit and lets each party set its own.
 const maxHeaderBytes = 8 << 10
+
+// HeaderLimits bounds the Mcp-Param headers the gateway forwards with a
+// call. MCP sets no limit and asks each server to document its own, and an
+// upstream refuses headers larger than its HTTP server accepts.
+type HeaderLimits struct {
+	// Line bounds one header line: its name, ": " and its value.
+	Line int
+	// Total bounds the lines of all of a call's Mcp-Param headers together.
+	Total int
+}
+
+// DefaultHeaderLimits fits the smallest common limits: nginx and Apache
+// httpd refuse a header line over about 8 KiB, and Node.js and uvicorn
+// accept 16 KiB of headers in all, which leaves room for the others.
+var DefaultHeaderLimits = HeaderLimits{Line: 8000, Total: 12 << 10}
+
+// headerLimits holds the limits in force, nil for the defaults.
+var headerLimits atomic.Pointer[HeaderLimits]
+
+// SetHeaderLimits sets the limits on forwarded headers, for calls and for
+// the defaults compiled afterwards. A limit that is not positive keeps its
+// default. Call it before compiling the schemas it should apply to.
+func SetHeaderLimits(l HeaderLimits) {
+	if l.Line <= 0 {
+		l.Line = DefaultHeaderLimits.Line
+	}
+	if l.Total <= 0 {
+		l.Total = DefaultHeaderLimits.Total
+	}
+	headerLimits.Store(&l)
+}
+
+// CurrentHeaderLimits returns the limits in force.
+func CurrentHeaderLimits() HeaderLimits {
+	if l := headerLimits.Load(); l != nil {
+		return *l
+	}
+	return DefaultHeaderLimits
+}
+
+// lineBytes is the length of a header's line, without its line ending.
+func lineBytes(h Header) int {
+	return len(h.Name) + len(": ") + len(h.Value)
+}
+
+// Exceeded returns a message, for the caller to correct the call, naming
+// the first header whose line is longer than the limits allow, or the total
+// when the lines together are, and "" when the headers fit.
+func (l HeaderLimits) Exceeded(headers []Header) string {
+	total := 0
+	for _, h := range headers {
+		n := lineBytes(h)
+		if n > l.Line {
+			return fmt.Sprintf("The call was not sent: the value carried in its %s header makes that header %d bytes long, and this gateway sends at most %d bytes per Mcp-Param header. Send a shorter value.",
+				h.Name, n, l.Line)
+		}
+		total += n
+	}
+	if total > l.Total {
+		return fmt.Sprintf("The call was not sent: the values carried in its Mcp-Param headers make them %d bytes long together, and this gateway sends at most %d bytes of them per call. Send shorter values.",
+			total, l.Total)
+	}
+	return ""
+}
 
 // headerName returns the canonical name of the header carrying an argument
 // annotated with x-mcp-header name.
@@ -279,24 +345,32 @@ func paramHeaders(root *headerNode, arguments []byte) ([]Header, bool) {
 	return headers, true
 }
 
-// defaultCarriesHeaders reports whether every annotated value in a default
-// for member name of the object whose annotated members headers holds has
-// a header form, so the call it is filled into can carry its headers.
-func defaultCarriesHeaders(headers *headerNode, name string, value jsontext.Value) bool {
+// defaultHeadersProblem returns why a default for member name of the
+// object whose annotated members headers holds cannot be filled in with
+// the headers the call it is filled into carries, or "" when it can: every
+// annotated value in it needs a header form, and those headers must fit
+// the limits the gateway forwards.
+func defaultHeadersProblem(headers *headerNode, name string, value jsontext.Value) string {
 	if headers == nil {
-		return true
+		return ""
 	}
 	if _, annotated := headers.headers[name]; !annotated && headers.child(name) == nil {
-		return true
+		return ""
 	}
 	quoted, err := jsonv2.Marshal(name)
 	if err != nil {
-		return false
+		return "its default holds an annotated value no Mcp-Param header can carry"
 	}
 	doc := make([]byte, 0, len(quoted)+len(value)+3)
 	doc = append(append(append(append(doc, '{'), quoted...), ':'), value...)
-	_, ok := paramHeaders(headers, append(doc, '}'))
-	return ok
+	carried, ok := paramHeaders(headers, append(doc, '}'))
+	if !ok {
+		return "its default holds an annotated value no Mcp-Param header can carry"
+	}
+	if CurrentHeaderLimits().Exceeded(carried) != "" {
+		return "its default holds an annotated value whose Mcp-Param header would be longer than this gateway sends"
+	}
+	return ""
 }
 
 // ParamHeaders returns the Mcp-Param headers a client writes for a call's

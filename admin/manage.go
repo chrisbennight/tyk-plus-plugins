@@ -242,10 +242,12 @@ func candidates(review *drift.Review, snapshot *policy.Snapshot, view policy.Dri
 				skip("it is no longer waiting")
 				continue
 			}
+			var definitionReview driftreview.DefinitionReview
 			if approve {
-				// Only an approval needs the check, and it reads the whole
+				// Only an approval needs the review, and it reads the whole
 				// definition.
-				if why := refusal(it.Tool, entry.Definition); why != "" {
+				definitionReview = driftreview.ReviewDefinition(it.Tool, entry.Definition)
+				if why := refusalText(definitionReview.Refusal); why != "" {
 					skip("it cannot be approved: " + why)
 					continue
 				}
@@ -258,14 +260,11 @@ func candidates(review *drift.Review, snapshot *policy.Snapshot, view policy.Dri
 			}
 			d.Definition = entry.Definition
 			c.Flags = driftreview.Flags(entry.Definition, "", driftreview.OtherTools(names, it.Tool))
-			// Bulk approval shows the parts of the schema left open, as the
-			// change page does, so they are not approved unseen. A rejection
-			// adds nothing to the policy, so it needs no such confirmation.
-			if approve {
-				for _, w := range driftreview.SchemaWarnings(entry.Definition) {
-					c.Flags = append(c.Flags, driftreview.Flag{Name: "Arguments not checked", Detail: driftreview.ShownName(w)})
-				}
-			}
+			// Bulk approval shows the parts of the schema left open and the
+			// defaults not filled in, as the change page does, so they are
+			// not approved unseen. A rejection adds nothing to the policy, so
+			// it needs no such confirmation.
+			c.Flags = append(c.Flags, driftreview.WarningFlags(definitionReview.Warnings)...)
 		}
 		if approve && max(len(d.Definition), len(d.Text)) > longDefinition {
 			// Long text must be opened in full on its change page before

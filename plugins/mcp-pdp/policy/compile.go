@@ -102,7 +102,8 @@ type tool struct {
 	// shape is what the approved definition declares, for refusing
 	// undeclared members; nil without an approved definition.
 	shape *argschema.Shape
-	// schemaWarnings name the parts of the definition left open.
+	// schemaWarnings name the parts of the definition left open and the
+	// defaults not filled in, for the tool's undeclaredArguments setting.
 	schemaWarnings []argschema.Warning
 }
 
@@ -337,6 +338,30 @@ func Compile(in Inputs, version string) (*Snapshot, error) {
 type ToolRef struct {
 	Proxy, Upstream, Name string
 	Arguments             map[string]string
+}
+
+// ToolWarnings names a tool with an approved definition and the warnings
+// compiled for it.
+type ToolWarnings struct {
+	Proxy, Name string
+	// ForwardsUndeclared is set when a reviewer opted the tool out of
+	// refusing members its definition does not declare.
+	ForwardsUndeclared bool
+	Warnings           []argschema.Warning
+}
+
+// SchemaWarnings lists, in a stable order, every tool with an approved
+// definition whose input schema has warnings, on every proxy, with the
+// warnings compiled when the set loaded.
+func (s *Snapshot) SchemaWarnings() []ToolWarnings {
+	var list []ToolWarnings
+	for _, ref := range s.Tools() {
+		t := s.tools[ref.Proxy].Tools[ref.Name]
+		if len(t.schemaWarnings) > 0 {
+			list = append(list, ToolWarnings{Proxy: ref.Proxy, Name: ref.Name, ForwardsUndeclared: t.UndeclaredArguments == "forward", Warnings: slices.Clone(t.schemaWarnings)})
+		}
+	}
+	return list
 }
 
 // Tools lists the reviewed tools in a stable order.

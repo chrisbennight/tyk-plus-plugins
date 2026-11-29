@@ -64,7 +64,7 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 		return false
 	}
 	if len(inputSchema) > maxCheckedSchemaBytes {
-		c.warn("", "the input schema is larger than this gateway checks defaults in, so no default is filled in")
+		c.warn(Unfilled, "", "the input schema is larger than this gateway checks defaults in, so no default is filled in")
 		return false
 	}
 	wanted := make([]string, len(c.candidates))
@@ -93,26 +93,30 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 		}
 		value, ok := texts[d.value]
 		if !ok {
-			c.warn(d.path, "its default cannot be read, so it is not filled in")
+			c.warn(Unfilled, d.path, "its default cannot be read, so it is not filled in")
 			continue
 		}
 		if budget -= len(value); budget < 0 {
-			c.warn(d.path, "the schema has more defaults than this gateway checks, so it is not filled in")
+			c.warn(Unfilled, d.path, "the schema has more defaults than this gateway checks, so it is not filled in")
 			continue
 		}
 		if reason := checker.check(d.at, value); reason != "" {
-			c.warn(d.path, "%s, so it is not filled in", reason)
+			c.warn(Unfilled, d.path, "%s, so it is not filled in", reason)
 			continue
 		}
+		// A default with members its schema closes with "additionalProperties":
+		// false failed the check above, so this one only finds members of
+		// objects closed because undeclared members are refused, which a tool
+		// opted out accepts. Its warning says so.
 		if child := d.object.properties[d.name]; child != nil && (&Shape{root: child}).Undeclared(json.RawMessage(value)) != "" {
-			c.warn(d.path, "its default holds members the schema does not declare, so it is not filled in")
+			c.warn(Unfilled, d.path, "its default holds members the schema does not declare, so it is not filled in when undeclared arguments are refused (the default)")
 			continue
 		}
 		// A filled-in default reaches the upstream with the Mcp-Param
 		// headers of the annotated values in it, which the gateway writes
 		// from the call it forwards.
 		if !defaultCarriesHeaders(d.headers, d.name, value) {
-			c.warn(d.path, "its default holds an annotated value no Mcp-Param header can carry, so it is not filled in")
+			c.warn(Unfilled, d.path, "its default holds an annotated value no Mcp-Param header can carry, so it is not filled in")
 			continue
 		}
 		// Candidates are found in each object's name order.

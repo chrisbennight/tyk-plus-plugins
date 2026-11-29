@@ -414,16 +414,14 @@ func (s *server) change(w http.ResponseWriter, r *http.Request, sess *session) {
 			data["NotDeclared"] = true
 		}
 		data["Kind"], data["FirstSeen"], data["Gateway"] = kind, entry.FirstSeen, driftreview.ShownName(entry.Gateway)
-		data["Refusal"] = refusal(tool, entry.Definition)
+		definitionReview := driftreview.ReviewDefinition(tool, entry.Definition)
+		data["Refusal"] = refusalText(definitionReview.Refusal)
 		data["Flags"] = driftreview.Flags(entry.Definition, "", driftreview.OtherTools(names, tool))
 		data["Approved"] = approvedFingerprint == fingerprint
 		data["Rejected"] = view.Rejected(tool, fingerprint)
 		data["ToolShown"] = driftreview.ShownName(tool)
-		warnings := driftreview.SchemaWarnings(entry.Definition)
-		for i := range warnings {
-			warnings[i] = driftreview.ShownName(warnings[i])
-		}
-		data["SchemaWarnings"], data["ForwardUndeclared"] = warnings, view.ForwardsUndeclared(tool)
+		data["SchemaWarnings"], data["WarningSummary"] = driftreview.WarningFlags(definitionReview.Warnings), driftreview.WarningSummary(definitionReview.Warnings)
+		data["ForwardUndeclared"] = view.ForwardsUndeclared(tool)
 	}
 	data["Diff"] = highlight(driftreview.ParseDiff(diff))
 	data["Long"] = length > longDefinition
@@ -539,6 +537,12 @@ type toolRow struct {
 	Callable     bool
 	Seen         time.Time
 	Found        bool
+	// Forwards is set when the approved tool forwards undeclared arguments.
+	Forwards bool
+	// Warnings, and WarningSummary counting them by kind, are the schema
+	// warnings compiled for the approved definition and its setting.
+	Warnings       []driftreview.Flag
+	WarningSummary string
 }
 
 func (s *server) tools(w http.ResponseWriter, r *http.Request, sess *session) {
@@ -564,6 +568,8 @@ func (s *server) tools(w http.ResponseWriter, r *http.Request, sess *session) {
 		if t.Approved != "" {
 			found, _ := driftreview.PermitChecks(contents["checks.json"], proxy, t.Tool, view.Upstream())
 			row.PermitChecks = len(found)
+			warnings := view.SchemaWarnings(t.Tool)
+			row.Forwards, row.Warnings, row.WarningSummary = view.ForwardsUndeclared(t.Tool), driftreview.WarningFlags(warnings), driftreview.WarningSummary(warnings)
 		}
 		rows = append(rows, row)
 	}
@@ -686,10 +692,16 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, sess *session) {
 // refusal says, with hidden characters written out, why no review may
 // approve a tool definition, or returns "" when one may.
 func refusal(tool string, definition []byte) string {
-	if err := policy.Unapprovable(tool, definition); err != nil {
-		return driftreview.ShownName(strings.TrimPrefix(err.Error(), policy.ErrUnapprovable.Error()+": "))
+	return refusalText(policy.Unapprovable(tool, definition))
+}
+
+// refusalText words a refusal to approve a definition, with hidden
+// characters written out, or returns "" for none.
+func refusalText(err error) string {
+	if err == nil {
+		return ""
 	}
-	return ""
+	return driftreview.ShownName(strings.TrimPrefix(err.Error(), policy.ErrUnapprovable.Error()+": "))
 }
 
 func short(fp string) string {

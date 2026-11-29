@@ -270,17 +270,15 @@ func TestSharedDefaultCheckIsBounded(t *testing.T) {
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1000*uint64(len(schema)) {
 		t.Errorf("compiling a %d-byte schema allocated %d bytes", len(schema), allocated)
 	}
-	unchecked := 0
 	for _, w := range warnings {
-		// Warnings past the first few are summed into one, without a path.
-		var more int
-		if _, err := fmt.Sscanf(w.Reason, "%d more parts of the schema are left open", &more); err == nil && w.Path == "" {
-			unchecked += more
-		} else if strings.Contains(w.Reason, "more defaults than this gateway checks") {
-			unchecked++
-		} else {
+		// Warnings past the first few are counted in a summary.
+		if w.Kind != Unfilled || (w.More == 0 && !strings.Contains(w.Reason, "more defaults than this gateway checks")) {
 			t.Errorf("unexpected warning %v", w)
 		}
+	}
+	open, unchecked := Count(warnings)
+	if open != 0 {
+		t.Errorf("%d parts left open, want none", open)
 	}
 	// The defaults checked fit the budget exactly, and the budget is a few
 	// times the schema's own size.
@@ -331,4 +329,54 @@ func TestFillWorkIsLinear(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Whether a default holding members its schema does not declare is filled
+// depends only on the tool's opt-out: its warning says so, and a tool opted
+// out fills it. An object whose own schema refuses those members makes the
+// default invalid instead, whatever the opt-out.
+func TestUndeclaredMembersInADefaultDependOnTheOptOut(t *testing.T) {
+	schema := []byte(`{"type": "object", "properties": {"o": {"type": "object", "properties": {"a": {}}, "default": {"a": 1, "b": 2}}}}`)
+	shape, warnings := Compile(schema, false)
+	if len(warnings) != 1 || warnings[0].Kind != Unfilled || !strings.Contains(warnings[0].Reason, "when undeclared arguments are refused (the default)") {
+		t.Fatalf("warnings %v", warnings)
+	}
+	if got, _, _ := shape.Fill([]byte(`{}`)); string(got) != `{}` {
+		t.Errorf("refusing: got %s", got)
+	}
+	shape, warnings = Compile(schema, true)
+	if got, _, _ := shape.Fill([]byte(`{}`)); len(warnings) != 0 || string(got) != `{"o":{"a":1,"b":2}}` {
+		t.Errorf("opted out: got %s, warnings %v", got, warnings)
+	}
+	closed := []byte(`{"type": "object", "properties": {"o": {"type": "object", "properties": {"a": {}}, "additionalProperties": false, "default": {"a": 1, "b": 2}}}}`)
+	for _, forward := range []bool{false, true} {
+		_, warnings := Compile(closed, forward)
+		if len(warnings) != 1 || strings.Contains(warnings[0].Reason, "undeclared arguments are refused") {
+			t.Errorf("closed by its schema, opted out %v: warnings %v", forward, warnings)
+		}
+	}
+}
+
+// Past the limit, each kind of warning is counted in its own summary, so
+// the totals of both kinds stay exact.
+func TestWarningsOfBothKindsAreCountedPastTheLimit(t *testing.T) {
+	var props strings.Builder
+	for i := range 25 {
+		fmt.Fprintf(&props, `"open%02d": {"anyOf": [{}]},`, i)
+	}
+	for i := range 5 {
+		fmt.Fprintf(&props, `"mode%d": {"enum": ["fast"], "default": "slow"},`, i)
+	}
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {`+props.String()+`"x": {}}}`), false)
+	if len(warnings) != maxWarnings+2 {
+		t.Fatalf("%d warnings: %v", len(warnings), warnings)
+	}
+	summaries := warnings[maxWarnings:]
+	if summaries[0].Kind != Open || summaries[0].More != 5 || summaries[0].Reason != "5 more parts of the schema are left open" ||
+		summaries[1].Kind != Unfilled || summaries[1].More != 5 || summaries[1].Reason != "5 more defaults are not filled in" {
+		t.Errorf("summaries %+v", summaries)
+	}
+	if open, unfilled := Count(warnings); open != 25 || unfilled != 5 {
+		t.Errorf("counted %d and %d, want 25 and 5", open, unfilled)
+	}
 }

@@ -79,14 +79,22 @@ func TestCompileRefusesUnapprovableTools(t *testing.T) {
 	}
 }
 
-// An activation check decides an upstream tool, and the gateway refuses
-// every upstream tool with a reserved Code Mode name, so a check cannot expect
-// one to be permitted even when the rules permit everything.
+// No set lists an upstream tool with a reserved Code Mode name, so a check
+// of one cannot expect a permit. A check with a hypothetical tool and no
+// facts decides as the gateway decides its own Code Mode tool, so it still
+// tests who may use Code Mode.
 func TestActivationChecksOfReservedNames(t *testing.T) {
-	checks := `[{"caller": {"issuer": "i", "subject": "s"}, "proxy": "p", "upstream": "https://u.example/mcp", "tool": "codemode.execute", "expect": "permitted"}]`
-	in := Inputs{Rules: []byte(`permit (principal, action, resource);`), Tools: []byte(`{"p": {"upstream": "https://u.example/mcp", "tools": {}}}`), Instructions: []byte("{}"), Checks: []byte(checks)}
-	if _, err := Compile(in, "v"); err == nil || !strings.Contains(err.Error(), "reserved") {
-		t.Errorf("got %v", err)
+	check := func(hypothetical string) []byte {
+		return []byte(`[{"caller": {"issuer": "i", "subject": "s"}, "proxy": "p", "upstream": "https://u.example/mcp", "tool": "codemode.execute"` + hypothetical + `, "expect": "permitted"}]`)
+	}
+	in := Inputs{Rules: []byte(`permit (principal, action, resource) when { resource.name == "codemode.execute" };`), Tools: []byte(`{"p": {"upstream": "https://u.example/mcp", "tools": {}}}`), Instructions: []byte("{}")}
+	in.Checks = check("")
+	if _, err := Compile(in, "v"); err == nil || !strings.Contains(err.Error(), "expected permitted") {
+		t.Errorf("a check of an unlisted reserved name: %v", err)
+	}
+	in.Checks = check(`, "hypotheticalTool": {}`)
+	if _, err := Compile(in, "v"); err != nil {
+		t.Errorf("a check of the built-in tool: %v", err)
 	}
 }
 

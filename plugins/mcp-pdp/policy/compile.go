@@ -13,8 +13,6 @@ import (
 	"github.com/cedar-policy/cedar-go/x/exp/schema"
 	"github.com/cedar-policy/cedar-go/x/exp/schema/validate"
 	jsonv2 "github.com/go-json-experiment/json"
-
-	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
 )
 
 //go:embed schema.cedarschema
@@ -275,11 +273,6 @@ func Compile(in Inputs, version string) (*Snapshot, error) {
 		case "permitted", "policy_denied":
 		default:
 			return nil, fmt.Errorf("invalid expected outcome in activation check %d", i)
-		}
-		// Checks decide upstream tools, and the gateway refuses every upstream
-		// tool with a reserved name, whatever the rules say.
-		if c.Expect == "permitted" && strings.HasPrefix(c.Tool, toolcall.ReservedPrefix) {
-			return nil, fmt.Errorf("activation check %d expects %q to be permitted, but names starting with %q are reserved for the gateway's own Code Mode tools, so an upstream tool with one is always refused", i, c.Tool, toolcall.ReservedPrefix)
 		}
 		candidate := s
 		if h := c.HypotheticalTool; h != nil {

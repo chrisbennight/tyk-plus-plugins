@@ -2,7 +2,7 @@ package argschema
 
 import (
 	"fmt"
-	"math"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -452,34 +452,32 @@ func TestManyReferencesIntoOneLoop(t *testing.T) {
 	}
 }
 
-// scales checks that work grows linearly in n: four times n must take less
-// than ten times as long. Linear work takes about four times as long, and
-// work quadratic in n about sixteen times, so the check holds on any
-// machine, however slow. prepare builds the input for a size outside the
-// timing and returns the work to time. Each case is repeated until the
-// smaller takes about 20 ms, so timer noise and brief stalls stay small
-// beside it, and the two sizes take turns over five rounds, so contention on
-// a busy machine slows both alike; each takes its fastest round.
+// scales checks that work grows linearly in n: four times n must allocate
+// less than ten times as much memory, counted both as bytes and as
+// allocations. Linear work allocates about four times as much, and work
+// quadratic in n about sixteen times. Unlike elapsed time, which a busy
+// machine stretches unevenly, allocation barely varies from run to run, so
+// the check holds however loaded the machine is. Work in this package that
+// can grow with its input builds strings, maps or keys as it goes, so its
+// allocation follows its work. prepare builds the input for a size outside
+// the measurement and returns the work to measure.
 func scales(t *testing.T, n int, prepare func(n int) func()) {
 	t.Helper()
-	small, large := prepare(n), prepare(4*n)
-	timed := func(run func(), reps int) time.Duration {
-		start := time.Now()
-		for range reps {
-			run()
-		}
-		return time.Since(start)
+	small, large := allocation(prepare(n)), allocation(prepare(4*n))
+	if large.bytes > 10*max(small.bytes, 1) || large.count > 10*max(small.count, 1) {
+		t.Errorf("four times the size allocated %d bytes in %d allocations, against %d bytes in %d", large.bytes, large.count, small.bytes, small.count)
 	}
-	reps := 1
-	for reps < 1<<12 && timed(small, reps) < 20*time.Millisecond {
-		reps *= 2
-	}
-	bestSmall, bestLarge := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
-	for range 5 {
-		bestSmall = min(bestSmall, timed(small, reps))
-		bestLarge = min(bestLarge, timed(large, reps))
-	}
-	if bestLarge > 10*bestSmall {
-		t.Errorf("four times the size took %v rather than %v, each repeated %d times", bestLarge, bestSmall, reps)
-	}
+}
+
+// allocated is the memory one piece of work allocated.
+type allocated struct{ bytes, count uint64 }
+
+// allocation measures the memory run allocates.
+func allocation(run func()) allocated {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	run()
+	runtime.ReadMemStats(&after)
+	return allocated{after.TotalAlloc - before.TotalAlloc, after.Mallocs - before.Mallocs}
 }

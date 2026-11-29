@@ -416,6 +416,11 @@ func (s *server) change(w http.ResponseWriter, r *http.Request, sess *session) {
 		data["Approved"] = approvedFingerprint == fingerprint
 		data["Rejected"] = view.Rejected(tool, fingerprint)
 		data["ToolShown"] = driftreview.ShownName(tool)
+		warnings := driftreview.SchemaWarnings(entry.Definition)
+		for i := range warnings {
+			warnings[i] = driftreview.ShownName(warnings[i])
+		}
+		data["SchemaWarnings"], data["ForwardUndeclared"] = warnings, view.ForwardsUndeclared(tool)
 	}
 	data["Diff"] = highlight(driftreview.ParseDiff(diff))
 	data["Long"] = length > longDefinition
@@ -579,6 +584,12 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, sess *session) {
 	}
 	defer review.Close()
 	d := driftreview.Decision{Proxy: proxy, Tool: tool, Instructions: instructions, Fingerprint: fingerprint, Approve: action == "approve"}
+	// The change page carries the opt-out for tool approvals; an unticked
+	// box is not sent, so a marker says the form carried the setting.
+	if d.Approve && !instructions && r.PostFormValue("undeclared_setting") == "1" {
+		forward := r.PostFormValue("forward_undeclared") == "1"
+		d.ForwardUndeclared = &forward
+	}
 	back := s.auth.link("/queue?proxy=" + url.QueryEscape(proxy))
 	var snapshot *policy.Snapshot
 	var view policy.DriftView

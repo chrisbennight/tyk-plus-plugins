@@ -194,6 +194,23 @@ func call(c *conn, cred credential, name string, arguments map[string]any, expec
 	return r
 }
 
+// undeclaredCall makes a tool call that carries a member the tool's approved
+// definition does not declare, and checks that the gateway answers it with a
+// tool result marked isError naming the members, without calling the
+// upstream, so the model can correct the call.
+func undeclaredCall(c *conn, cred credential, name string, arguments map[string]any, message string) {
+	before, _ := observed()
+	r := c.rpc(cred, "tools/call", map[string]any{"name": name, "arguments": arguments})
+	after, _ := observed()
+	var result struct {
+		IsError bool             `json:"isError"`
+		Content []map[string]any `json:"content"`
+	}
+	check(r.Status == http.StatusOK && r.Error == nil && json.Unmarshal(r.Result, &result) == nil, "%s: expected a tool result, got %v", name, r)
+	check(result.IsError && reflect.DeepEqual(result.Content, []map[string]any{{"type": "text", "text": message}}), "%s: result %v %v", name, result.IsError, result.Content)
+	check(after == before, "%s: an undeclared argument reached the upstream (requests %d -> %d)", name, before, after)
+}
+
 // refusedRequest sends a tools/call whose top-level members the caller
 // supplies, beside the usual jsonrpc, id and method, and checks that it never
 // reached the upstream. Tyk itself refuses case variants of some members it

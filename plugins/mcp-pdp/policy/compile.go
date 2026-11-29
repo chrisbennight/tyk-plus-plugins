@@ -13,6 +13,9 @@ import (
 	"github.com/cedar-policy/cedar-go/x/exp/schema"
 	"github.com/cedar-policy/cedar-go/x/exp/schema/validate"
 	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
+
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/argschema"
 )
 
 //go:embed schema.cedarschema
@@ -22,6 +25,7 @@ var inputSchema []byte
 type toolDefinition struct {
 	Name        string                     `json:"name"`
 	Annotations map[string]json.RawMessage `json:"annotations"`
+	InputSchema jsontext.Value             `json:"inputSchema"`
 	facts       cedar.RecordMap
 	// raw is the definition as published, kept to fingerprint it.
 	raw []byte
@@ -90,7 +94,16 @@ type tool struct {
 	Tags       []string                   `json:"tags"`
 	Definition *toolDefinition            `json:"definition"`
 	Arguments  map[string]string          `json:"arguments"`
-	reviewed   cedar.Record
+	// UndeclaredArguments is "forward" when a reviewer opted the tool out of
+	// refusing members its approved definition does not declare. Then only
+	// objects the definition itself closes refuse them.
+	UndeclaredArguments string `json:"undeclaredArguments"`
+	reviewed            cedar.Record
+	// shape is what the approved definition declares, for refusing
+	// undeclared members; nil without an approved definition.
+	shape *argschema.Shape
+	// schemaWarnings name the parts of the definition left open.
+	schemaWarnings []argschema.Warning
 }
 
 func (t *tool) prepare(name string) error {
@@ -103,6 +116,14 @@ func (t *tool) prepare(name string) error {
 		default:
 			return fmt.Errorf("unsupported argument type %q", kind)
 		}
+	}
+	switch t.UndeclaredArguments {
+	case "", "refuse", "forward":
+	default:
+		return fmt.Errorf("tool %q: undeclaredArguments must be \"refuse\" or \"forward\", not %q", name, t.UndeclaredArguments)
+	}
+	if t.Definition != nil {
+		t.shape, t.schemaWarnings = argschema.Compile(t.Definition.InputSchema, t.UndeclaredArguments == "forward")
 	}
 	values := scalarFacts{}
 	for fact, raw := range t.Facts {

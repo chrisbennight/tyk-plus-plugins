@@ -118,6 +118,13 @@ func (v DriftView) Approved(name string) (fingerprint string, definition json.Ra
 	return t.Definition.fingerprint, t.Definition.raw, true
 }
 
+// ForwardsUndeclared reports whether a reviewer opted the tool out of
+// refusing members its approved definition does not declare.
+func (v DriftView) ForwardsUndeclared(name string) bool {
+	t := v.tools[name]
+	return t != nil && t.UndeclaredArguments == "forward"
+}
+
 // Upstream is the upstream URL the proxy's tools were reviewed for. Another
 // upstream's declarations say nothing about those tools.
 func (v DriftView) Upstream() string { return v.upstream }

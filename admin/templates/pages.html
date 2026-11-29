@@ -130,6 +130,7 @@
 {{if .LookAlike}}<p class="warning">Contains {{.LookAlike}} look-alike character(s), each followed by ⟨U+XXXX⟩.</p>{{end}}
 {{if .Flags}}<div class="warning"><p>Worth a closer look. These flags are hints only: text without them can still be harmful.</p><ul>{{range .Flags}}<li><strong>{{.Name}}</strong>: {{.Detail}}</li>{{end}}</ul></div>{{end}}
 {{range .Hints}}<p class="notice">This may be a rename of {{.}}, which is approved but no longer declared.</p>{{end}}
+{{if .SchemaWarnings}}<div class="warning"><p>The gateway refuses arguments this definition does not declare, but it leaves these parts of the input schema open, because it cannot tell which members they declare. Arguments there reach the upstream unchecked.</p><ul>{{range .SchemaWarnings}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
 {{if .Diff}}
 <h2>What changed</h2>
 <div class="diff" role="table" aria-label="Differences from the approved version">
@@ -156,6 +157,8 @@
   <input type="hidden" name="base" value="{{.Base}}">
   <input type="hidden" name="promoted" value="{{.Promoted}}">
   {{if .Full}}<input type="hidden" name="full" value="1">{{end}}
+  {{if not .Instructions}}<input type="hidden" name="undeclared_setting" value="1">
+  <p><label><input type="checkbox" name="forward_undeclared" value="1"{{if .ForwardUndeclared}} checked{{end}}> Forward arguments this definition does not declare, instead of refusing them</label>. Only for a tool whose upstream reads members its schema leaves out; Cedar never sees those members.</p>{{end}}
   {{if .TooLarge}}<button type="submit" name="action" value="approve" disabled>Approve (too large to review here)</button>{{else if .Superseded}}<button type="submit" name="action" value="approve" disabled>Approve (superseded)</button>{{else if .NotDeclared}}<button type="submit" name="action" value="approve" disabled>Approve (not declared yet)</button>{{else if or .Full (not .Long)}}<button type="submit" name="action" value="approve">Approve this {{if .Instructions}}text{{else}}definition{{end}}</button>{{else}}<button type="submit" name="action" value="approve" disabled>Approve (open the full text first)</button>{{end}}
   <button type="submit" name="action" value="reject" class="secondary">Reject</button>
 </form>

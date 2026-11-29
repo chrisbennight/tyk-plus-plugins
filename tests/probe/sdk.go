@@ -52,6 +52,10 @@ func sdkSuite() {
 			check(catalog[name] != nil, "%s: the SDK upstream does not list %s: %v", version, name, catalog)
 			tools[name] = map[string]any{"definition": catalog[name]}
 		}
+		// The fill check relies on the SDK advertising zone's annotation,
+		// so the gateway writes, and the SDK checks, its header.
+		zone, _ := catalog["fill"]["inputSchema"].(map[string]any)["properties"].(map[string]any)["zone"].(map[string]any)
+		check(zone["x-mcp-header"] == "Zone", "%s: fill does not annotate zone: %v", version, catalog["fill"])
 		tools["locate"].(map[string]any)["arguments"] = args("region", "string")
 		if typescript {
 			// strict is opted out, so only the schema the SDK advertises,
@@ -93,6 +97,16 @@ func sdkSuite() {
 			sdkEcho(c, operator, "loose", args("text", "x", "extra", 1), nil, args("text", "x", "extra", 1))
 		}
 		fmt.Printf("Verified the gateway against the %s upstream for a %s client.\n", os.Getenv("UPSTREAM_TARGET"), version)
+	}
+}
+
+// upstreamName returns the server name the upstream of this job reports.
+func upstreamName() string {
+	switch target := os.Getenv("UPSTREAM_TARGET"); target {
+	case "upstream-ts", "upstream-py":
+		return "test-" + target
+	default:
+		return "test-upstream"
 	}
 }
 

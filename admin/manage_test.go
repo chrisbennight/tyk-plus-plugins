@@ -355,5 +355,10 @@ func TestBulkApprovalFlagsOpenSchemaParts(t *testing.T) {
 		"promoted": {promotedAt(t, d.cfg.store)}, "action": {"approve"}, "item": items})))
 	if !strings.Contains(confirm, "Arguments not checked") || !strings.Contains(confirm, `name="include_flagged"`) {
 		t.Fatalf("confirmation page:\n%s", confirm)
+	} // A rejection adds nothing to the policy, so it is not flagged for it.
+	reject := html.UnescapeString(body(t, d.post("/bulk", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "base": {active(t, d.cfg.store)},
+		"promoted": {promotedAt(t, d.cfg.store)}, "action": {"reject"}, "item": items})))
+	if strings.Contains(reject, "Arguments not checked") {
+		t.Fatalf("rejection confirmation page:\n%s", reject)
 	}
 }

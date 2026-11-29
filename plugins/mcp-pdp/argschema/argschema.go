@@ -124,6 +124,11 @@ const (
 	maxNames     = 20
 	maxNameBytes = 64
 	maxPathNames = 8
+	// maxDepth bounds how deeply nested schemas are read, so compiling a
+	// definition costs at most this many passes over it; deeper objects
+	// are left open, with a warning. No tool schema in practice nests so
+	// deeply.
+	maxDepth = 64
 )
 
 type compiler struct {
@@ -138,6 +143,8 @@ type compiler struct {
 	// decoded holds each object a pointer passed through, by pointer prefix,
 	// so references into one large map decode it once.
 	decoded map[string]map[string]jsontext.Value
+	// depth counts the schemas being read, one inside another.
+	depth int
 }
 
 func (c *compiler) warn(path, format string, args ...any) {
@@ -147,6 +154,12 @@ func (c *compiler) warn(path, format string, args ...any) {
 // walk reads one schema at path; root is set for the input schema itself.
 // It returns nil for a schema whose members the gateway leaves open.
 func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool) *object {
+	if c.depth >= maxDepth {
+		c.warn(path, "the schema nests more than %d levels deep, so the objects below are left open", maxDepth)
+		return nil
+	}
+	c.depth++
+	defer func() { c.depth-- }()
 	// Composition keywords apply beside a reference too, so they are checked
 	// first: the object they build is not the reference's target alone.
 	for _, keyword := range composed {
@@ -206,7 +219,7 @@ func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool
 		return nil
 	}
 	var properties map[string]jsontext.Value
-	if jsonv2.Unmarshal(rawProperties, &properties) != nil {
+	if jsonv2.Unmarshal(rawProperties, &properties) != nil || properties == nil {
 		c.warn(path, "%q is not an object, so the object is left open", "properties")
 		return nil
 	}

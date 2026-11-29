@@ -287,3 +287,33 @@ func TestReferenceLoopIsOpen(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// Schemas nested deeper than maxDepth are left open below that depth, with
+// a warning, so a deeply nested definition stays cheap to compile.
+func TestDeepSchemaIsBounded(t *testing.T) {
+	const depth = 3000
+	schema := `{"type": "object", "properties": {"a": ` + strings.Repeat(`{"type": "object", "properties": {"a": `, depth) + `{}` + strings.Repeat(`}}`, depth) + `}}`
+	start := time.Now()
+	shape, warnings := Compile([]byte(schema), false)
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("compiling took %v", time.Since(start))
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "nests more than") {
+		t.Fatalf("warnings %v", warnings)
+	}
+	if got := shape.Undeclared([]byte(`{"z": 1}`)); !strings.Contains(got, `"z"`) {
+		t.Errorf("the top level is no longer closed: %q", got)
+	}
+}
+
+// A null "properties" is not a declaration: the object stays open, with a
+// warning, rather than refusing every member.
+func TestNullPropertiesIsOpen(t *testing.T) {
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {"o": {"type": "object", "properties": null}}}`), false)
+	if len(warnings) != 1 || !strings.Contains(warnings[0].String(), `o: "properties" is not an object`) {
+		t.Fatalf("warnings %v", warnings)
+	}
+	if got := shape.Undeclared([]byte(`{"o": {"z": 1}}`)); got != "" {
+		t.Errorf("got %q", got)
+	}
+}

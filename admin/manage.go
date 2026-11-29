@@ -251,9 +251,12 @@ func candidates(review *drift.Review, snapshot *policy.Snapshot, view policy.Dri
 			d.Definition = entry.Definition
 			c.Flags = driftreview.Flags(entry.Definition, "", driftreview.OtherTools(names, it.Tool))
 			// Bulk approval shows the parts of the schema left open, as the
-			// change page does, so they are not approved unseen.
-			for _, w := range driftreview.SchemaWarnings(entry.Definition) {
-				c.Flags = append(c.Flags, driftreview.Flag{Name: "Arguments not checked", Detail: driftreview.ShownName(w)})
+			// change page does, so they are not approved unseen. A rejection
+			// adds nothing to the policy, so it needs no such confirmation.
+			if approve {
+				for _, w := range driftreview.SchemaWarnings(entry.Definition) {
+					c.Flags = append(c.Flags, driftreview.Flag{Name: "Arguments not checked", Detail: driftreview.ShownName(w)})
+				}
 			}
 		}
 		if approve && max(len(d.Definition), len(d.Text)) > longDefinition {

@@ -150,7 +150,30 @@ func ambiguousNames(args map[string]json.RawMessage, declared map[string]string)
 	return false
 }
 
+// Decide decides a call to an upstream tool. A call Cedar permits is refused
+// with "undeclared_argument" when it carries members the tool's approved
+// definition does not declare, in an object the gateway closes; see
+// UndeclaredArguments.
 func (s *Snapshot) Decide(who Caller, proxy, upstream, name string, args json.RawMessage) (string, []string) {
+	reason, ids := s.decideRules(who, proxy, upstream, name, args)
+	if reason == "permitted" && s.UndeclaredArguments(proxy, name, args) != "" {
+		return "undeclared_argument", ids
+	}
+	return reason, ids
+}
+
+// UndeclaredArguments returns the message refusing a call's members that the
+// tool's approved definition does not declare, or "" when there are none or
+// the tool has no approved definition.
+func (s *Snapshot) UndeclaredArguments(proxy, name string, args json.RawMessage) string {
+	t := s.tools[proxy].Tools[name]
+	if t == nil || t.shape == nil {
+		return ""
+	}
+	return t.shape.Undeclared(args)
+}
+
+func (s *Snapshot) decideRules(who Caller, proxy, upstream, name string, args json.RawMessage) (string, []string) {
 	inv, exists := s.tools[proxy]
 	if exists && upstream != inv.Upstream {
 		return "unreviewed_upstream", nil

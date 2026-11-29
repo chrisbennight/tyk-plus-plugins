@@ -1,8 +1,10 @@
 package argschema
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 const schema = `{
@@ -25,7 +27,7 @@ const schema = `{
 // members of each object.
 func TestUndeclared(t *testing.T) {
 	shape, warnings := Compile([]byte(schema), false)
-	if len(warnings) != 0 {
+	if len(warnings) != 1 || !strings.Contains(warnings[0].String(), `env: "patternProperties"`) {
 		t.Fatalf("warnings %v", warnings)
 	}
 	for args, want := range map[string]string{
@@ -42,9 +44,10 @@ func TestUndeclared(t *testing.T) {
 		`{"items": [{"k": 1, "other": 2}]}`: "",
 		// A $ref within the schema is followed.
 		`{"address": {"city": "x", "zip": "y"}}`: "Arguments the tool does not declare in address: zip. Arguments it accepts in address: city.",
-		// Members matching patternProperties are declared.
+		// Objects with patternProperties stay open: JSON Schema patterns are
+		// ECMA-262 expressions, which Go's regexp does not match the same way.
 		`{"env": {"X_A": 1}}`: "",
-		`{"env": {"Y": 1}}`:   "Arguments the tool does not declare in env: Y. Arguments it accepts in env: none.",
+		`{"env": {"Y": 1}}`:   "",
 		// Values that are not objects are left to the upstream to check.
 		`{"options": 3}`: "",
 		`[1]`:            "",
@@ -83,9 +86,14 @@ func TestComposedSchemasStayOpen(t *testing.T) {
 		{`{"type": "object", "properties": {"o": {"type": "object", "properties": {"a": {}}, "unevaluatedProperties": false}}}`, `{"o": {"c": 1}}`, `o: "unevaluatedProperties"`},
 		{`{"type": "object", "properties": {"o": {"if": {}, "then": {}}}}`, `{"o": {"c": 1}}`, `o: "if"`},
 		{`{"type": "object", "properties": {"o": {"$ref": "other.json#/A"}}}`, `{"o": {"c": 1}}`, `not within this schema`},
-		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/Missing"}}}`, `{"o": {"c": 1}}`, `does not name an object schema`},
+		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/Missing"}}}`, `{"o": {"c": 1}}`, `does not name a schema this gateway can follow`},
 		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/A", "properties": {"b": {}}}}, "$defs": {"A": {"properties": {"a": {}}}}}`, `{"o": {"c": 1}}`, `"$ref" beside "properties"`},
-		{`{"type": "object", "properties": {"o": {"properties": {}, "patternProperties": {"^(?=a)": {}}}}}`, `{"o": {"c": 1}}`, `cannot be read here`},
+		{`{"type": "object", "properties": {"o": {"properties": {}, "patternProperties": {"^a": {}}}}}`, `{"o": {"c": 1}}`, `regular expressions`},
+		// Composition beside a reference builds more than the target.
+		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/A", "allOf": [{"properties": {"b": {}}}]}}, "$defs": {"A": {"properties": {"a": {}}}}}`, `{"o": {"b": 1}}`, `o: "allOf"`},
+		// A nested $id starts another schema resource.
+		{`{"type": "object", "properties": {"o": {"$id": "https://x.example/o", "properties": {"a": {}}}}}`, `{"o": {"c": 1}}`, `o: "$id"`},
+		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/A"}}, "$defs": {"A": {"$id": "https://x.example/a", "properties": {"a": {}}}}}`, `{"o": {"c": 1}}`, `can follow`},
 		{`[]`, `{"c": 1}`, `not a JSON object`},
 	} {
 		shape, warnings := Compile([]byte(c.schema), false)
@@ -121,5 +129,55 @@ func TestReferencePointerEscapes(t *testing.T) {
 	}
 	if got := shape.Undeclared([]byte(`{"o": {"z": 1}}`)); !strings.Contains(got, "in o: z.") {
 		t.Errorf("got %q", got)
+	}
+}
+
+// References are URI fragments: they are percent-decoded, and may step
+// through arrays of subschemas.
+func TestReferenceFragments(t *testing.T) {
+	for _, c := range []struct{ schema, args string }{
+		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/a%20b"}}, "$defs": {"a b": {"properties": {"k": {}}}}}`, `{"o": {"z": 1}}`},
+		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/list/1"}}, "$defs": {"list": [{}, {"properties": {"k": {}}}]}}`, `{"o": {"z": 1}}`},
+	} {
+		shape, warnings := Compile([]byte(c.schema), false)
+		if len(warnings) != 0 {
+			t.Errorf("%s: warnings %v", c.schema, warnings)
+		}
+		if got := shape.Undeclared([]byte(c.args)); !strings.Contains(got, "in o: z.") {
+			t.Errorf("%s: got %q", c.schema, got)
+		}
+	}
+}
+
+// A target shared by many references is compiled once, so a small schema
+// whose definitions each refer twice to the next one compiles quickly
+// rather than in time exponential in its depth.
+func TestSharedReferencesCompileOnce(t *testing.T) {
+	var b strings.Builder
+	const depth = 60
+	b.WriteString(`{"type": "object", "properties": {"root": {"$ref": "#/$defs/d0"}}, "$defs": {`)
+	for i := range depth {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		next := fmt.Sprintf(`{"$ref": "#/$defs/d%d"}`, i+1)
+		if i == depth-1 {
+			next = `{"type": "string"}`
+		}
+		fmt.Fprintf(&b, `"d%d": {"type": "object", "properties": {"a": %s, "b": %s}}`, i, next, next)
+	}
+	b.WriteString(`}}`)
+	done := make(chan *Shape, 1)
+	go func() {
+		shape, _ := Compile([]byte(b.String()), false)
+		done <- shape
+	}()
+	select {
+	case shape := <-done:
+		if got := shape.Undeclared([]byte(`{"root": {"a": {"b": {"x": 1}}}}`)); !strings.Contains(got, "in root.a.b: x.") {
+			t.Errorf("got %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("compiling a schema with shared references took more than 5 seconds")
 	}
 }

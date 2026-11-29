@@ -81,7 +81,9 @@ The [release workflow](.github/workflows/release.yml) then:
    runs the build in its own job, records an SBOM and SLSA provenance, and
    signs them. Images are pushed only under a candidate tag,
    `sha-<commit>`.
-2. **Tests** those images with the same Compose suites that run on every push.
+2. **Tests** those images with the same Compose suites that run on every push,
+   except the forwarding suite (`tests/forwarding.compose.yaml`), which builds
+   its own gateway with a test plug-in and so cannot test a published image.
 3. **Checks** each image and blocks the release if:
    - it contains a shell, a package manager or `runc`, or the sandbox launcher
      was built with the development `runc` backend;

@@ -114,6 +114,31 @@ jobs:
           persist-credentials: false
       - name: Publish into a shared policy store as several users
         run: docker run --rm -v "$PWD":/w -w /w golang:1.26.11-trixie bash tests/shared-store.sh
+  # Tyk forwards the request body a post plug-in sets, including one of a
+  # different length, with tracing off and on, since tracing makes Tyk rewrite
+  # MCP request bodies itself. It builds its own gateway with a test plug-in,
+  # so the release workflow, which tests published images, skips it.
+  forwarding:
+    if: inputs.gateway-image == ''
+    runs-on: ubuntu-latest
+    # Building the gateway compiles Tyk as well as the plug-ins.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        tracing: ["false", "true"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the body Tyk forwards
+        env:
+          TRACING_ENABLED: ${{ matrix.tracing }}
+        run: |
+          export COMPOSE_FILE=tests/forwarding.compose.yaml
+          trap 'docker compose logs gateway; docker compose down -v' EXIT
+          docker compose build
+          docker compose run --rm probe
   sandbox:
     runs-on: ubuntu-latest
     timeout-minutes: 20

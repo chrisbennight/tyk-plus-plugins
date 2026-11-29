@@ -41,3 +41,19 @@ RUN CGO_ENABLED=0 go build -mod=readonly -o /sandbox-probe .
 FROM scratch AS sandbox-probe
 COPY --from=sandbox-probe-build /sandbox-probe /sandbox-probe
 ENTRYPOINT ["/sandbox-probe"]
+
+# The echo upstream and probe of tests/forwarding.compose.yaml.
+FROM golang:1.26.11-trixie AS forwarding-build
+WORKDIR /src
+COPY forwarding/echo/ ./echo/
+COPY forwarding/probe/ ./probe/
+RUN cd echo && CGO_ENABLED=0 go build -mod=readonly -o /echo . && \
+    cd ../probe && CGO_ENABLED=0 go build -mod=readonly -o /forwarding-probe .
+
+FROM scratch AS forwarding-echo
+COPY --from=forwarding-build /echo /echo
+ENTRYPOINT ["/echo"]
+
+FROM scratch AS forwarding-probe
+COPY --from=forwarding-build /forwarding-probe /forwarding-probe
+ENTRYPOINT ["/forwarding-probe"]

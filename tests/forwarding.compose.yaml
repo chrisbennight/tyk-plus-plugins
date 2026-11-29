@@ -1,0 +1,60 @@
+# Checks that Tyk forwards the request body a post plug-in sets: a body of a
+# different length from the client's, a client body sent chunked, and JSON
+# and event-stream replies. Run it with tracing off and on, since Tyk writes
+# its trace context into MCP request bodies when tracing is on:
+#
+#   docker compose -f tests/forwarding.compose.yaml run --rm --build probe
+#   docker compose -f tests/forwarding.compose.yaml down
+#   TRACING_ENABLED=true docker compose -f tests/forwarding.compose.yaml run --rm --build probe
+#   docker compose -f tests/forwarding.compose.yaml down
+#
+# The gateway reads TRACING_ENABLED when it starts, so stop the stack between
+# runs; otherwise the second run reuses the first run's gateway.
+services:
+  gateway:
+    build:
+      context: ./forwarding
+      additional_contexts:
+        compiler: service:tyk-compiler
+        gateway: service:tyk-gateway
+    environment:
+      TYK_GW_APPPATH: /opt/tyk-gateway/forwarding-apps
+      # Tracing needs no collector: spans that cannot be exported are dropped,
+      # and Tyk still writes the trace context into the body.
+      TYK_GW_OPENTELEMETRY_ENABLED: ${TRACING_ENABLED:-false}
+    depends_on:
+      redis:
+        condition: service_healthy
+  # The stages of the gateway's own build that the test gateway starts from.
+  # They are built, never started.
+  tyk-compiler:
+    build: &gateway-build
+      context: ../gateway
+      target: compiler
+      additional_contexts:
+        mcp-pdp: ../plugins/mcp-pdp
+        sandbox-protocol: ../sandbox/protocol
+  tyk-gateway:
+    build:
+      <<: *gateway-build
+      target: gateway
+  echo:
+    build:
+      context: .
+      target: forwarding-echo
+  redis:
+    image: redis:7.4-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  probe:
+    build:
+      context: .
+      target: forwarding-probe
+    environment:
+      TRACING_ENABLED: ${TRACING_ENABLED:-false}
+    depends_on:
+      - gateway
+      - echo

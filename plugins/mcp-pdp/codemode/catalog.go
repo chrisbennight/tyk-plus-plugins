@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
 	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
+
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
 )
 
 // The tools the plug-in answers on a Code Mode proxy, in the order they are
@@ -144,12 +146,39 @@ func CallForm(proxy, name string) string {
 type approved struct {
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema"`
+	// unreadable is set when the approved definition could be read more than
+	// one way, so neither its description nor its schema is shown.
+	unreadable bool
 }
 
+// approvedNames are the members of an approved definition Code Mode shows.
+var approvedNames = []string{"description", "inputSchema"}
+
+// approved reads the description and input schema of the approved
+// definition, with the strict settings the plug-in uses for requests: names
+// match exactly, and a repeated name or invalid UTF-8 is an error. A
+// definition that cannot be read that way, or that holds a member another
+// parser could read as description or inputSchema, is not described at all,
+// so the model is never shown text an exact reading does not contain.
 func (e Entry) approved() approved {
+	if len(e.Definition) == 0 {
+		return approved{}
+	}
+	var members map[string]json.RawMessage
 	var a approved
-	_ = json.Unmarshal(e.Definition, &a)
+	if jsonv2.Unmarshal(e.Definition, &members) != nil || members == nil || toolcall.Ambiguous(members, approvedNames) ||
+		jsonv2.Unmarshal(e.Definition, &a) != nil {
+		return approved{unreadable: true}
+	}
 	return a
+}
+
+// note explains a tool shown without an input schema.
+func (a approved) note() string {
+	if a.unreadable {
+		return "The approved definition of this tool could be read more than one way, so its description and input schema are not shown."
+	}
+	return "No input schema was approved for this tool."
 }
 
 // Describe returns what codemode.describe reports for a tool.
@@ -159,7 +188,7 @@ func Describe(e Entry) map[string]any {
 	if len(a.InputSchema) > 0 {
 		out["inputSchema"] = a.InputSchema
 	} else {
-		out["note"] = "No input schema was approved for this tool."
+		out["note"] = a.note()
 	}
 	return out
 }
@@ -237,6 +266,9 @@ func Search(entries []Entry, query, detail string, limit int, after, version str
 		} else {
 			item["description"], _, _ = strings.Cut(a.Description, "\n")
 		}
+		if a.unreadable {
+			item["note"] = a.note()
+		}
 		tools = append(tools, item)
 	}
 	out := map[string]any{"tools": tools}
@@ -258,43 +290,90 @@ func LimitsReport(s *Settings) map[string]any {
 	}
 }
 
+// ErrUnreadableList is returned by EditList for a message it cannot read
+// one way only. Such a message must not be passed on.
+var ErrUnreadableList = errors.New("the tool list could be read more than one way")
+
+// The members of a tools/list reply EditList reads or that decide what the
+// reply answers: the envelope's JSON-RPC members, the result's tools, and
+// each tool's name.
+var (
+	envelopeNames = []string{"jsonrpc", "id", "method", "result", "error"}
+	resultNames   = []string{"tools"}
+	toolNames     = []string{"name"}
+)
+
 // EditList edits one tools/list result: it removes upstream tools whose names
 // start with the reserved prefix, reporting each, and appends add. A message
-// that is not a tools/list result is returned unchanged.
-func EditList(message []byte, add []json.RawMessage, report func(name string)) []byte {
+// that is not a tools/list result, such as an error or a notification, is
+// returned unchanged.
+//
+// Clients read the list with their own parsers, which usually match names
+// exactly, so the list is read with the strict settings the plug-in uses for
+// requests: names match exactly, and a repeated name or invalid UTF-8 is an
+// error. EditList never acts on a guess about how a client will read a
+// message:
+//   - A message that cannot be read that way, or whose envelope holds a
+//     member another parser could read as one of its JSON-RPC members, such
+//     as "ID" beside "id", or whose result holds one it could read as
+//     "tools", or whose tools are not an array, returns ErrUnreadableList.
+//   - A tool that is not an object, whose name is missing or not a string, or
+//     that holds a member another parser could read as "name" is removed and
+//     reported with ambiguous set, as a reserved name is.
+//
+// Members differing only by letter case, or holding a control character, are
+// those toolcall.Ambiguous reports.
+func EditList(message []byte, add []json.RawMessage, report func(name string, ambiguous bool)) ([]byte, error) {
 	var envelope map[string]json.RawMessage
-	if json.Unmarshal(message, &envelope) != nil || envelope["result"] == nil {
-		return message
+	if jsonv2.Unmarshal(message, &envelope) != nil || envelope == nil || toolcall.Ambiguous(envelope, envelopeNames) {
+		return nil, ErrUnreadableList
+	}
+	raw, ok := envelope["result"]
+	if !ok {
+		return message, nil
 	}
 	var result map[string]json.RawMessage
-	if json.Unmarshal(envelope["result"], &result) != nil || result == nil {
-		return message
+	if jsonv2.Unmarshal(raw, &result) != nil || toolcall.Ambiguous(result, resultNames) {
+		return nil, ErrUnreadableList
+	}
+	listed, ok := result["tools"]
+	if !ok {
+		return message, nil
 	}
 	var tools []json.RawMessage
-	if json.Unmarshal(result["tools"], &tools) != nil {
-		return message
+	if jsontext.Value(listed).Kind() != '[' || jsonv2.Unmarshal(listed, &tools) != nil {
+		return nil, ErrUnreadableList
 	}
 	kept := make([]json.RawMessage, 0, len(tools)+len(add))
 	changed := len(add) > 0
 	for _, tool := range tools {
-		var named struct {
-			Name string `json:"name"`
+		var members map[string]json.RawMessage
+		var name string
+		readable := jsonv2.Unmarshal(tool, &members) == nil && members != nil
+		if raw := jsontext.Value(members["name"]); readable {
+			readable = raw.Kind() == '"' && jsonv2.Unmarshal(raw, &name) == nil
 		}
-		if json.Unmarshal(tool, &named) == nil && strings.HasPrefix(named.Name, ToolPrefix) {
-			report(named.Name)
+		if !readable || toolcall.Ambiguous(members, toolNames) {
+			report(name, true)
+			changed = true
+			continue
+		}
+		if strings.HasPrefix(name, ToolPrefix) {
+			report(name, false)
 			changed = true
 			continue
 		}
 		kept = append(kept, tool)
 	}
 	if !changed {
-		return message
+		return message, nil
 	}
-	result["tools"], _ = json.Marshal(append(kept, add...))
-	envelope["result"], _ = json.Marshal(result)
-	out, err := json.Marshal(envelope)
-	if err != nil {
-		return message
+	var err error
+	if result["tools"], err = jsonv2.Marshal(append(kept, add...)); err != nil {
+		return nil, err
 	}
-	return out
+	if envelope["result"], err = jsonv2.Marshal(result, jsonv2.Deterministic(true)); err != nil {
+		return nil, err
+	}
+	return jsonv2.Marshal(envelope, jsonv2.Deterministic(true))
 }

@@ -24,8 +24,8 @@ const sdkRules = `
 // Mcp-Param headers the gateway writes pass the SDK's own check. Each tool
 // echoes the arguments the SDK hands it.
 func sdkSuite() {
-	for i := 0; !healthy("gateway") || !apiLoaded(gateway); i++ {
-		check(i < 60, "gateway did not become ready")
+	for i := 0; !healthy("gateway") || !apiLoaded(gateway) || !sdkUpstreamUp(); i++ {
+		check(i < 60, "gateway or SDK upstream did not become ready")
 		time.Sleep(time.Second)
 	}
 	pointer := readJSON(filepath.Join(policyDir, "active"))
@@ -40,6 +40,9 @@ func sdkSuite() {
 		c := connect(operator, version)
 		check(c.version == version, "the SDK upstream should speak %s, got %s", version, c.version)
 		catalog := catalogOf(c, operator)
+		// Only the TypeScript server has strict, so a job wired to the other
+		// server fails here rather than reporting its coverage.
+		check((catalog["strict"] != nil) == typescript, "%s: %s lists %v", version, os.Getenv("UPSTREAM_TARGET"), catalog)
 		names := []string{"plain", "fill", "locate"}
 		if typescript {
 			names = append(names, "strict", "loose")
@@ -60,8 +63,10 @@ func sdkSuite() {
 		sdkRefused(c, operator, "plain", args("text", "x", "extra", 1))
 		// Defaults are filled in before the rules decide: the server receives
 		// them, and on the newer protocol the header of the annotated one
-		// passes the SDK's own check.
-		sdkEcho(c, operator, "fill", args(), nil, args("mode", "fast", "zone", "a"))
+		// passes the SDK's own check. The schema advertises defaults other than
+		// the ones the SDK applies itself, server and a, so only the gateway's
+		// filling makes the server receive gateway and b.
+		sdkEcho(c, operator, "fill", args(), nil, args("mode", "gateway", "zone", "b"))
 		// Left out, locate's region is us, which the rules refuse.
 		denied := c.rpc(operator, "tools/call", map[string]any{"name": "locate", "arguments": args("count", 1)})
 		check(denied.Status == http.StatusForbidden && denied.Error != nil && denied.Error.Code == -32002,
@@ -83,6 +88,16 @@ func sdkSuite() {
 		}
 		fmt.Printf("Verified the gateway against the %s upstream for a %s client.\n", os.Getenv("UPSTREAM_TARGET"), version)
 	}
+}
+
+// sdkUpstreamUp reports whether the SDK upstream answers HTTP at all.
+func sdkUpstreamUp() bool {
+	res, err := httpClient.Get("http://upstream:8000/mcp")
+	if err != nil {
+		return false
+	}
+	res.Body.Close()
+	return true
 }
 
 // sdkEcho calls a tool of the SDK upstream, with the headers sent, and

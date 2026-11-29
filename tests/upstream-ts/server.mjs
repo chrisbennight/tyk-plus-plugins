@@ -16,13 +16,15 @@ const handler = createMcpHandler(() => {
     server.registerTool('strict', { inputSchema: z.strictObject({ text: z.string() }) }, async args => echo(args));
     // An object that passes them through.
     server.registerTool('loose', { inputSchema: z.looseObject({ text: z.string() }) }, async args => echo(args));
-    // Defaults, one of them carried in an Mcp-Param header.
+    // Defaults, one of them carried in an Mcp-Param header. The schema
+    // advertises defaults other than the ones the SDK applies itself, so the
+    // echo shows whether the gateway filled them in.
     server.registerTool(
         'fill',
         {
             inputSchema: z.object({
-                mode: z.string().default('fast'),
-                zone: z.string().default('a').meta({ 'x-mcp-header': 'Zone' })
+                mode: z.string().default('server').meta({ default: 'gateway' }),
+                zone: z.string().default('a').meta({ default: 'b', 'x-mcp-header': 'Zone' })
             })
         },
         async args => echo(args)

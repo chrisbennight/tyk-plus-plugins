@@ -28,10 +28,14 @@ def plain(text: str) -> str:
 
 @mcp.tool()
 def fill(
-    mode: str = "fast",
-    zone: Annotated[str, Field(json_schema_extra={"x-mcp-header": "Zone"})] = "a",
+    mode: Annotated[str, Field(json_schema_extra={"default": "gateway"})] = "server",
+    zone: Annotated[str, Field(json_schema_extra={"default": "b", "x-mcp-header": "Zone"})] = "a",
 ) -> str:
-    """Defaults, one of them carried in an Mcp-Param header."""
+    """Defaults, one of them carried in an Mcp-Param header.
+
+    The schema advertises defaults other than the ones the SDK applies
+    itself, so the echo shows whether the gateway filled them in.
+    """
     return echo(mode=mode, zone=zone)
 
 

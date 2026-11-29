@@ -63,16 +63,6 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 	if len(c.candidates) == 0 {
 		return false
 	}
-	if len(inputSchema) > maxCheckedSchemaBytes {
-		c.warn(Unfilled, "", "the input schema is larger than this gateway checks defaults in, so no default is filled in")
-		return false
-	}
-	wanted := make([]string, len(c.candidates))
-	for i, d := range c.candidates {
-		wanted[i] = d.value
-	}
-	texts := defaultTexts(inputSchema, wanted)
-	checker := newDefaultChecker(inputSchema)
 	// A member listed in "required" beside a reference is never filled in
 	// the object the reference names.
 	required := map[*object]map[string]bool{}
@@ -83,6 +73,21 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 		}
 		maps.Copy(required[target], r.names)
 	}
+	if len(inputSchema) > maxCheckedSchemaBytes {
+		// One warning for each default, so their total is counted.
+		for _, d := range c.candidates {
+			if !required[d.object][d.name] {
+				c.warn(Unfilled, d.path, "the input schema is larger than this gateway checks defaults in, so it is not filled in")
+			}
+		}
+		return false
+	}
+	wanted := make([]string, len(c.candidates))
+	for i, d := range c.candidates {
+		wanted[i] = d.value
+	}
+	texts := defaultTexts(inputSchema, wanted)
+	checker := newDefaultChecker(inputSchema)
 	// budget bounds the bytes of defaults checked, since many members may
 	// share one default the schema writes once.
 	budget := checkBudget(len(inputSchema))
@@ -104,19 +109,20 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 			c.warn(Unfilled, d.path, "%s, so it is not filled in", reason)
 			continue
 		}
-		// A default with members its schema closes with "additionalProperties":
-		// false failed the check above, so this one only finds members of
-		// objects closed because undeclared members are refused, which a tool
-		// opted out accepts. Its warning says so.
-		if child := d.object.properties[d.name]; child != nil && (&Shape{root: child}).Undeclared(json.RawMessage(value)) != "" {
-			c.warn(Unfilled, d.path, "its default holds members the schema does not declare, so it is not filled in when undeclared arguments are refused (the default)")
-			continue
-		}
 		// A filled-in default reaches the upstream with the Mcp-Param
 		// headers of the annotated values in it, which the gateway writes
 		// from the call it forwards.
 		if !defaultCarriesHeaders(d.headers, d.name, value) {
 			c.warn(Unfilled, d.path, "its default holds an annotated value no Mcp-Param header can carry, so it is not filled in")
+			continue
+		}
+		// A default with members its schema closes with "additionalProperties":
+		// false failed the check above, so this one only finds members of
+		// objects closed because undeclared members are refused, which a tool
+		// opted out accepts. It runs last, so its warning, which says so, is
+		// given only when nothing else keeps the default from being filled.
+		if child := d.object.properties[d.name]; child != nil && (&Shape{root: child}).Undeclared(json.RawMessage(value)) != "" {
+			c.warn(Unfilled, d.path, "its default holds members the schema does not declare, so it is not filled in when undeclared arguments are refused (the default)")
 			continue
 		}
 		// Candidates are found in each object's name order.

@@ -10,7 +10,9 @@ import (
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
 )
 
-// toolWarnings is one approved tool in show's list of schema warnings.
+// toolWarnings is one approved tool in show's list of schema warnings. Its
+// proxy and tool are named exactly, to match the inventory; its warnings
+// are worded for people, with hidden characters written out.
 type toolWarnings struct {
 	Proxy              string `json:"proxy"`
 	Tool               string `json:"tool"`
@@ -55,7 +57,7 @@ func showActive(store string, warnings bool, out io.Writer) error {
 				for _, flag := range driftreview.WarningFlags(t.Warnings) {
 					shown = append(shown, shownWarning{Kind: flag.Name, Warning: flag.Detail})
 				}
-				list = append(list, toolWarnings{Proxy: driftreview.ShownName(t.Proxy), Tool: driftreview.ShownName(t.Name), ForwardsUndeclared: t.ForwardsUndeclared,
+				list = append(list, toolWarnings{Proxy: t.Proxy, Tool: t.Name, ForwardsUndeclared: t.ForwardsUndeclared,
 					PartsNotChecked: open, DefaultsNotFilled: unfilled, Warnings: shown})
 			}
 			view.SchemaWarnings = &list

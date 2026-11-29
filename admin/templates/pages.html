@@ -197,7 +197,7 @@
   </tbody>
 </table>
 {{else}}<p>The active set reviews no tools for this proxy.</p>{{end}}
-<p>A tool allowed here still needs Cedar's rules to permit each call. Schema warnings name the parts of an approved definition where the gateway does not refuse undeclared arguments or fill in defaults; a tool without them can still leave open maps, objects inside arrays, and, when it forwards undeclared arguments, every object its schema does not close itself.</p>
+<p>A tool allowed here still needs Cedar's rules to permit each call. Schema warnings name the parts of an approved definition where the gateway does not refuse undeclared arguments or fill in defaults; a tool without them can still leave open maps, objects whose additionalProperties is a schema, objects inside arrays, and, when it forwards undeclared arguments, every object its schema does not close itself.</p>
 {{if $.Reviewer}}<p>Revoke withdraws a tool's approved definition, so gateways refuse its calls until a definition is approved again. It applies to the approval shown, against the set active when this page loaded.</p>{{end}}
 {{end}}{{template "foot" .}}{{end}}
 

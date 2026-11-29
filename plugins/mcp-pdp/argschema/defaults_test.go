@@ -286,10 +286,11 @@ func TestSharedDefaultCheckIsBounded(t *testing.T) {
 	if want := checkBudget(len(schema)) / len(value); checked != want || checked*len(value) > 8*len(schema) {
 		t.Errorf("checked %d defaults of %d bytes in a %d-byte schema, want %d", checked, len(value), len(schema), want)
 	}
-	// A larger schema has no default filled in, with one warning.
-	big := `{"type": "object", "properties": {"a": {"default": 1}, "pad": {"description": "` + strings.Repeat("x", maxCheckedSchemaBytes) + `"}}}`
+	// A larger schema has no default filled in, with one warning for each,
+	// so they are counted.
+	big := `{"type": "object", "properties": {"a": {"default": 1}, "b": {"default": 2}, "pad": {"description": "` + strings.Repeat("x", maxCheckedSchemaBytes) + `"}}}`
 	got, _, warnings := fill(t, big, `{}`)
-	if got != `{}` || len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "larger than") {
+	if _, unfilled := Count(warnings); got != `{}` || unfilled != 2 || warnings[0].Path != "a" || !strings.Contains(warnings[0].Reason, "larger than") {
 		t.Errorf("got %s, warnings %v", got, warnings)
 	}
 }
@@ -347,6 +348,12 @@ func TestUndeclaredMembersInADefaultDependOnTheOptOut(t *testing.T) {
 	shape, warnings = Compile(schema, true)
 	if got, _, _ := shape.Fill([]byte(`{}`)); len(warnings) != 0 || string(got) != `{"o":{"a":1,"b":2}}` {
 		t.Errorf("opted out: got %s, warnings %v", got, warnings)
+	}
+	// Another reason not to fill the default is reported instead, since
+	// opting out would not fill it.
+	annotated := []byte(`{"type": "object", "properties": {"o": {"type": "object", "properties": {"r": {"type": "number", "x-mcp-header": "R"}}, "default": {"r": 1.5, "b": 2}}}}`)
+	if _, warnings := Compile(annotated, false); len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "header can carry") {
+		t.Errorf("annotated: warnings %v", warnings)
 	}
 	closed := []byte(`{"type": "object", "properties": {"o": {"type": "object", "properties": {"a": {}}, "additionalProperties": false, "default": {"a": 1, "b": 2}}}}`)
 	for _, forward := range []bool{false, true} {

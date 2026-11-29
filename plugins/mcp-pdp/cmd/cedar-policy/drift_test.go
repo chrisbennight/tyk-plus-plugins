@@ -580,11 +580,12 @@ func TestShowListsSchemaWarnings(t *testing.T) {
 }
 
 // show -warnings lists every approved tool whose input schema has warnings,
-// with its opt-out and the total of each kind.
+// named exactly as in the inventory, with its opt-out and the total of each
+// kind.
 func TestShowActiveListsApprovedToolsWithWarnings(t *testing.T) {
 	r := newReview(t, map[string]string{
 		"change": approvedChange,
-		"open":   `{"name":"open","inputSchema":{"type":"object","properties":{"target":{"anyOf":[{"type":"object"}]}}}}`,
+		"café":   `{"name":"café","inputSchema":{"type":"object","properties":{"target":{"anyOf":[{"type":"object"}]}}}}`,
 	})
 	var out strings.Builder
 	if err := showActive(r.store, false, &out); err != nil || strings.Contains(out.String(), "schemaWarnings") {
@@ -605,7 +606,7 @@ func TestShowActiveListsApprovedToolsWithWarnings(t *testing.T) {
 		t.Fatalf("show -warnings:\n%s", out.String())
 	}
 	w := view.SchemaWarnings[0]
-	if w.Proxy != "governed" || w.Tool != "open" || w.ForwardsUndeclared || w.PartsNotChecked != 1 || w.DefaultsNotFilled != 0 ||
+	if w.Proxy != "governed" || w.Tool != "café" || w.ForwardsUndeclared || w.PartsNotChecked != 1 || w.DefaultsNotFilled != 0 ||
 		len(w.Warnings) != 1 || w.Warnings[0].Kind != "Arguments not checked" || !strings.HasPrefix(w.Warnings[0].Warning, "target: ") {
 		t.Errorf("show -warnings:\n%s", out.String())
 	}

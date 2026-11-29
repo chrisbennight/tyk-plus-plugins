@@ -18,6 +18,10 @@ func main() {
 			os.Exit(1)
 		}
 	}()
+	if os.Getenv("PROBE_PHASE") == "sdk" {
+		sdkSuite()
+		return
+	}
 	waitForGateway()
 	if os.Getenv("PROBE_PHASE") == "restarted" {
 		restarted()

@@ -57,3 +57,21 @@ ENTRYPOINT ["/echo"]
 FROM scratch AS forwarding-probe
 COPY --from=forwarding-build /forwarding-probe /forwarding-probe
 ENTRYPOINT ["/forwarding-probe"]
+
+# Test upstreams built with the official MCP TypeScript and Python SDKs,
+# installed from their lockfiles, for the SDK compose job (PROBE_PHASE=sdk).
+FROM node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS upstream-ts
+WORKDIR /app
+COPY upstream-ts/package.json upstream-ts/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY upstream-ts/server.mjs ./
+USER node
+ENTRYPOINT ["node", "server.mjs"]
+
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS upstream-py
+WORKDIR /app
+COPY upstream-py/requirements.txt ./
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements.txt
+COPY upstream-py/server.py ./
+USER nobody
+ENTRYPOINT ["python", "-I", "server.py"]

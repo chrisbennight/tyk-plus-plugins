@@ -378,7 +378,7 @@ The gateway reads `active` every `CEDAR_REFRESH_INTERVAL`, a Go duration that de
 
 Set `CEDAR_STATUS_FILE` to have each gateway write a JSON report of the set it is enforcing, the set `active` names, and the outcome of its last evaluation: `activated`, `rejected`, `not_ready`, or `unreadable`. Comparing `enforcing` with `active` shows whether a gateway has caught up. The Compose deployment writes it to `/opt/tyk-gateway/cedar-status/status.json`. The gateway's health check, `cedar-policy health`, reads this report and fails while `enforcing` is empty; see [health checks](../../README.md#health-checks).
 
-Gateway logs record each decision with the caller, whether a token or a key identified them, the tool, the reason, the fingerprint and label of the enforced set, and determining rule IDs. CI builds the gateway and checks policy behavior through the MCP endpoint, including after a restart with no valid set. Unit tests run under the Go race detector and check that decisions never wait for a set being validated or swapped in.
+Gateway logs record each decision with the caller, whether a token or a key identified them, the tool, the reason, the fingerprint and label of the enforced set, and determining rule IDs. CI builds the gateway and checks policy behavior through the MCP endpoint, including after a restart with no valid set. It also runs the gateway in front of test upstreams built with the official MCP TypeScript and Python SDKs, and checks that what those servers receive is what the gateway decided, and that the `Mcp-Param-` headers it writes pass each SDK's own check. Unit tests run under the Go race detector and check that decisions never wait for a set being validated or swapped in.
 
 ### Upgrading key callers
 

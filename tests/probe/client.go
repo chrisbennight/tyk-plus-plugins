@@ -152,7 +152,7 @@ func connectAt(url string, cred credential, version string) *conn {
 		Instructions    *string               `json:"instructions"`
 	}
 	check(r.Status == http.StatusOK && r.Error == nil && json.Unmarshal(r.Result, &initialized) == nil &&
-		initialized.ServerInfo.Name == "test-upstream" && initialized.ProtocolVersion == olderProtocol, "initialize failed: %v", r)
+		strings.HasPrefix(initialized.ServerInfo.Name, "test-upstream") && initialized.ProtocolVersion == olderProtocol, "initialize failed: %v", r)
 	c.setInstructions(initialized.Instructions)
 	c.notify(cred, "notifications/initialized")
 	return c

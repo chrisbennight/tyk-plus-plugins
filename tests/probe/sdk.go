@@ -70,6 +70,27 @@ func sdkSuite() {
 		// not declare is refused before the server, whatever the server would
 		// do with it.
 		sdkEcho(c, operator, "plain", args("text", "x"), nil, args("text", "x"))
+		// The gateway forwards members other software adds to a call, which
+		// the server accepts: a _meta key of its own and task, on either
+		// protocol, and inputResponses on the newer one.
+		extras := args("_meta", args("example.com/trace", "t1"), "task", args("ttl", 60000))
+		if version == newerProtocol {
+			extras["inputResponses"] = args("q1", args("action", "accept", "content", args()))
+		}
+		sdkEchoWith(c, operator, "plain", args("text", "x"), extras, nil, args("text", "x"))
+		if version == newerProtocol {
+			// requestState reaches the server as sent: the TypeScript server
+			// ignores one it did not issue, and the Python server refuses it
+			// itself, as its request state protection requires.
+			state := args("requestState", "opaque")
+			if typescript {
+				sdkEchoWith(c, operator, "plain", args("text", "x"), state, nil, args("text", "x"))
+			} else {
+				r := c.rpc(operator, "tools/call", with(with(state, "name", "plain"), "arguments", args("text", "x")))
+				check(r.Status == http.StatusBadRequest && r.Error != nil && r.Error.Code == -32602 && r.Error.Message == "Invalid or expired requestState",
+					"requestState: expected the Python server's own refusal, got %v", r)
+			}
+		}
 		sdkRefused(c, operator, "plain", args("text", "x", "extra", 1))
 		// Defaults are filled in before the rules decide: the server receives
 		// them, and on the newer protocol the header of the annotated one
@@ -123,7 +144,16 @@ func sdkUpstreamUp() bool {
 // sdkEcho calls a tool of the SDK upstream, with the headers sent, and
 // checks that the arguments it echoes are received.
 func sdkEcho(c *conn, cred credential, name string, arguments map[string]any, sent http.Header, received map[string]any) {
-	r := c.rpcWith(cred, "tools/call", map[string]any{"name": name, "arguments": arguments}, sent)
+	sdkEchoWith(c, cred, name, arguments, nil, sent, received)
+}
+
+// sdkEchoWith calls a tool as sdkEcho does, with further params members.
+func sdkEchoWith(c *conn, cred credential, name string, arguments, extras map[string]any, sent http.Header, received map[string]any) {
+	params := map[string]any{"name": name, "arguments": arguments}
+	for k, v := range extras {
+		params[k] = v
+	}
+	r := c.rpcWith(cred, "tools/call", params, sent)
 	var result struct {
 		IsError bool `json:"isError"`
 		Content []struct {

@@ -111,7 +111,7 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}}
 	shape := &Shape{root: c.walk(root, "", "", true, true)}
 	c.shortenLinks()
 	for _, o := range c.requiring {
@@ -161,6 +161,9 @@ type compiler struct {
 	// candidates are the defaults found, checked once every object is
 	// compiled.
 	candidates []candidate
+	// refDefaults holds, by reference target as refs keys them, the JSON
+	// Pointer of the default each reference leads to, or "" for none.
+	refDefaults map[string]string
 	// requiring holds the objects of references whose schema also lists
 	// "required"; Compile points each at the object it stands for.
 	requiring []*object
@@ -327,25 +330,36 @@ func requiredNames(schema map[string]any) map[string]bool {
 // referencedDefault returns the JSON Pointer of the default a member's
 // schema takes from the schema its reference names, following a chain of
 // references within this schema, as JSON Schema applies the annotations of
-// a reference's target to the same value.
+// a reference's target to the same value. Each reference's answer is kept,
+// so many references into one chain follow it once, and a chain that loops
+// back on itself has no default.
 func (c *compiler) referencedDefault(schema map[string]any) (string, bool) {
-	for range maxDepth {
-		ref, ok := schema["$ref"].(string)
-		if !ok {
-			return "", false
-		}
-		tokens, ok := pointer(ref)
-		if !ok {
-			return "", false
-		}
-		if schema, ok = c.resolve(tokens); !ok {
-			return "", false
-		}
-		if _, ok := schema["default"]; ok {
-			return tokensPointer(tokens) + "/default", true
-		}
+	ref, ok := schema["$ref"].(string)
+	if !ok {
+		return "", false
 	}
-	return "", false
+	tokens, ok := pointer(ref)
+	if !ok {
+		return "", false
+	}
+	key := fmt.Sprintf("%q", tokens)
+	if found, seen := c.refDefaults[key]; seen {
+		return found, found != ""
+	}
+	// Recorded before following the chain, so a loop ends here.
+	c.refDefaults[key] = ""
+	target, ok := c.resolve(tokens)
+	if !ok {
+		return "", false
+	}
+	found := ""
+	if _, ok := target["default"]; ok {
+		found = tokensPointer(tokens) + "/default"
+	} else {
+		found, _ = c.referencedDefault(target)
+	}
+	c.refDefaults[key] = found
+	return found, found != ""
 }
 
 // reference reads a schema holding "$ref". A target within this schema is

@@ -3,6 +3,7 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"sync"
@@ -158,25 +159,48 @@ func TestReviewDefinitionNoteStaysSmall(t *testing.T) {
 // subschemas are limited by the definition's size, so the review stays
 // linear in it.
 func TestReviewDefinitionStaysLinearWithSharedReferences(t *testing.T) {
-	var props, refs []string
-	for i := range 3000 {
-		props = append(props, fmt.Sprintf(`"p%d":{}`, i))
-		refs = append(refs, fmt.Sprintf(`"r%d":{"$ref":"#/$defs/Big","properties":{"x":{}}}`, i))
+	build := func(n int) []byte {
+		var props, refs []string
+		for i := range n {
+			props = append(props, fmt.Sprintf(`"p%d":{}`, i))
+			refs = append(refs, fmt.Sprintf(`"r%d":{"$ref":"#/$defs/Big","properties":{"x":{}}}`, i))
+		}
+		return []byte(`{"name":"wide","inputSchema":{"type":"object","$defs":{"Big":{"properties":{` + strings.Join(props, ",") + `}}},"properties":{` + strings.Join(refs, ",") + `}}}`)
 	}
-	definition := []byte(`{"name":"wide","inputSchema":{"type":"object","$defs":{"Big":{"properties":{` + strings.Join(props, ",") + `}}},"properties":{` + strings.Join(refs, ",") + `}}}`)
+	definition := build(3000)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	start := time.Now()
 	if _, err := ReviewDefinition("wide", definition); err != nil {
 		t.Fatal(err)
 	}
-	elapsed := time.Since(start)
 	runtime.ReadMemStats(&after)
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 200*uint64(len(definition)) {
 		t.Errorf("reviewing %d bytes allocated %d bytes", len(definition), allocated)
 	}
-	if elapsed > 2*time.Second {
-		t.Errorf("reviewing %d bytes took %v", len(definition), elapsed)
+	reviewScales(t, build, 1000, 0)
+}
+
+// reviewScales fails when reviewing a definition four times the size takes
+// more than ten times as long. Work linear in the definition grows about
+// fourfold, and work quadratic in it about sixteenfold, so the check holds
+// on any machine, however slow. Each size takes the fastest of three runs.
+func reviewScales(t *testing.T, build func(n int) []byte, n int, notes int) {
+	t.Helper()
+	fastest := func(definition []byte) time.Duration {
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			start := time.Now()
+			got, err := ReviewDefinition("wide", definition)
+			if err != nil || len(got) != notes {
+				t.Fatalf("notes %q, %v", got, err)
+			}
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	small, large := fastest(build(n)), fastest(build(4*n))
+	if large > 10*small {
+		t.Errorf("reviewing four times the size took %v rather than %v", large, small)
 	}
 }
 
@@ -204,19 +228,14 @@ func TestReviewDefinitionCountsASharedTargetGroupOnce(t *testing.T) {
 // Comparing names for one wide schema does not make every later small
 // schema cost as much.
 func TestReviewDefinitionStaysLinearAfterAWideSchema(t *testing.T) {
-	var wide, small []string
-	for i := range 50000 {
-		wide = append(wide, fmt.Sprintf(`"w%d":{}`, i))
-		small = append(small, fmt.Sprintf(`"s%d":{"properties":{"a":{}},"allOf":[{"properties":{"b":{}}}]}`, i))
-	}
-	definition := []byte(`{"name":"wide","inputSchema":{"type":"object","properties":{` + strings.Join(wide, ",") + `},"allOf":[{"properties":{"x":{}}}],"$defs":{` + strings.Join(small, ",") + `}}}`)
-	start := time.Now()
-	if _, err := ReviewDefinition("wide", definition); err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("reviewing %d bytes took %v", len(definition), elapsed)
-	}
+	reviewScales(t, func(n int) []byte {
+		var wide, small []string
+		for i := range n {
+			wide = append(wide, fmt.Sprintf(`"w%d":{}`, i))
+			small = append(small, fmt.Sprintf(`"s%d":{"properties":{"a":{}},"allOf":[{"properties":{"b":{}}}]}`, i))
+		}
+		return []byte(`{"name":"wide","inputSchema":{"type":"object","properties":{` + strings.Join(wide, ",") + `},"allOf":[{"properties":{"x":{}}}],"$defs":{` + strings.Join(small, ",") + `}}}`)
+	}, 5000, 0)
 }
 
 // Schemas that only name a shared model, as Pydantic writes nested models,
@@ -269,16 +288,10 @@ func TestUpgradeProcedureForARefusedDefinition(t *testing.T) {
 // A schema with very many branches is reviewed in time linear in its size:
 // each branch is read once and costs part of the review's allowance.
 func TestReviewDefinitionStaysLinearWithManyBranches(t *testing.T) {
-	branches := strings.Repeat(`{"properties":{}},{"$ref":"#/$defs/E"},`, 50000)
-	definition := []byte(`{"name":"wide","inputSchema":{"type":"object","$defs":{"E":{"properties":{}}},"properties":{"path":{}},"allOf":[` + branches + `{"properties":{"Path":{}}}]}}`)
-	start := time.Now()
-	notes, err := ReviewDefinition("wide", definition)
-	if err != nil || len(notes) != 1 {
-		t.Fatalf("notes %q, %v", notes, err)
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("reviewing %d bytes took %v", len(definition), elapsed)
-	}
+	reviewScales(t, func(n int) []byte {
+		branches := strings.Repeat(`{"properties":{}},{"$ref":"#/$defs/E"},`, n)
+		return []byte(`{"name":"wide","inputSchema":{"type":"object","$defs":{"E":{"properties":{}}},"properties":{"path":{}},"allOf":[` + branches + `{"properties":{"Path":{}}}]}}`)
+	}, 5000, 1)
 }
 
 // Reviews share nothing they write, so the dashboard can review several
@@ -300,23 +313,17 @@ func TestReviewDefinitionConcurrently(t *testing.T) {
 // is compared once, so reviewing them stays linear in the definition.
 func TestReviewDefinitionStaysLinearWithManyCaseVariants(t *testing.T) {
 	const base = "abcdefghijklmnop"
-	var props []string
-	for mask := range 1 << len(base) {
-		name := []byte(base)
-		for i := range name {
-			if mask&(1<<i) != 0 {
-				name[i] -= 'a' - 'A'
+	reviewScales(t, func(n int) []byte {
+		var props []string
+		for mask := range n {
+			name := []byte(base)
+			for i := range name {
+				if mask&(1<<i) != 0 {
+					name[i] -= 'a' - 'A'
+				}
 			}
+			props = append(props, `"`+string(name)+`":{}`)
 		}
-		props = append(props, `"`+string(name)+`":{}`)
-	}
-	definition := []byte(`{"name":"wide","inputSchema":{"type":"object","properties":{` + strings.Join(props, ",") + `},"allOf":[{"properties":{"x":{}}}]}}`)
-	start := time.Now()
-	notes, err := ReviewDefinition("wide", definition)
-	if err != nil || len(notes) != 1 {
-		t.Fatalf("notes %q, %v", notes, err)
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("reviewing %d bytes took %v", len(definition), elapsed)
-	}
+		return []byte(`{"name":"wide","inputSchema":{"type":"object","properties":{` + strings.Join(props, ",") + `},"allOf":[{"properties":{"x":{}}}]}}`)
+	}, 4000, 1)
 }

@@ -374,8 +374,10 @@ func bulkMessage(q url.Values) string {
 	}
 	count := func(name string) int { n, _ := strconv.Atoi(q.Get(name)); return max(n, 0) }
 	msg := fmt.Sprintf("%s %d.", verb, count("n"))
-	if n := count("skipped"); n > 0 {
-		msg += fmt.Sprintf(" Skipped %d that were no longer waiting or that the approval rules leave to their change pages.", n)
+	if n := count("skipped"); n > 0 && verb == "Approved" {
+		msg += fmt.Sprintf(" Skipped %d that were no longer waiting, that cannot be approved (they can only be rejected), that were a second version of one tool, or that the approval rules leave to their change pages.", n)
+	} else if n > 0 {
+		msg += fmt.Sprintf(" Skipped %d that were no longer waiting.", n)
 	}
 	if n := count("left"); n > 0 {
 		msg += fmt.Sprintf(" Left %d flagged change(s) waiting, as they were not confirmed.", n)

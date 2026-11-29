@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // Definitions are refused where a member name another parser could read
@@ -36,6 +38,17 @@ func TestReviewDefinition(t *testing.T) {
 		{name: "nested properties differing only by case", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"o":{"type":"object","properties":{"k":{},"K":{}}}},"$defs":{"d":{"properties":{"ſ":{},"s":{}}}}}}`, notes: 1, note: "and 1 more"},
 		{name: "properties of the output differing only by case", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"path":{},"Path":{}}}}`},
 		{name: "control character in the unreviewed _meta", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object"},"_meta":{"note\u0000":1}}`},
+		{name: "case variants split across allOf branches", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"allOf":[{"properties":{"Path":{}}}]}}`, notes: 1, note: `declared in different subschemas for the object at "/inputSchema"`},
+		{name: "case variants in alternative branches", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","anyOf":[{"properties":{"path":{}}},{"properties":{"PATH":{}}}],"oneOf":[{"properties":{"mode":{}}},{"properties":{"Mode":{}}}]}}`, notes: 1, note: "and 1 more"},
+		{name: "inheritance through allOf and $ref", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","$defs":{"Base":{"type":"object","properties":{"path":{}}}},"allOf":[{"$ref":"#/$defs/Base"},{"properties":{"Path":{}}}]}}`, notes: 1, note: `"path", "Path"`},
+		{name: "a $ref beside properties", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","$ref":"#/$defs/a~1b%20c","properties":{"Path":{}},"$defs":{"a/b c":{"properties":{"path":{}}}}}}`, notes: 1},
+		{name: "a referenced group is counted once", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","$defs":{"B":{"properties":{"k":{},"K":{}}}},"allOf":[{"$ref":"#/$defs/B"}],"properties":{"x":{"$ref":"#/$defs/B"},"k":{}}}}`, notes: 1, note: `"/inputSchema/$defs/B/properties"`},
+		{name: "a name repeated across branches is no variant", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"allOf":[{"properties":{"path":{}}}]}}`},
+		// References to other documents, and chains of references, are not
+		// followed; the gateway still refuses a call holding both names.
+		{name: "an external reference", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"allOf":[{"$ref":"https://example.com/s.json#/properties"}]}}`},
+		{name: "a chain of references", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"$defs":{"A":{"$ref":"#/$defs/B"},"B":{"properties":{"Path":{}}}},"allOf":[{"$ref":"#/$defs/A"}]}}`},
+		{name: "output properties split across branches", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"path":{}},"allOf":[{"properties":{"Path":{}}}]}}`},
 	}
 	for _, c := range cases {
 		var definition []byte
@@ -70,6 +83,9 @@ func TestCompileRefusesUnapprovableTools(t *testing.T) {
 		// Drift review never approves a _meta, so only a set written by hand
 		// holds one, and gateways would send it to clients.
 		`"lookup": {"definition": {"name": "lookup", "inputSchema": {"type": "object"}, "_meta": {"note\u0000": 1}}}`,
+		// The refusal gives the reason, rather than reporting that the
+		// definition has no name.
+		`"lookup": {"definition": {"Name": "lookup", "inputSchema": {"type": "object"}}}`,
 	} {
 		tools := `{"p": {"upstream": "https://u.example/mcp", "tools": {` + entry + `}}}`
 		_, err := Compile(Inputs{Rules: []byte(""), Tools: []byte(tools), Instructions: []byte("{}"), Checks: []byte("[]")}, "v")
@@ -129,4 +145,82 @@ func TestReviewDefinitionNoteStaysSmall(t *testing.T) {
 	if err != nil || len(notes) != 1 || !strings.Contains(notes[0], "and 999 more") || len(notes[0]) > len(definition) {
 		t.Fatalf("notes of %d bytes, %v", len(strings.Join(notes, "")), err)
 	}
+}
+
+// Many schemas can refer to one large definition. The names read from other
+// subschemas are limited by the definition's size, so the review stays
+// linear in it.
+func TestReviewDefinitionStaysLinearWithSharedReferences(t *testing.T) {
+	var props, refs []string
+	for i := range 3000 {
+		props = append(props, fmt.Sprintf(`"p%d":{}`, i))
+		refs = append(refs, fmt.Sprintf(`"r%d":{"$ref":"#/$defs/Big","properties":{"x":{}}}`, i))
+	}
+	definition := []byte(`{"name":"wide","inputSchema":{"type":"object","$defs":{"Big":{"properties":{` + strings.Join(props, ",") + `}}},"properties":{` + strings.Join(refs, ",") + `}}}`)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := ReviewDefinition("wide", definition); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 200*uint64(len(definition)) {
+		t.Errorf("reviewing %d bytes allocated %d bytes", len(definition), allocated)
+	}
+}
+
+// The policy guide's upgrade procedure for a tool refused for its
+// definition: keep the entry without its definition, leave checks that
+// expect a denial, and give checks that expect a permit a hypothetical tool
+// copying the entry's facts, tags and arguments.
+func TestUpgradeProcedureForARefusedDefinition(t *testing.T) {
+	const entry = `{"facts": {"readOnly": true}, "tags": ["reports"], "arguments": {"q": "string"}}`
+	compile := func(expect, hypothetical string) error {
+		tools := `{"governed": {"upstream": "https://u.example/mcp", "drift": {}, "tools": {"lookup": ` + entry + `}}}`
+		checks := `[{"caller": {"issuer": "i", "subject": "s"}, "proxy": "governed", "upstream": "https://u.example/mcp", "tool": "lookup", "arguments": {"q": "x"}` + hypothetical + `, "expect": "` + expect + `"}]`
+		rules := `permit (principal, action, resource) when { resource.reviewed.flags.contains({name: "readOnly", value: true}) && resource.reviewed.tags.contains("reports") && context.strings.contains({name: "q", value: "x"}) };`
+		_, err := Compile(Inputs{Rules: []byte(rules), Tools: []byte(tools), Instructions: []byte("{}"), Checks: []byte(checks)}, "v")
+		return err
+	}
+	if err := compile("policy_denied", ""); err != nil {
+		t.Errorf("a check expecting a denial: %v", err)
+	}
+	if err := compile("permitted", ""); err == nil || !strings.Contains(err.Error(), "unapproved_tool") {
+		t.Errorf("a check expecting a permit, unchanged: %v", err)
+	}
+	if err := compile("permitted", `, "hypotheticalTool": `+entry); err != nil {
+		t.Errorf("a check with a copy of the entry: %v", err)
+	}
+	if err := compile("permitted", `, "hypotheticalTool": {}`); err == nil || !strings.Contains(err.Error(), "expected permitted") {
+		t.Errorf("an empty hypothetical tool loses the facts rules read: %v", err)
+	}
+}
+
+// A schema with very many branches is reviewed in time linear in its size:
+// each branch is read once and costs part of the review's allowance.
+func TestReviewDefinitionStaysLinearWithManyBranches(t *testing.T) {
+	branches := strings.Repeat(`{"properties":{}},{"$ref":"#/$defs/E"},`, 50000)
+	definition := []byte(`{"name":"wide","inputSchema":{"type":"object","$defs":{"E":{"properties":{}}},"properties":{"path":{}},"allOf":[` + branches + `{"properties":{"Path":{}}}]}}`)
+	start := time.Now()
+	notes, err := ReviewDefinition("wide", definition)
+	if err != nil || len(notes) != 1 {
+		t.Fatalf("notes %q, %v", notes, err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("reviewing %d bytes took %v", len(definition), elapsed)
+	}
+}
+
+// Reviews share nothing they write, so the dashboard can review several
+// definitions at once.
+func TestReviewDefinitionConcurrently(t *testing.T) {
+	definition := []byte(`{"name":"lookup","inputSchema":{"type":"object","allOf":[{"properties":{"path":{}}},{"properties":{"Path":{}}}],"anyOf":[{"$ref":"#/$defs/missing"}]}}`)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if notes, err := ReviewDefinition("lookup", definition); err != nil || len(notes) != 1 {
+				t.Errorf("notes %q, %v", notes, err)
+			}
+		})
+	}
+	wg.Wait()
 }

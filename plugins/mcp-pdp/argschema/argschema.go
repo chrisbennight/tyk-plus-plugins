@@ -145,7 +145,11 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 		c.warnings = append(c.warnings, Warning{Kind: Open, Reason: fmt.Sprintf("%d more parts of the schema are left open", n), More: n})
 	}
 	if n := c.dropped[Unfilled]; n > 0 {
-		c.warnings = append(c.warnings, Warning{Kind: Unfilled, Reason: fmt.Sprintf("%d more defaults are not filled in", n), More: n})
+		reason := fmt.Sprintf("%d more defaults are not filled in", n)
+		if m := c.droppedUndeclared; m > 0 {
+			reason += fmt.Sprintf(", %d of them only when undeclared arguments are refused (the default)", m)
+		}
+		c.warnings = append(c.warnings, Warning{Kind: Unfilled, Reason: reason, More: n})
 	}
 	return shape, c.warnings
 }
@@ -179,8 +183,11 @@ type compiler struct {
 	// depth counts the objects being read, one inside another, within the
 	// input schema or the reference target being compiled.
 	depth int
-	// dropped counts the warnings of each kind past maxWarnings.
-	dropped [2]int
+	// dropped counts the warnings of each kind past maxWarnings, and
+	// droppedUndeclared those of them about defaults holding undeclared
+	// members, which a tool opted out fills.
+	dropped           [2]int
+	droppedUndeclared int
 	// names holds the reference each reference object was made for, to name
 	// it in a warning.
 	names map[*object]string

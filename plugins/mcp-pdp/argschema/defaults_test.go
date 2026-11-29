@@ -387,3 +387,19 @@ func TestWarningsOfBothKindsAreCountedPastTheLimit(t *testing.T) {
 		t.Errorf("counted %d and %d, want 25 and 5", open, unfilled)
 	}
 }
+
+// Past the limit, the summary of defaults keeps the condition of those not
+// filled in only because undeclared arguments are refused.
+func TestTheSummaryKeepsTheOptOutCondition(t *testing.T) {
+	var props strings.Builder
+	for i := range maxWarnings {
+		fmt.Fprintf(&props, `"open%02d": {"anyOf": [{}]},`, i)
+	}
+	props.WriteString(`"mode": {"enum": ["fast"], "default": "slow"},`)
+	props.WriteString(`"o": {"type": "object", "properties": {"a": {}}, "default": {"a": 1, "b": 2}}`)
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {`+props.String()+`}}`), false)
+	last := warnings[len(warnings)-1]
+	if last.Kind != Unfilled || last.More != 2 || last.Reason != "2 more defaults are not filled in, 1 of them only when undeclared arguments are refused (the default)" {
+		t.Errorf("summary %+v", last)
+	}
+}

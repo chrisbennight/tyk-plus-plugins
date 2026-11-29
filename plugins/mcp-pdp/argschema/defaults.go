@@ -122,6 +122,9 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 		// opted out accepts. It runs last, so its warning, which says so, is
 		// given only when nothing else keeps the default from being filled.
 		if child := d.object.properties[d.name]; child != nil && (&Shape{root: child}).Undeclared(json.RawMessage(value)) != "" {
+			if len(c.warnings) >= maxWarnings {
+				c.droppedUndeclared++
+			}
 			c.warn(Unfilled, d.path, "its default holds members the schema does not declare, so it is not filled in when undeclared arguments are refused (the default)")
 			continue
 		}

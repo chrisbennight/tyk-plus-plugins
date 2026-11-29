@@ -242,29 +242,28 @@ func candidates(review *drift.Review, snapshot *policy.Snapshot, view policy.Dri
 				skip("it is no longer waiting")
 				continue
 			}
-			var definitionReview driftreview.DefinitionReview
+			if approve && driftreview.Current(review, view, proxy, it.Tool, it.Fingerprint) != nil {
+				// Only what gateways last saw the upstream declare, as on
+				// the change page. Checked first, as it reads no schema.
+				skip("it is not what gateways last saw the upstream declare")
+				continue
+			}
+			var warnings []driftreview.Flag
 			if approve {
 				// Only an approval needs the review, and it reads the whole
-				// definition.
-				definitionReview = driftreview.ReviewDefinition(it.Tool, entry.Definition)
+				// definition. Bulk approval shows the parts of the schema left
+				// open and the defaults not filled in, as the change page
+				// does, so they are not approved unseen. A rejection adds
+				// nothing to the policy, so it needs no such confirmation.
+				definitionReview := driftreview.ReviewDefinition(it.Tool, entry.Definition)
 				if why := refusalText(definitionReview.Refusal); why != "" {
 					skip("it cannot be approved: " + why)
 					continue
 				}
-			}
-			if approve && driftreview.Current(review, view, proxy, it.Tool, it.Fingerprint) != nil {
-				// Only what gateways last saw the upstream declare, as on
-				// the change page.
-				skip("it is not what gateways last saw the upstream declare")
-				continue
+				warnings = driftreview.WarningFlags(definitionReview.Warnings)
 			}
 			d.Definition = entry.Definition
-			c.Flags = driftreview.Flags(entry.Definition, "", driftreview.OtherTools(names, it.Tool))
-			// Bulk approval shows the parts of the schema left open and the
-			// defaults not filled in, as the change page does, so they are
-			// not approved unseen. A rejection adds nothing to the policy, so
-			// it needs no such confirmation.
-			c.Flags = append(c.Flags, driftreview.WarningFlags(definitionReview.Warnings)...)
+			c.Flags = append(driftreview.Flags(entry.Definition, "", driftreview.OtherTools(names, it.Tool)), warnings...)
 		}
 		if approve && max(len(d.Definition), len(d.Text)) > longDefinition {
 			// Long text must be opened in full on its change page before

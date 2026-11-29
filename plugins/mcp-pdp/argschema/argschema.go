@@ -36,6 +36,9 @@ import (
 	"github.com/go-json-experiment/json/jsontext"
 )
 
+// dictionaries are the keywords whose value maps names to schemas.
+var dictionaries = []string{"$defs", "definitions", "properties", "patternProperties", "dependentSchemas"}
+
 // composed are the keywords whose objects stay open: an object using one
 // may declare members in places this package does not read.
 var composed = []string{"allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas", "unevaluatedProperties", "$dynamicRef"}
@@ -55,6 +58,17 @@ type object struct {
 	properties map[string]*object
 	// accepted lists the declared members in name order.
 	accepted []string
+	// link, set on the object of a reference, is the object its target
+	// compiled to; Compile shortens every link to one step.
+	link *object
+}
+
+// target returns the object a reference's object stands for.
+func (o *object) target() *object {
+	if o.link != nil {
+		return o.link
+	}
+	return o
 }
 
 // Warning describes part of a schema the gateway leaves open because it
@@ -83,7 +97,24 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
 	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, decoded: map[string]map[string]jsontext.Value{}}
-	return &Shape{root: c.walk(root, "", true)}, c.warnings
+	shape := &Shape{root: c.walk(root, "", true)}
+	// Shorten every reference's link to the object it finally stands for,
+	// so checking a call follows at most one link. A chain of references
+	// that loops back on itself stands for nothing, and is left open.
+	for _, o := range c.refs {
+		end, steps := o, 0
+		for end.link != nil && steps <= len(c.refs) {
+			end, steps = end.link, steps+1
+		}
+		if end.link != nil {
+			o.link = &object{properties: map[string]*object{}}
+			continue
+		}
+		if end != o {
+			o.link = end
+		}
+	}
+	return shape, c.warnings
 }
 
 // Limits on a refusal message, so that a call cannot make the gateway build
@@ -143,27 +174,24 @@ func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool
 			c.warn(path, "the reference %q is not within this schema, so the object is left open", ref)
 			return nil
 		}
-		// A target that is itself only a reference is an alias: follow the
-		// chain to the schema it ends at, so every alias shares that schema's
-		// object, and no object is ever copied from one still being read.
-		target, ref, ok := c.final(ref)
 		if o, seen := c.refs[ref]; seen {
 			return o
 		}
 		// The object exists before its target is read, so a reference back
-		// to it from inside the target shares it. An object left open has no
-		// declared members and is not closed, so it refuses nothing.
+		// to it from inside the target shares it, and it links to what the
+		// target compiles to, which may itself be another reference's object.
+		// An object left open has no declared members and is not closed, so
+		// it refuses nothing.
 		o := &object{properties: map[string]*object{}}
 		c.refs[ref] = o
+		target, ok := c.resolve(ref)
 		if !ok {
 			c.warn(ref, "the reference does not name a schema this gateway can follow, so the object is left open")
 			return o
 		}
 		// A target's warnings name its place in the schema, once, rather
 		// than whichever argument reached it first.
-		if compiled := c.walk(target, ref, false); compiled != nil {
-			*o = *compiled
-		}
+		o.link = c.walk(target, ref, false)
 		return o
 	}
 	if _, ok := schema["patternProperties"]; ok {
@@ -203,33 +231,6 @@ func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool
 	return o
 }
 
-// final follows ref, and then any chain of schemas that hold only another
-// reference within this schema, to the schema the chain ends at. It returns
-// that schema and the reference naming it, or ok false when a step cannot be
-// followed or the chain loops.
-func (c *compiler) final(ref string) (target map[string]jsontext.Value, last string, ok bool) {
-	seen := map[string]bool{}
-	for {
-		if seen[ref] {
-			return nil, ref, false
-		}
-		seen[ref] = true
-		target, ok = c.resolve(ref)
-		if !ok {
-			return nil, ref, false
-		}
-		raw, isRef := target["$ref"]
-		if !isRef || len(target) != 1 {
-			return target, ref, true
-		}
-		var next string
-		if jsonv2.Unmarshal(raw, &next) != nil || !strings.HasPrefix(next, "#/") {
-			return target, ref, true
-		}
-		ref = next
-	}
-}
-
 // resolve follows a URI fragment holding a JSON Pointer (RFC 6901) from the
 // schema's root, through objects and arrays. It does not follow a pointer
 // whose path or target sets $id, since references there resolve against
@@ -242,6 +243,9 @@ func (c *compiler) resolve(ref string) (map[string]jsontext.Value, bool) {
 	current := jsontext.Value(nil)
 	object := c.root
 	prefix := ""
+	// dictionary is set while the pointer is inside a map of named schemas,
+	// such as $defs, whose keys are names rather than schema keywords.
+	dictionary := false
 	for _, token := range strings.Split(fragment[1:], "/") {
 		prefix += "/" + token
 		token = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
@@ -266,7 +270,10 @@ func (c *compiler) resolve(ref string) (map[string]jsontext.Value, bool) {
 			}
 			c.decoded[prefix] = next
 		}
-		if _, ok := next["$id"]; ok {
+		// A map entered through a keyword such as $defs maps names to
+		// schemas; a map entered through one of its names is a schema.
+		dictionary = !dictionary && slices.Contains(dictionaries, token)
+		if _, ok := next["$id"]; ok && !dictionary {
 			return nil, false
 		}
 		object = next
@@ -313,7 +320,7 @@ func (s *Shape) Undeclared(arguments json.RawMessage) string {
 	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
 		return ""
 	}
-	stack := []*frame{{object: s.root}}
+	stack := []*frame{{object: s.root.target()}}
 	var findings []string
 	for len(stack) > 0 {
 		top := stack[len(stack)-1]
@@ -344,7 +351,7 @@ func (s *Shape) Undeclared(arguments json.RawMessage) string {
 			if _, err := dec.ReadToken(); err != nil {
 				return ""
 			}
-			stack = append(stack, &frame{object: child, parent: top, name: name})
+			stack = append(stack, &frame{object: child.target(), parent: top, name: name})
 			continue
 		}
 		if dec.SkipValue() != nil {

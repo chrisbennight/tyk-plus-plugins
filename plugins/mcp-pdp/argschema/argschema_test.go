@@ -93,7 +93,7 @@ func TestComposedSchemasStayOpen(t *testing.T) {
 		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/A", "allOf": [{"properties": {"b": {}}}]}}, "$defs": {"A": {"properties": {"a": {}}}}}`, `{"o": {"b": 1}}`, `o: "allOf"`},
 		// A nested $id starts another schema resource.
 		{`{"type": "object", "properties": {"o": {"$id": "https://x.example/o", "properties": {"a": {}}}}}`, `{"o": {"c": 1}}`, `o: "$id"`},
-		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/A"}}, "$defs": {"A": {"$id": "https://x.example/a", "properties": {"a": {}}}}}`, `{"o": {"c": 1}}`, `can follow`},
+		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/A"}}, "$defs": {"A": {"$id": "https://x.example/a", "properties": {"a": {}}}}}`, `{"o": {"c": 1}}`, `#/$defs/A: `},
 		{`[]`, `{"c": 1}`, `not a JSON object`},
 	} {
 		shape, warnings := Compile([]byte(c.schema), false)
@@ -246,6 +246,44 @@ func TestReferenceAliasesShareTheirTarget(t *testing.T) {
 		t.Fatalf("warnings %v", warnings)
 	}
 	if got := shape.Undeclared([]byte(`{"x": {"a": {"a": {"z": 1}}}}`)); !strings.Contains(got, `in "x"."a"."a": "z".`) {
+		t.Errorf("got %q", got)
+	}
+}
+
+// A definition named "$id" in $defs is a name, not a schema resource, so
+// references through $defs still resolve.
+func TestDefinitionNamedID(t *testing.T) {
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {"o": {"$ref": "#/$defs/A"}},
+	  "$defs": {"$id": {"type": "string"}, "A": {"type": "object", "properties": {"k": {}}}}}`), false)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings %v", warnings)
+	}
+	if got := shape.Undeclared([]byte(`{"o": {"z": 1}}`)); !strings.Contains(got, `in "o": "z".`) {
+		t.Errorf("got %q", got)
+	}
+}
+
+// An alias carrying an annotation beside its reference, inside a recursive
+// schema, stands for its target too, so the branch it names is closed.
+func TestAnnotatedRecursiveAlias(t *testing.T) {
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {"x": {"$ref": "#/$defs/A"}},
+	  "$defs": {"A": {"$ref": "#/$defs/B", "description": "an alias"}, "B": {"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}}}}}`), false)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings %v", warnings)
+	}
+	for _, args := range []string{`{"x": {"z": 1}}`, `{"x": {"a": {"a": {"z": 1}}}}`} {
+		if got := shape.Undeclared([]byte(args)); !strings.Contains(got, `: "z".`) {
+			t.Errorf("%s: got %q", args, got)
+		}
+	}
+}
+
+// A chain of references that loops back on itself stands for no schema,
+// and is left open rather than looping.
+func TestReferenceLoopIsOpen(t *testing.T) {
+	shape, _ := Compile([]byte(`{"type": "object", "properties": {"x": {"$ref": "#/$defs/A"}},
+	  "$defs": {"A": {"$ref": "#/$defs/B"}, "B": {"$ref": "#/$defs/A"}}}`), false)
+	if got := shape.Undeclared([]byte(`{"x": {"z": 1}}`)); got != "" {
 		t.Errorf("got %q", got)
 	}
 }

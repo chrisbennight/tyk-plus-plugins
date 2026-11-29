@@ -67,6 +67,9 @@ func TestCompileRefusesUnapprovableTools(t *testing.T) {
 		`"codemode.search": {"definition": {"name": "codemode.search", "inputSchema": {"type": "object"}}}`,
 		`"codemode.search": {"facts": {"risk": "low"}}`,
 		`"lookup": {"definition": {"name": "lookup", "description": "a", "DESCRIPTION": "b", "inputSchema": {"type": "object"}}}`,
+		// Drift review never approves a _meta, so only a set written by hand
+		// holds one, and gateways would send it to clients.
+		`"lookup": {"definition": {"name": "lookup", "inputSchema": {"type": "object"}, "_meta": {"note\u0000": 1}}}`,
 	} {
 		tools := `{"p": {"upstream": "https://u.example/mcp", "tools": {` + entry + `}}}`
 		_, err := Compile(Inputs{Rules: []byte(""), Tools: []byte(tools), Instructions: []byte("{}"), Checks: []byte("[]")}, "v")

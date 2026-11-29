@@ -68,6 +68,22 @@ func Unapprovable(name string, definition []byte) error {
 	return refusal
 }
 
+// unapprovableApproved is Unapprovable for a definition a policy set already
+// approves. Approving through drift review leaves out the top-level _meta,
+// but a set written by hand may keep it, and gateways send it to clients, so
+// its member names are checked too.
+func unapprovableApproved(name string, definition []byte) error {
+	if err := Unapprovable(name, definition); err != nil || definition == nil {
+		return err
+	}
+	tool, _ := parse(definition)
+	r := &reviewer{}
+	if _, ok := tool.members["_meta"]; ok {
+		r.control(tool, "_meta")
+	}
+	return r.refusal
+}
+
 // ReviewDefinition returns a note when the definition's input schema
 // declares properties whose names differ only by letter case, naming the
 // first such group and counting the rest. Such properties are valid, as JSON

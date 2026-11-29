@@ -229,7 +229,7 @@ func Compile(in Inputs, version string) (*Snapshot, error) {
 			}
 			// The same check refuses the approval during review; a set written
 			// by hand must not get past it.
-			if err := Unapprovable(name, definition); err != nil {
+			if err := unapprovableApproved(name, definition); err != nil {
 				return nil, fmt.Errorf("tool %q for proxy %q: %w", name, proxy, err)
 			}
 		}

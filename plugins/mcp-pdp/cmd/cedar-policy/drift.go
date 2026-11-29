@@ -371,8 +371,8 @@ func driftApproveAll(out io.Writer, review *drift.Review, f driftFlags, now func
 		if !t.Latest {
 			continue
 		}
-		// A tool no review may approve stays waiting until the upstream
-		// changes it or a reviewer rejects it, so it does not hold up the rest.
+		// A tool no review may approve stays waiting until a reviewer
+		// rejects it, so it does not hold up the rest.
 		if err := policy.Unapprovable(t.Entry.Tool, t.Entry.Definition); err != nil {
 			fmt.Fprintf(out, "Skipped: %s: %s\n", driftreview.ShownName(t.Entry.Tool), driftreview.ShownName(err.Error()))
 			continue

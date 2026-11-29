@@ -1,0 +1,9 @@
+{
+  "name": "conformance-runner",
+  "private": true,
+  "description": "Runs the official MCP conformance suite through the gateway.",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/conformance": "0.2.0-alpha.12"
+  }
+}

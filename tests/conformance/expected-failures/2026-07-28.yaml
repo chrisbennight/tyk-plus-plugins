@@ -1,0 +1,18 @@
+# Known failures through the gateway on MCP 2026-07-28. Run directly against
+# the reference server, this revision passes every scored scenario.
+server:
+  # Tyk refuses an MCP-Protocol-Version header that is not a date with -32020
+  # "malformed MCP-Protocol-Version header" (Tyk 5.16,
+  # internal/mcp/ingress_validation.go), before it can answer with the
+  # UnsupportedProtocolVersionError the check expects. The scenario asks for
+  # "v999.0.0". An unknown version written as a date gets the expected error.
+  - server-stateless:sep-2575-server-unsupported-version-error
+  # As for 2025-11-25: Tyk accepts an Origin that matches the request's Host,
+  # which is what a browser sends after DNS rebinding. Every MCP request to the
+  # gateway still needs a key or token, which a rebinding page cannot supply.
+  - dns-rebinding-protection:localhost-host-rebinding-rejected
+  # The reference server itself accepts inputResponses that are not objects;
+  # it answers the same with or without the gateway. The suite grades this as
+  # a warning, which counts against the run once an expected-failures file is
+  # given.
+  - input-required-result-validate-input:sep-2322-validate-input-responses

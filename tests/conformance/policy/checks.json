@@ -1,0 +1,4 @@
+[
+  {"caller": {"issuer": "conformance", "subject": "suite"}, "proxy": "conformance", "upstream": "http://localhost:3000/mcp", "tool": "test_simple_text", "expect": "permitted"},
+  {"caller": {"issuer": "conformance", "subject": "someone-else"}, "proxy": "conformance", "upstream": "http://localhost:3000/mcp", "tool": "test_simple_text", "expect": "policy_denied"}
+]

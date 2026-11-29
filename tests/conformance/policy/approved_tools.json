@@ -1,0 +1,355 @@
+{
+  "conformance": {
+    "upstream": "http://localhost:3000/mcp",
+    "tools": {
+      "json_schema_2020_12_tool": {
+        "definition": {
+          "name": "json_schema_2020_12_tool",
+          "description": "Tool with JSON Schema 2020-12 features for conformance testing (SEP-1613)",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "$defs": {
+              "address": {
+                "$anchor": "addressDef",
+                "type": "object",
+                "properties": {
+                  "street": {
+                    "type": "string"
+                  },
+                  "city": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "address": {
+                "$ref": "#/$defs/address"
+              },
+              "contactMethod": {
+                "type": "string",
+                "enum": [
+                  "phone",
+                  "email"
+                ]
+              },
+              "phone": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              }
+            },
+            "allOf": [
+              {
+                "anyOf": [
+                  {
+                    "required": [
+                      "phone"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "email"
+                    ]
+                  }
+                ]
+              }
+            ],
+            "if": {
+              "properties": {
+                "contactMethod": {
+                  "const": "phone"
+                }
+              },
+              "required": [
+                "contactMethod"
+              ]
+            },
+            "then": {
+              "required": [
+                "phone"
+              ]
+            },
+            "else": {
+              "required": [
+                "email"
+              ]
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "test_audio_content": {
+        "definition": {
+          "name": "test_audio_content",
+          "description": "Tests audio content response",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_elicitation": {
+        "definition": {
+          "name": "test_elicitation",
+          "description": "Tests server-initiated elicitation (user input request)",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string",
+                "description": "The message to show the user"
+              }
+            },
+            "required": [
+              "message"
+            ]
+          }
+        }
+      },
+      "test_elicitation_sep1034_defaults": {
+        "definition": {
+          "name": "test_elicitation_sep1034_defaults",
+          "description": "Tests elicitation with default values per SEP-1034",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_elicitation_sep1330_enums": {
+        "definition": {
+          "name": "test_elicitation_sep1330_enums",
+          "description": "Tests elicitation with enum schema improvements per SEP-1330",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_embedded_resource": {
+        "definition": {
+          "name": "test_embedded_resource",
+          "description": "Tests embedded resource content response",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_error_handling": {
+        "definition": {
+          "name": "test_error_handling",
+          "description": "Tests error response handling",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_image_content": {
+        "definition": {
+          "name": "test_image_content",
+          "description": "Tests image content response",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_input_required_result_capabilities": {
+        "definition": {
+          "name": "test_input_required_result_capabilities",
+          "description": "MRTR: respects client capabilities in inputRequests",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_input_required_result_elicitation": {
+        "definition": {
+          "name": "test_input_required_result_elicitation",
+          "description": "MRTR: returns InputRequiredResult with elicitation request",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_input_required_result_list_roots": {
+        "definition": {
+          "name": "test_input_required_result_list_roots",
+          "description": "MRTR: returns InputRequiredResult with roots/list request",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_input_required_result_multi_round": {
+        "definition": {
+          "name": "test_input_required_result_multi_round",
+          "description": "MRTR: multi-round InputRequiredResult workflow",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_input_required_result_multiple_inputs": {
+        "definition": {
+          "name": "test_input_required_result_multiple_inputs",
+          "description": "MRTR: returns InputRequiredResult with multiple input requests",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_input_required_result_request_state": {
+        "definition": {
+          "name": "test_input_required_result_request_state",
+          "description": "MRTR: returns InputRequiredResult with requestState",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_input_required_result_sampling": {
+        "definition": {
+          "name": "test_input_required_result_sampling",
+          "description": "MRTR: returns InputRequiredResult with sampling request",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_input_required_result_tampered_state": {
+        "definition": {
+          "name": "test_input_required_result_tampered_state",
+          "description": "MRTR: HMAC-signed requestState integrity test",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_logging_tool": {
+        "definition": {
+          "name": "test_logging_tool",
+          "description": "Diagnostic logging validator tool",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_missing_capability": {
+        "definition": {
+          "name": "test_missing_capability",
+          "description": "Test tool requiring sampling",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_multiple_content_types": {
+        "definition": {
+          "name": "test_multiple_content_types",
+          "description": "Tests response with multiple content types (text, image, resource)",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_reconnection": {
+        "definition": {
+          "name": "test_reconnection",
+          "description": "Tests SSE stream disconnection and client reconnection (SEP-1699). Server will close the stream mid-call and send the result after client reconnects.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_sampling": {
+        "definition": {
+          "name": "test_sampling",
+          "description": "Tests server-initiated sampling (LLM completion request)",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "description": "The prompt to send to the LLM"
+              }
+            },
+            "required": [
+              "prompt"
+            ]
+          }
+        }
+      },
+      "test_simple_text": {
+        "definition": {
+          "name": "test_simple_text",
+          "description": "Tests simple text content response",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_streaming_elicitation": {
+        "definition": {
+          "name": "test_streaming_elicitation",
+          "description": "Diagnostic tool validating response progress streams",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_tool_with_logging": {
+        "definition": {
+          "name": "test_tool_with_logging",
+          "description": "Tests tool that emits log messages during execution",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_tool_with_progress": {
+        "definition": {
+          "name": "test_tool_with_progress",
+          "description": "Tests tool that reports progress notifications",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      "test_trigger_prompt_change": {},
+      "test_trigger_tool_change": {}
+    }
+  }
+}

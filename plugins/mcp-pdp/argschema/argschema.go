@@ -163,7 +163,7 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 		c.warnings = append(c.warnings, Warning{Kind: Unfilled, Reason: reason, More: n})
 	}
 	if n := c.dropped[Refusing]; n > 0 {
-		c.warnings = append(c.warnings, Warning{Kind: Refusing, Reason: fmt.Sprintf("%d more defaults refuse calls that leave them out", n), More: n})
+		c.warnings = append(c.warnings, Warning{Kind: Refusing, Reason: fmt.Sprintf("%d more defaults refuse calls of MCP 2026-07-28 or later that leave them out, under the %s header limits", n, limitsName()), More: n})
 	}
 	return shape, c.warnings
 }

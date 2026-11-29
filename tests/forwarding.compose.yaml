@@ -4,7 +4,12 @@
 # its trace context into MCP request bodies when tracing is on:
 #
 #   docker compose -f tests/forwarding.compose.yaml run --rm --build probe
+#   docker compose -f tests/forwarding.compose.yaml down
 #   TRACING_ENABLED=true docker compose -f tests/forwarding.compose.yaml run --rm --build probe
+#   docker compose -f tests/forwarding.compose.yaml down
+#
+# The gateway reads TRACING_ENABLED when it starts, so stop the stack between
+# runs; otherwise the second run reuses the first run's gateway.
 services:
   gateway:
     build:

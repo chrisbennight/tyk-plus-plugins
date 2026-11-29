@@ -30,7 +30,7 @@ Operators reach it through the gateway at `/extensions/admin/`.
 
 ## Flags
 
-Flags point a reviewer at text worth a closer look: instruction-like phrases, invisible or look-alike characters, references to files, web addresses or the proxy's other tools, very long text, and properties whose names differ only by letter case. They are hints only. They never approve or reject anything, and text without flags can still be harmful.
+Flags point a reviewer at text worth a closer look: instruction-like phrases, invisible or look-alike characters, references to files, web addresses or the proxy's other tools, very long text, and arguments whose names differ only by letter case. They are hints only. They never approve or reject anything, and text without flags can still be harmful.
 
 ## Decisions
 

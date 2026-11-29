@@ -2,6 +2,7 @@ package policy
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ func TestReviewDefinition(t *testing.T) {
 		name, tool, definition string
 		refused                string // part of the refusal, or "" when approvable
 		notes                  int
+		note                   string // part of the note, if any
 	}{
 		{name: "plain", tool: "lookup", definition: `{"name":"lookup","description":"d","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}`},
 		{name: "reserved name", tool: "codemode.search", definition: `{"name":"codemode.search","inputSchema":{"type":"object"}}`, refused: "reserved"},
@@ -31,7 +33,9 @@ func TestReviewDefinition(t *testing.T) {
 		{name: "case variants inside data", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","default":{"Type":1,"type":2},"examples":[{"Description":"x"}]},"_meta":{"Name":1}}`},
 		{name: "numbers of any size", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","maximum":1e400},"annotations":{"cost":1e400}}`},
 		{name: "properties differing only by case", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{},"Path":{},"other":{}}}}`, notes: 1},
-		{name: "nested properties differing only by case", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"o":{"type":"object","properties":{"k":{},"K":{}}}},"$defs":{"d":{"properties":{"ſ":{},"s":{}}}}}}`, notes: 2},
+		{name: "nested properties differing only by case", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"o":{"type":"object","properties":{"k":{},"K":{}}}},"$defs":{"d":{"properties":{"ſ":{},"s":{}}}}}}`, notes: 1, note: "and 1 more"},
+		{name: "properties of the output differing only by case", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"path":{},"Path":{}}}}`},
+		{name: "control character in the unreviewed _meta", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object"},"_meta":{"note\u0000":1}}`},
 	}
 	for _, c := range cases {
 		var definition []byte
@@ -46,6 +50,8 @@ func TestReviewDefinition(t *testing.T) {
 			t.Errorf("%s: got %v, want a refusal naming %s", c.name, err, c.refused)
 		case len(notes) != c.notes:
 			t.Errorf("%s: got notes %q, want %d", c.name, notes, c.notes)
+		case c.note != "" && !strings.Contains(notes[0], c.note):
+			t.Errorf("%s: got note %q, want it to say %q", c.name, notes[0], c.note)
 		}
 		if got := Unapprovable(c.tool, definition); (got == nil) != (c.refused == "") {
 			t.Errorf("%s: Unapprovable returned %v", c.name, got)
@@ -95,5 +101,21 @@ func TestReviewDefinitionIsLinearInNesting(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 200*uint64(len(definition)) {
 		t.Errorf("reviewing %d bytes allocated %d bytes", len(definition), allocated)
+	}
+}
+
+// However many groups of case-variant properties a definition declares, the
+// note describes one and counts the rest, so it is never larger than the
+// definition.
+func TestReviewDefinitionNoteStaysSmall(t *testing.T) {
+	deep := strings.Repeat(`{"type":"object","properties":{"`+strings.Repeat("n", 100)+`":`, 200)
+	var groups []string
+	for i := range 1000 {
+		groups = append(groups, fmt.Sprintf(`"a%d":{},"A%d":{}`, i, i))
+	}
+	definition := []byte(`{"name":"wide","inputSchema":` + deep + `{"type":"object","properties":{` + strings.Join(groups, ",") + `}}` + strings.Repeat("}}", 200) + `}`)
+	notes, err := ReviewDefinition("wide", definition)
+	if err != nil || len(notes) != 1 || !strings.Contains(notes[0], "and 999 more") || len(notes[0]) > len(definition) {
+		t.Fatalf("notes of %d bytes, %v", len(strings.Join(notes, "")), err)
 	}
 }

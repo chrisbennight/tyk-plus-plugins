@@ -68,12 +68,14 @@ func Unapprovable(name string, definition []byte) error {
 	return refusal
 }
 
-// ReviewDefinition describes each object
-// in the definition's schemas that declares properties whose names differ
-// only by letter case. Such properties are valid, as JSON Schema compares
-// names exactly, but the gateway refuses any call that sends more than one of
-// them, and an upstream that matches names regardless of case reads them as
-// one. It also returns Unapprovable's refusal, and then no notes.
+// ReviewDefinition returns a note when the definition's input schema
+// declares properties whose names differ only by letter case, naming the
+// first such group and counting the rest. Such properties are valid, as JSON
+// Schema compares names exactly, but the gateway refuses any call that sends
+// more than one of them, and an upstream that matches names regardless of
+// case reads them as one. It also returns Unapprovable's refusal, and then no
+// note. The top-level _meta is not part of a definition's fingerprint and is
+// never approved, so it is not checked.
 func ReviewDefinition(name string, definition []byte) ([]string, error) {
 	if strings.HasPrefix(name, toolcall.ReservedPrefix) {
 		return nil, fmt.Errorf("%w: names starting with %q are reserved for the gateway's own Code Mode tools on every proxy, so the gateway never lists or calls an upstream tool with one; the upstream must rename the tool", ErrUnapprovable, toolcall.ReservedPrefix)
@@ -90,14 +92,24 @@ func ReviewDefinition(name string, definition []byte) ([]string, error) {
 	if annotations := tool.member("annotations"); annotations.kind == '{' {
 		r.object(annotations, annotationNames)
 	}
-	for _, member := range []string{"inputSchema", "outputSchema"} {
-		r.schema(tool.member(member))
+	r.schema(tool.member("inputSchema"), true)
+	r.schema(tool.member("outputSchema"), false)
+	for _, member := range tool.names {
+		if member != "_meta" {
+			r.control(tool, member)
+		}
 	}
-	r.controls(tool)
 	if r.refusal != nil {
 		return nil, r.refusal
 	}
-	return r.notes, nil
+	if r.groups == 0 {
+		return nil, nil
+	}
+	note := r.first
+	if r.groups > 1 {
+		note += fmt.Sprintf(" (and %d more such group(s))", r.groups-1)
+	}
+	return []string{note}, nil
 }
 
 // node is one value of a definition, read once. Scalars keep only their kind,
@@ -187,11 +199,14 @@ func read(dec *jsontext.Decoder, parent *node, key string) (*node, error) {
 	return n, err
 }
 
-// reviewer collects the first refusal and every note while walking a
-// definition.
+// reviewer collects the first refusal, and the first group of properties
+// differing only by letter case with a count of all such groups, while
+// walking a definition. Keeping one description keeps the note no larger than
+// the definition.
 type reviewer struct {
 	refusal error
-	notes   []string
+	first   string
+	groups  int
 }
 
 // object refuses a member of obj whose name differs from one of known only by
@@ -207,19 +222,21 @@ func (r *reviewer) object(obj *node, known []string) {
 	}
 }
 
-// schema checks a schema's keywords and the schemas inside it.
-func (r *reviewer) schema(s *node) {
+// schema checks a schema's keywords and the schemas inside it. Property
+// names are compared only in the input schema, whose properties are the
+// arguments of a call.
+func (r *reviewer) schema(s *node, input bool) {
 	if s.kind != '{' {
 		// Boolean and missing schemas have no member names.
 		return
 	}
 	r.object(s, schemaKeywords)
 	for _, k := range oneSchema {
-		r.schema(s.member(k))
+		r.schema(s.member(k), input)
 	}
 	for _, k := range schemaArrays {
 		for _, sub := range s.member(k).items {
-			r.schema(sub)
+			r.schema(sub, input)
 		}
 	}
 	for _, k := range schemaMaps {
@@ -227,11 +244,11 @@ func (r *reviewer) schema(s *node) {
 		if m.kind != '{' {
 			continue
 		}
-		if k == "properties" {
+		if k == "properties" && input {
 			r.twins(m)
 		}
 		for _, name := range m.names {
-			r.schema(m.members[name])
+			r.schema(m.members[name], input)
 		}
 	}
 }
@@ -249,23 +266,33 @@ func (r *reviewer) twins(properties *node) {
 		groups[key] = append(groups[key], name)
 	}
 	for _, key := range order {
-		if g := groups[key]; len(g) > 1 {
+		g := groups[key]
+		if len(g) < 2 {
+			continue
+		}
+		if r.groups++; r.groups == 1 {
 			quoted := make([]string, len(g))
 			for i, name := range g {
 				quoted[i] = fmt.Sprintf("%q", name)
 			}
-			r.notes = append(r.notes, fmt.Sprintf("properties %s at %q differ only by letter case", strings.Join(quoted, ", "), properties.pointer()))
+			r.first = fmt.Sprintf("properties %s at %q differ only by letter case", strings.Join(quoted, ", "), properties.pointer())
 		}
 	}
+}
+
+// control refuses member of n, or any member name inside its value, that
+// holds a control character.
+func (r *reviewer) control(n *node, member string) {
+	if toolcall.HoldsControl(member) && r.refusal == nil {
+		r.refusal = fmt.Errorf("%w: the member %q at %q holds a control character, which some parsers drop or replace", ErrUnapprovable, member, n.pointer())
+	}
+	r.controls(n.members[member])
 }
 
 // controls refuses a member name holding a control character anywhere in n.
 func (r *reviewer) controls(n *node) {
 	for _, member := range n.names {
-		if toolcall.HoldsControl(member) && r.refusal == nil {
-			r.refusal = fmt.Errorf("%w: the member %q at %q holds a control character, which some parsers drop or replace", ErrUnapprovable, member, n.pointer())
-		}
-		r.controls(n.members[member])
+		r.control(n, member)
 	}
 	for _, item := range n.items {
 		r.controls(item)

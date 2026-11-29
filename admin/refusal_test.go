@@ -95,3 +95,16 @@ func TestRefusedToolsAreNotPromisedApproval(t *testing.T) {
 		t.Fatalf("change page:\n%s", page)
 	}
 }
+
+// A long refused definition is not described as one that can be approved
+// once it is opened.
+func TestLongRefusedDefinitionsAreNotPromisedApproval(t *testing.T) {
+	d := newDashboard(t)
+	long := `{"name":"codemode.search","description":"` + strings.Repeat("x", 3000) + `","inputSchema":{"type":"object"}}`
+	fp := d.queue("codemode.search", long)
+	cookie, _ := d.signIn(reviewer)
+	page := html.UnescapeString(body(t, d.get("/change?proxy=governed&tool=codemode.search&fp="+fp, cookie)))
+	if !strings.Contains(page, "Open the full definition") || strings.Contains(page, "before it can be approved") {
+		t.Fatalf("change page:\n%s", page)
+	}
+}

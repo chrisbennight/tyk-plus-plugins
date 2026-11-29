@@ -139,12 +139,12 @@
 </div>
 {{end}}
 {{if .TooLarge}}
-<p class="warning">This {{if .Instructions}}text{{else}}definition{{end}} is too large to review here. Review it with <code>cedar-policy drift show</code>, and approve it there if you accept it. It can be rejected here.</p>
+<p class="warning">This {{if .Instructions}}text{{else}}definition{{end}} is too large to review here. Review it with <code>cedar-policy drift show</code>{{if not .Refusal}}, and approve it there if you accept it{{end}}. It can be rejected here.</p>
 {{else if or .Full (not .Long)}}
 <h2>{{if .Instructions}}Full text{{else}}Full definition{{end}}</h2>
 <pre class="definition">{{.Definition}}</pre>
 {{else}}
-<p><a href="{{$.Base}}/change?proxy={{.Proxy}}{{if .Instructions}}&instructions=1{{else}}&tool={{.Tool}}{{end}}&fp={{.Fingerprint}}&full=1">Open the full {{if .Instructions}}text{{else}}definition{{end}}</a>. It is long, so it must be opened before it can be approved.</p>
+<p><a href="{{$.Base}}/change?proxy={{.Proxy}}{{if .Instructions}}&instructions=1{{else}}&tool={{.Tool}}{{end}}&fp={{.Fingerprint}}&full=1">Open the full {{if .Instructions}}text{{else}}definition{{end}}</a>.{{if not .Refusal}} It is long, so it must be opened before it can be approved.{{end}}</p>
 {{end}}
 {{if $.Reviewer}}
 <h2>Decision</h2>

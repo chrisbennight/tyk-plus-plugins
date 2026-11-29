@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"mime"
@@ -109,7 +110,11 @@ func CheckResponse(w http.ResponseWriter, res *http.Response, req *http.Request)
 		view, enforcing := state.Drift(proxy)
 		if !enforcing {
 			// The proxy left drift review while the reply was streaming; its
-			// remaining messages pass as they would for any other proxy.
+			// remaining messages pass as they would for any other proxy, where
+			// tool lists are still edited to hide reserved names.
+			if method == "tools/list" {
+				return editListMessage(message, codeModeListing(req, state, proxy, upstream), req, proxy)
+			}
 			return message
 		}
 		if view.Upstream() != upstream {
@@ -139,7 +144,7 @@ func CheckResponse(w http.ResponseWriter, res *http.Response, req *http.Request)
 		out := drift.FilterToolsList(message, view, limits, requestID(req), isVisible, func(tool, fingerprint string, approved bool, definition jsontext.Value) {
 			declared = append(declared, drift.Observation{Tool: tool, Fingerprint: fingerprint, Approved: approved})
 			if isCodeModeTool(tool) {
-				reportReserved(proxy)(tool)
+				reportHidden(proxy)(tool, false)
 			}
 			approvedFingerprint, _, _ := view.Approved(tool)
 			shared.Saw(proxy, upstream, tool, fingerprint, approved, receivedAt)
@@ -148,7 +153,7 @@ func CheckResponse(w http.ResponseWriter, res *http.Response, req *http.Request)
 			}
 		})
 		observed.RecordAt(drift.ObservedProxy(proxy, upstream), received, receivedAt, declared, limits.MaxUnapprovedPerProxy)
-		return codemode.EditList(out, codeModeListing(req, state, proxy, upstream), reportReserved(proxy))
+		return editListMessage(out, codeModeListing(req, state, proxy, upstream), req, proxy)
 	}
 	plainReceived, plainReceivedAt := observed.ReceivedAt()
 	// The reply now depends on the gateway's approvals as well as the
@@ -289,14 +294,26 @@ func editList(res *http.Response, req *http.Request) {
 		return
 	}
 	add := codeModeListing(req, current(), proxy, upstream)
-	edit := func(message []byte) []byte { return codemode.EditList(message, add, reportReserved(proxy)) }
 	res.Header.Del("ETag")
 	res.Header.Del("Last-Modified")
 	res.Header.Set("Cache-Control", "private, no-cache")
 	if mediaType, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type")); mediaType == "text/event-stream" {
+		// The reply that answers the request ends the stream, as under drift
+		// review, whether it is the upstream's list or the gateway's error
+		// for one it refuses, so nothing later can answer the request again.
+		// What the gateway sends is classified, by the rewriter's own rule
+		// for whether the request was answered.
+		var stream *drift.EventRewriter
+		stream = drift.NewEventRewriter(res.Body, maxReply, requestID(req), func(message []byte) []byte {
+			out := editListMessage(message, add, req, proxy)
+			if drift.Answers(out, requestID(req)) {
+				stream.End()
+			}
+			return out
+		})
 		// If drift review starts while the stream is open, it ends rather
 		// than deliver an unchecked list.
-		res.Body = drift.UntilReview(drift.NewEventRewriter(res.Body, maxReply, requestID(req), edit), func() bool { return underDriftReview(req) })
+		res.Body = drift.UntilReview(stream, func() bool { return underDriftReview(req) })
 		res.Header.Del("Content-Length")
 		res.ContentLength = -1
 		return
@@ -307,7 +324,20 @@ func editList(res *http.Response, req *http.Request) {
 		replaceBody(res, drift.Failed(requestID(req)))
 		return
 	}
-	replaceBody(res, edit(body))
+	replaceBody(res, editListMessage(body, add, req, proxy))
+}
+
+// editListMessage edits one message of a tools/list reply with
+// codemode.EditList. A message EditList cannot read one way only is not
+// passed on: it is answered with the gateway's error for the request, as drift
+// review answers a list it cannot check.
+func editListMessage(message []byte, add []json.RawMessage, req *http.Request, proxy string) []byte {
+	out, err := codemode.EditList(message, add, reportHidden(proxy))
+	if err != nil {
+		slog.Warn("Refused a tool list that could be read more than one way", "proxy", proxy, "error", err)
+		return drift.Failed(requestID(req))
+	}
+	return out
 }
 
 // requestID returns the ID rememberRequestID recorded, or nil.

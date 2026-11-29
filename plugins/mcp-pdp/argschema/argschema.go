@@ -71,9 +71,6 @@ type object struct {
 	// reached from the input schema through "properties" keys alone, to its
 	// Mcp-Param header.
 	headers map[string]string
-	// required, set on the object of a reference whose schema also lists
-	// "required", names the members never filled through it.
-	required map[string]bool
 }
 
 // target returns the object a reference's object stands for.
@@ -111,12 +108,10 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{},
+		annotated: holdsKey(root, "x-mcp-header")}
 	shape := &Shape{root: c.walk(root, "", "", true, true)}
 	c.shortenLinks()
-	for _, o := range c.requiring {
-		o.link = o.link.target()
-	}
 	shape.filling = c.checkDefaults(inputSchema)
 	if c.dropped > 0 {
 		c.warnings = append(c.warnings, Warning{Reason: fmt.Sprintf("%d more parts of the schema are left open", c.dropped)})
@@ -164,9 +159,13 @@ type compiler struct {
 	// refDefaults holds, by reference target as refs keys them, the JSON
 	// Pointer of the default each reference leads to, or "" for none.
 	refDefaults map[string]string
-	// requiring holds the objects of references whose schema also lists
-	// "required"; Compile points each at the object it stands for.
-	requiring []*object
+	// requiredBeside holds each reference whose schema also lists
+	// "required", with the names it lists. Those members are never filled
+	// in the object the reference names, wherever that object is used: the
+	// object is shared by every reference to it.
+	requiredBeside []requiredReference
+	// annotated is set when the input schema uses x-mcp-header anywhere.
+	annotated bool
 }
 
 // shortenLinks points every reference's object straight at the object it
@@ -244,13 +243,8 @@ func (c *compiler) walk(schema map[string]any, path, at string, plain, root bool
 	}
 	if raw, ok := schema["$ref"]; ok {
 		o := c.reference(schema, raw, path)
-		// "required" beside a reference applies to the same object, but the
-		// target's object is shared by every reference to it, so the
-		// members required here are kept on an object of this reference's
-		// own.
 		if names := requiredNames(schema); o != nil && len(names) > 0 {
-			o = &object{link: o, required: names}
-			c.requiring = append(c.requiring, o)
+			c.requiredBeside = append(c.requiredBeside, requiredReference{object: o, names: names})
 		}
 		return o
 	}
@@ -313,6 +307,35 @@ func (c *compiler) walk(schema map[string]any, path, at string, plain, root bool
 		}
 	}
 	return o
+}
+
+// holdsKey reports whether any object in a decoded JSON value has a member
+// named key, data included, so it errs toward true.
+func holdsKey(value any, key string) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		if _, ok := v[key]; ok {
+			return true
+		}
+		for _, member := range v {
+			if holdsKey(member, key) {
+				return true
+			}
+		}
+	case []any:
+		for _, element := range v {
+			if holdsKey(element, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// requiredReference is a reference whose schema also lists "required".
+type requiredReference struct {
+	object *object
+	names  map[string]bool
 }
 
 // requiredNames returns the members a schema lists as "required".

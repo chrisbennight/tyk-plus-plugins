@@ -88,7 +88,9 @@ func (s *Snapshot) Visible(who Caller, proxy, name string) bool {
 	if len(t.Arguments) == 0 {
 		// A tool whose arguments rules cannot read is always called with the
 		// same empty argument facts, so the call decision itself is exact.
-		outcome, _ := s.Decide(who, proxy, inv.Upstream, name, nil)
+		// Defaults are not filled: rules read none of them, and a call
+		// sending its own values may stay within limits its defaults exceed.
+		outcome, _ := s.DecideFilled(who, proxy, inv.Upstream, name, nil)
 		return outcome == "permitted"
 	}
 	principal, entities := callerEntity(who)

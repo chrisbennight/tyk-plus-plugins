@@ -75,17 +75,41 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 	if len(c.candidates) == 0 {
 		return false
 	}
+	if len(inputSchema) > maxCheckedSchemaBytes {
+		c.warn("", "the input schema is larger than this gateway checks defaults in, so no default is filled in")
+		return false
+	}
 	wanted := make([]string, len(c.candidates))
 	for i, d := range c.candidates {
 		wanted[i] = d.value
 	}
 	texts := defaultTexts(inputSchema, wanted)
 	checker := newDefaultChecker(inputSchema)
+	// A member listed in "required" beside a reference is never filled in
+	// the object the reference names.
+	required := map[*object]map[string]bool{}
+	for _, r := range c.requiredBeside {
+		target := r.object.target()
+		if required[target] == nil {
+			required[target] = map[string]bool{}
+		}
+		maps.Copy(required[target], r.names)
+	}
+	// budget bounds the bytes of defaults checked, since many members may
+	// share one default the schema writes once.
+	budget := checkBudget(len(inputSchema))
 	filling := false
 	for _, d := range c.candidates {
+		if required[d.object][d.name] {
+			continue
+		}
 		value, ok := texts[d.value]
 		if !ok {
 			c.warn(d.path, "its default cannot be read, so it is not filled in")
+			continue
+		}
+		if budget -= len(value); budget < 0 {
+			c.warn(d.path, "the schema has more defaults than this gateway checks, so it is not filled in")
 			continue
 		}
 		if reason := checker.check(d.at, value); reason != "" {
@@ -97,12 +121,40 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 			continue
 		}
 		fill := defaultValue{name: d.name, value: value}
-		collectHeaders(d.object, d.name, value, &fill.headers)
+		if !collectHeaders(d.object, d.name, value, c.annotated, &fill.headers) {
+			c.warn(d.path, "its default holds members of an object the gateway does not read, which may need headers, so it is not filled in")
+			continue
+		}
 		// Candidates are found in each object's name order.
 		d.object.defaults = append(d.object.defaults, fill)
 		filling = true
 	}
 	return filling
+}
+
+// maxCheckedSchemaBytes bounds the input schemas whose defaults are checked
+// and filled in. The validator reads a whole schema on its first check, in
+// time that grows faster than the schema, and tool schemas are a few
+// kilobytes.
+const maxCheckedSchemaBytes = 128 << 10
+
+// checkBudget returns how many bytes of defaults a schema of this size may
+// have checked: a few times its own size, so a schema that writes each
+// default once is always checked in full.
+func checkBudget(schemaBytes int) int {
+	return 4*schemaBytes + 64<<10
+}
+
+// pointerTokens splits a JSON Pointer (RFC 6901) into its decoded tokens.
+func pointerTokens(at string) []string {
+	if at == "" {
+		return nil
+	}
+	tokens := strings.Split(at[1:], "/")
+	for i, token := range tokens {
+		tokens[i] = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
+	}
+	return tokens
 }
 
 // pointerTrie holds JSON Pointers by their tokens.
@@ -120,8 +172,7 @@ func defaultTexts(schema []byte, wanted []string) map[string]jsontext.Value {
 	root := &pointerTrie{}
 	for _, at := range wanted {
 		node := root
-		tokens, _ := pointer("#" + at)
-		for _, token := range tokens {
+		for _, token := range pointerTokens(at) {
 			if node.children == nil {
 				node.children = map[string]*pointerTrie{}
 			}
@@ -284,25 +335,33 @@ const maxSafeInteger = 1<<53 - 1
 
 // collectHeaders appends the Mcp-Param headers carrying a member of o and
 // every annotated member inside its value, as a client writes them from the
-// call's body.
-func collectHeaders(o *object, name string, value jsontext.Value, headers *[]Header) {
+// call's body. When the schema uses x-mcp-header, it returns false for a
+// value holding members of an object the gateway does not read, whose
+// annotations it cannot know.
+func collectHeaders(o *object, name string, value jsontext.Value, annotated bool, headers *[]Header) bool {
 	if header, ok := o.headers[name]; ok {
 		if text, ok := headerValue(value); ok {
 			*headers = append(*headers, Header{Name: header, Value: text})
 		}
 	}
-	child := o.properties[name]
-	if child == nil || value.Kind() != '{' {
-		return
+	if value.Kind() != '{' {
+		return true
 	}
 	var members map[string]jsontext.Value
 	if jsonv2.Unmarshal(value, &members) != nil {
-		return
+		return false
+	}
+	child := o.properties[name]
+	if child == nil {
+		return !annotated || len(members) == 0
 	}
 	child = child.target()
 	for _, member := range slices.Sorted(maps.Keys(members)) {
-		collectHeaders(child, member, members[member], headers)
+		if !collectHeaders(child, member, members[member], annotated, headers) {
+			return false
+		}
 	}
+	return true
 }
 
 // headerValue writes a member's value as MCP 2026-07-28 writes it in an
@@ -385,8 +444,6 @@ func (s *Shape) Fill(arguments json.RawMessage) (json.RawMessage, []Filled, erro
 	}
 	type frame struct {
 		object *object
-		// required names the members a reference requires beside its target.
-		required map[string]bool
 		// path names the object, bounded as schemaPath bounds it, so naming
 		// each filled member takes the same work however deep it is.
 		path string
@@ -395,7 +452,7 @@ func (s *Shape) Fill(arguments json.RawMessage) (json.RawMessage, []Filled, erro
 		seen map[string]bool
 	}
 	open := func(o *object, path string) *frame {
-		f := &frame{object: o.target(), required: o.required, path: path}
+		f := &frame{object: o.target(), path: path}
 		if len(f.object.defaults) > 0 {
 			f.seen = map[string]bool{}
 		}
@@ -421,11 +478,15 @@ func (s *Shape) Fill(arguments json.RawMessage) (json.RawMessage, []Filled, erro
 		}
 		if tok.Kind() == '}' {
 			for _, d := range top.object.defaults {
-				if top.seen[d.name] || top.required[d.name] {
+				if top.seen[d.name] {
 					continue
 				}
 				if enc.WriteToken(jsontext.String(d.name)) != nil || enc.WriteValue(d.value) != nil {
 					return arguments, nil, nil
+				}
+				// Checked after each default, since one object may hold many.
+				if out.Len() > maxFilledBytes {
+					return arguments, nil, ErrTooLarge
 				}
 				filled = append(filled, Filled{Path: schemaPath(top.path, d.name), Headers: d.headers})
 			}

@@ -3,6 +3,7 @@ package argschema
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -206,19 +207,90 @@ func TestReferencedDefaults(t *testing.T) {
 }
 
 // "required" beside a reference applies to the object the reference names,
-// so a member it requires is never filled there, though the same target is
-// filled where nothing requires it.
+// which every reference to it shares, so a member required beside any
+// reference to it is never filled, even through a chain of references.
 func TestRequiredBesideReference(t *testing.T) {
 	const schema = `{"type": "object", "properties": {
-	  "strict": {"$ref": "#/$defs/O", "required": ["a"]}, "loose": {"$ref": "#/$defs/O"}},
-	  "$defs": {"O": {"type": "object", "properties": {"a": {"default": 1}, "b": {"default": 2}}}}}`
-	got, _, warnings := fill(t, schema, `{"strict": {}, "loose": {}}`)
-	if got != `{"strict":{"b":2},"loose":{"a":1,"b":2}}` || len(warnings) != 0 {
+	  "strict": {"$ref": "#/$defs/O", "required": ["a"]}, "loose": {"$ref": "#/$defs/O"}, "chained": {"$ref": "#/$defs/P"}},
+	  "$defs": {"O": {"type": "object", "properties": {"a": {"default": 1}, "b": {"default": 2}}},
+	    "P": {"$ref": "#/$defs/Q", "required": ["c"]}, "Q": {"type": "object", "properties": {"c": {"default": 3}, "d": {"default": 4}}}}}`
+	got, _, warnings := fill(t, schema, `{"strict": {}, "loose": {}, "chained": {}}`)
+	if got != `{"strict":{"b":2},"loose":{"b":2},"chained":{"d":4}}` || len(warnings) != 0 {
 		t.Errorf("got %s, warnings %v", got, warnings)
 	}
 	shape, _ := Compile([]byte(schema), false)
 	if got := shape.Undeclared(json.RawMessage(`{"strict": {"c": 1}}`)); !strings.Contains(got, `"c"`) {
 		t.Errorf("the reference's object is not checked: %q", got)
+	}
+}
+
+// A literal percent sign in a member's name is part of its name, not an
+// escape.
+func TestPercentInName(t *testing.T) {
+	got, _, warnings := fill(t, `{"type": "object", "properties": {"done%": {"type": "integer", "default": 5}, "a%2Fb": {"default": 1}}}`, `{}`)
+	if got != `{"a%2Fb":1,"done%":5}` || len(warnings) != 0 {
+		t.Errorf("got %s, warnings %v", got, warnings)
+	}
+}
+
+// A call naming many objects that each hold several large defaults is
+// refused once filling passes the bound.
+func TestManyLargeDefaultsAcrossObjects(t *testing.T) {
+	pad := strings.Repeat("x", 25<<10)
+	schema := `{"$ref": "#/$defs/N", "$defs": {"N": {"type": "object", "properties": {
+	  "a": {"type": "string", "default": "` + pad + `"}, "b": {"type": "string", "default": "` + pad + `"},
+	  "c": {"type": "string", "default": "` + pad + `"}, "d": {"type": "string", "default": "` + pad + `"},
+	  "o": {"$ref": "#/$defs/N"}}}}}`
+	shape, warnings := Compile([]byte(schema), false)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings %v", warnings)
+	}
+	args := strings.Repeat(`{"o": `, 20) + `{}` + strings.Repeat(`}`, 20)
+	if _, _, err := shape.Fill(json.RawMessage(args)); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// Checking defaults is bounded by the schema's size, however many members
+// share one default.
+func TestSharedDefaultCheckIsBounded(t *testing.T) {
+	var props strings.Builder
+	for i := range 2000 {
+		fmt.Fprintf(&props, `"p%d": {"$ref": "#/$defs/Big"},`, i)
+	}
+	schema := `{"type": "object", "properties": {` + props.String() + `"x": {}}, "$defs": {"Big": {"type": "string", "default": "` + strings.Repeat("x", 60<<10) + `"}}}`
+	start := time.Now()
+	_, warnings := Compile([]byte(schema), false)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("took %v", elapsed)
+	}
+	if !strings.Contains(fmt.Sprint(warnings), "more defaults than this gateway checks") {
+		t.Errorf("warnings %v", warnings)
+	}
+	// A larger schema has no default filled in, with one warning.
+	big := `{"type": "object", "properties": {"a": {"default": 1}, "pad": {"description": "` + strings.Repeat("x", maxCheckedSchemaBytes) + `"}}}`
+	got, _, warnings := fill(t, big, `{}`)
+	if got != `{}` || len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "larger than") {
+		t.Errorf("got %s, warnings %v", got, warnings)
+	}
+}
+
+// When a schema uses x-mcp-header, an object default holding members of an
+// object the gateway does not read is not filled, since they may need
+// headers; an empty one, or one in a schema without annotations, is.
+func TestObjectDefaultsThroughUnreadObjects(t *testing.T) {
+	const composed = `{"type": "object", "allOf": [{}], "properties": {"r": {"type": "string", "x-mcp-header": "R"}}}`
+	got, _, warnings := fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {"c": `+composed+`}, "default": {"c": {"r": "eu"}}}}}`, `{}`)
+	if got != `{}` || !strings.Contains(fmt.Sprint(warnings), "may need headers") {
+		t.Errorf("got %s, warnings %v", got, warnings)
+	}
+	got, _, _ = fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {"c": `+composed+`}, "default": {"c": {}}}}}`, `{}`)
+	if got != `{"o":{"c":{}}}` {
+		t.Errorf("empty: got %s", got)
+	}
+	got, _, _ = fill(t, `{"type": "object", "properties": {"m": {"type": "object", "default": {"k": "v"}}}}`, `{}`)
+	if got != `{"m":{"k":"v"}}` {
+		t.Errorf("no annotations: got %s", got)
 	}
 }
 

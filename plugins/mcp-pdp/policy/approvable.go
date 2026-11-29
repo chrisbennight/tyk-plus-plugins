@@ -149,11 +149,8 @@ type node struct {
 	// follows within the input schema.
 	ref   string
 	names []string
-	// folds caches the case-folded names, and stamp marks the schema
-	// whose review last read them, for twins.
-	folds []string
-	stamp int
-	// bytes caches size.
+	// folds and bytes cache what twins reads of an object's names.
+	folds   []string
 	bytes   int
 	members map[string]*node
 	items   []*node
@@ -254,16 +251,6 @@ type reviewer struct {
 	// stays linear in it even when many schemas refer to one large
 	// definition.
 	spare int
-	// Reused by twins for each schema.
-	sources     []*node
-	units       []int
-	keys, names []string
-	inUnit      map[string]bool
-	stamp       int
-	first       map[string]string
-	more        map[string][]string
-	count, most map[string]int
-	seen        map[string]bool
 }
 
 // object refuses a member of obj whose name differs from one of known only by
@@ -325,28 +312,29 @@ var composed = []string{"allOf", "anyOf", "oneOf"}
 // not checked against a nested "$id".
 func (r *reviewer) twins(s *node) {
 	own := s.member("properties")
-	// Each properties object is read once per schema, marked with this
-	// schema's stamp, and every source costs at least one unit of spare, so
-	// the work stays linear in the definition however it is composed.
-	r.stamp++
-	// units says whose review covers each source: 0 for this schema's own
+	// unit says whose review covers each source: 0 for this schema's own
 	// properties, and otherwise one number for its own reference target and
 	// one for each branch together with that branch's reference target, as
-	// the branch's own review compares those two.
-	sources, units := r.sources[:0], r.units[:0]
+	// the branch's own review compares those two. Every source but the
+	// schema's own is charged to the allowance.
+	type source struct {
+		p    *node
+		unit int
+	}
+	var sources []source
 	if own.kind == '{' {
-		// The shared none is never written, as reviews run concurrently.
-		own.stamp = r.stamp
-		sources, units = append(sources, own), append(units, 0)
+		sources = append(sources, source{own, 0})
 	}
 	add := func(sub *node, unit int) {
 		p := sub.member("properties")
-		if sub.kind != '{' || p.kind != '{' || p.stamp == r.stamp || p.size() > r.spare {
+		if sub.kind != '{' || p.kind != '{' || p == own || p.size() > r.spare {
 			return
 		}
-		p.stamp = r.stamp
+		if n := len(sources); n > 0 && sources[n-1].unit == unit && sources[n-1].p == p {
+			return
+		}
 		r.spare -= p.size()
-		sources, units = append(sources, p), append(units, unit)
+		sources = append(sources, source{p, unit})
 	}
 	unit := 1
 	add(r.resolve(s.member("$ref")), unit)
@@ -357,70 +345,54 @@ func (r *reviewer) twins(s *node) {
 			add(r.resolve(branch.member("$ref")), unit)
 		}
 	}
-	r.sources, r.units = sources, units
 	if len(sources) == 0 || (own.kind != '{' && len(sources) == 1) {
 		// A group within one branch or referenced schema is noted by that
 		// schema's own review.
 		return
 	}
-	// The maps are kept between schemas, so reading the same names again
-	// for each schema that refers to them allocates nothing new.
-	if r.first == nil {
-		r.first, r.more, r.count, r.most = map[string]string{}, map[string][]string{}, map[string]int{}, map[string]int{}
-		r.seen, r.inUnit = map[string]bool{}, map[string]bool{}
-	}
-	clear(r.first)
-	clear(r.more)
-	clear(r.most)
-	clear(r.seen)
+	// first and more hold each folded key's distinct names in the order
+	// read. most is, for each key, the largest group one unit other than
+	// this schema's own declares by itself, so that unit's review notes it.
+	// The maps hold only names read here, which the allowance bounds.
+	first, more := map[string]string{}, map[string][]string{}
+	most, count := map[string]int{}, map[string]int{}
+	seen, inUnit := map[string]bool{}, map[string]bool{}
 	var order []string
-	// most records, for each key, the largest group one unit other than
-	// this schema's own declares by itself; count and inUnit hold the unit
-	// being read, and keys and names what to reset after it.
-	keys, names := r.keys[:0], r.names[:0]
+	// A map keeps its size after its entries are deleted, so each unit gets
+	// new ones, and reading them costs only that unit's names.
 	flush := func() {
-		for _, key := range keys {
-			r.most[key] = max(r.most[key], r.count[key])
-			delete(r.count, key)
+		for key, n := range count {
+			most[key] = max(most[key], n)
 		}
-		for _, name := range names {
-			delete(r.inUnit, name)
-		}
-		keys, names = keys[:0], names[:0]
+		count, inUnit = map[string]int{}, map[string]bool{}
 	}
-	for i, p := range sources {
-		if i > 0 && units[i] != units[i-1] {
+	for i, src := range sources {
+		if i > 0 && src.unit != sources[i-1].unit {
 			flush()
 		}
-		for j, name := range p.names {
-			key := p.folded()[j]
-			if !r.seen[name] {
-				r.seen[name] = true
-				if _, ok := r.first[key]; !ok {
-					r.first[key] = name
+		for j, name := range src.p.names {
+			key := src.p.folded()[j]
+			if !seen[name] {
+				seen[name] = true
+				if _, ok := first[key]; !ok {
+					first[key] = name
 				} else {
-					if r.more[key] == nil {
+					if more[key] == nil {
 						order = append(order, key)
 					}
-					r.more[key] = append(r.more[key], name)
+					more[key] = append(more[key], name)
 				}
 			}
-			if units[i] != 0 && !r.inUnit[name] {
-				r.inUnit[name] = true
-				names = append(names, name)
-				if r.count[key] == 0 {
-					keys = append(keys, key)
-				}
-				r.count[key]++
+			if src.unit != 0 && !inUnit[name] {
+				inUnit[name] = true
+				count[key]++
 			}
 		}
 	}
 	flush()
-	r.keys, r.names = keys, names
 	for _, key := range order {
-		g := append([]string{r.first[key]}, r.more[key]...)
-		if r.most[key] == len(g) {
-			// That schema's own review notes the group.
+		g := append([]string{first[key]}, more[key]...)
+		if most[key] == len(g) {
 			continue
 		}
 		if r.groups++; r.groups == 1 {
@@ -498,6 +470,10 @@ func (r *reviewer) resolve(ref *node) *node {
 	}
 	n := r.root
 	for _, token := range strings.Split(pointer, "/")[1:] {
+		// "~" only starts the escapes "~0" and "~1".
+		if strings.Count(token, "~") != strings.Count(token, "~0")+strings.Count(token, "~1") {
+			return none
+		}
 		token = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
 		switch n.kind {
 		case '{':

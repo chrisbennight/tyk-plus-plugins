@@ -54,6 +54,7 @@ func TestReviewDefinition(t *testing.T) {
 		// JSON Pointer writes array indexes in their shortest form.
 		{name: "a reference by array index", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"$defs":{"L":[{"properties":{"Path":{}}}]},"allOf":[{"$ref":"#/$defs/L/0"}]}}`, notes: 1},
 		{name: "a reference by a padded index", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"$defs":{"L":[{"properties":{"Path":{}}}]},"allOf":[{"$ref":"#/$defs/L/00"},{"$ref":"#/$defs/L/+0"}]}}`},
+		{name: "an invalid escape in a reference", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"$defs":{"a~2b":{"properties":{"Path":{}}}},"allOf":[{"$ref":"#/$defs/a~2b"}]}}`},
 		{name: "output properties split across branches", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"path":{}},"allOf":[{"properties":{"Path":{}}}]}}`},
 	}
 	for _, c := range cases {
@@ -186,6 +187,35 @@ func TestReviewDefinitionCountsABranchGroupOnce(t *testing.T) {
 	notes, err := ReviewDefinition("lookup", definition)
 	if err != nil || len(notes) != 1 || strings.Contains(notes[0], "more") || !strings.Contains(notes[0], `"/inputSchema/allOf/0"`) {
 		t.Fatalf("notes %q, %v", notes, err)
+	}
+}
+
+// The schema's own reference and a branch's reference can name the same
+// target; a group split between that target and the branch is still counted
+// once, by the branch.
+func TestReviewDefinitionCountsASharedTargetGroupOnce(t *testing.T) {
+	definition := []byte(`{"name":"lookup","inputSchema":{"type":"object","$ref":"#/$defs/B","$defs":{"B":{"properties":{"k":{}}}},"allOf":[{"$ref":"#/$defs/B","properties":{"K":{}}}]}}`)
+	notes, err := ReviewDefinition("lookup", definition)
+	if err != nil || len(notes) != 1 || strings.Contains(notes[0], "more") {
+		t.Fatalf("notes %q, %v", notes, err)
+	}
+}
+
+// Comparing names for one wide schema does not make every later small
+// schema cost as much.
+func TestReviewDefinitionStaysLinearAfterAWideSchema(t *testing.T) {
+	var wide, small []string
+	for i := range 50000 {
+		wide = append(wide, fmt.Sprintf(`"w%d":{}`, i))
+		small = append(small, fmt.Sprintf(`"s%d":{"properties":{"a":{}},"allOf":[{"properties":{"b":{}}}]}`, i))
+	}
+	definition := []byte(`{"name":"wide","inputSchema":{"type":"object","properties":{` + strings.Join(wide, ",") + `},"allOf":[{"properties":{"x":{}}}],"$defs":{` + strings.Join(small, ",") + `}}}`)
+	start := time.Now()
+	if _, err := ReviewDefinition("wide", definition); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("reviewing %d bytes took %v", len(definition), elapsed)
 	}
 }
 

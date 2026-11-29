@@ -367,7 +367,7 @@ func TestBulkApprovalFlagsOpenSchemaParts(t *testing.T) {
 // skipped for that decision, including tools that can only be rejected.
 func TestBulkMessageNamesSkipReasons(t *testing.T) {
 	approved := bulkMessage(url.Values{"done": {"bulk-approved"}, "n": {"1"}, "skipped": {"2"}})
-	if !strings.Contains(approved, "Skipped 2 that were no longer waiting, that cannot be approved (they can only be rejected), that were a second version of one tool, or that the approval rules leave to their change pages.") {
+	if !strings.Contains(approved, "Skipped 2 that were no longer waiting, that cannot be approved (they can only be rejected), that were a second version of one tool or of the instructions, or that the approval rules leave to their change pages.") {
 		t.Errorf("after a bulk approval: %q", approved)
 	}
 	rejected := bulkMessage(url.Values{"done": {"bulk-rejected"}, "n": {"1"}, "skipped": {"1"}})

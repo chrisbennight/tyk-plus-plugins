@@ -611,10 +611,12 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, sess *session) {
 			return
 		}
 		d.Definition = entry.Definition
-		if why := refusal(tool, entry.Definition); d.Approve && why != "" {
+		if d.Approve {
 			// The change page offers no approval; this form was made by hand.
-			s.fail(w, sess, http.StatusBadRequest, why)
-			return
+			if why := refusal(tool, entry.Definition); why != "" {
+				s.fail(w, sess, http.StatusBadRequest, why)
+				return
+			}
 		}
 		if d.Approve {
 			// Gateways compare the approved definition with what the

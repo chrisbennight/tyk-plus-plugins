@@ -405,7 +405,7 @@ func TestTheSummaryKeepsTheOptOutCondition(t *testing.T) {
 	}
 }
 
-// A default whose Mcp-Param headers would pass the limits the gateway sends
+// A default whose Mcp-Param headers would pass the header limits in force
 // is still filled in, so rules decide on the value an upstream applying the
 // same default would use, and the reviewer is warned that a call leaving it
 // out is refused when it is forwarded. The limits in force when a schema is
@@ -415,9 +415,11 @@ func TestDefaultHeaderTooLong(t *testing.T) {
 		return `{"type": "object", "properties": {"region": {"type": "string", "x-mcp-header": "Region", "default": "` +
 			strings.Repeat("u", valueBytes) + `"}}}`
 	}
-	tooLong := func(warnings []Warning) bool {
+	// The warning names the limits it was checked against, and the calls
+	// that carry Mcp-Param headers.
+	tooLong := func(warnings []Warning, limits string) bool {
 		return len(warnings) == 1 && warnings[0].Path == "region" && warnings[0].Kind == Refusing &&
-			strings.Contains(warnings[0].Reason, "would pass the limits this gateway sends, so a call that leaves it out is refused")
+			warnings[0].Reason == "its default's Mcp-Param headers would pass the "+limits+" header limits, so a call of MCP 2026-07-28 or later that leaves it out is refused"
 	}
 	// "Mcp-Param-Region: " is 18 bytes of the line.
 	limit := DefaultHeaderLimits.Line - 18
@@ -425,7 +427,7 @@ func TestDefaultHeaderTooLong(t *testing.T) {
 		t.Errorf("a default at the limit: filled %v, warnings %v", filled, warnings)
 	}
 	got, filled, warnings := fill(t, schema(limit+1), `{}`)
-	if len(filled) != 1 || !tooLong(warnings) {
+	if len(filled) != 1 || !tooLong(warnings, "default") {
 		t.Errorf("a default over the limit: filled %v, warnings %v", filled, warnings)
 	}
 	// The call it is filled into carries headers the gateway refuses to send.
@@ -435,7 +437,7 @@ func TestDefaultHeaderTooLong(t *testing.T) {
 		t.Errorf("the filled call's headers fit: %v", headers)
 	}
 	withHeaderLimits(t, HeaderLimits{Line: 100})
-	if _, filled, warnings := fill(t, schema(83), `{}`); len(filled) != 1 || !tooLong(warnings) {
+	if _, filled, warnings := fill(t, schema(83), `{}`); len(filled) != 1 || !tooLong(warnings, "configured") {
 		t.Errorf("a lowered limit: filled %v, warnings %v", filled, warnings)
 	}
 	// An object default is checked against the total of the headers it
@@ -444,7 +446,23 @@ func TestDefaultHeaderTooLong(t *testing.T) {
 	_, filled, warnings = fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {
 	  "a": {"type": "string", "x-mcp-header": "A"}, "b": {"type": "string", "x-mcp-header": "B"}},
 	  "default": {"a": "`+strings.Repeat("u", 70)+`", "b": "`+strings.Repeat("u", 70)+`"}}}}`, `{}`)
-	if len(filled) != 1 || len(warnings) != 1 || warnings[0].Kind != Refusing || !strings.Contains(warnings[0].Reason, "would pass the limits") {
+	if len(filled) != 1 || len(warnings) != 1 || warnings[0].Kind != Refusing || !strings.Contains(warnings[0].Reason, "would pass the configured header limits") {
 		t.Errorf("an object default over the total: filled %v, warnings %v", filled, warnings)
+	}
+}
+
+// Past the limit, the summary of defaults that refuse calls names the same
+// limits and calls as each warning.
+func TestTheRefusingSummaryNamesItsLimits(t *testing.T) {
+	var props strings.Builder
+	for i := range maxWarnings {
+		fmt.Fprintf(&props, `"open%02d": {"anyOf": [{}]},`, i)
+	}
+	props.WriteString(`"region": {"type": "string", "x-mcp-header": "Region", "default": "` + strings.Repeat("u", DefaultHeaderLimits.Line) + `"}`)
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {`+props.String()+`}}`), false)
+	last := warnings[len(warnings)-1]
+	if last.Kind != Refusing || last.More != 1 ||
+		last.Reason != "1 more defaults refuse calls of MCP 2026-07-28 or later that leave them out, under the default header limits" {
+		t.Errorf("summary %+v", last)
 	}
 }

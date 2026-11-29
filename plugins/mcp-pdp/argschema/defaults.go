@@ -131,7 +131,7 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 			continue
 		}
 		if tooLong {
-			c.warn(Refusing, d.path, "its default's Mcp-Param headers would pass the limits this gateway sends, so a call that leaves it out is refused")
+			c.warn(Refusing, d.path, "its default's Mcp-Param headers would pass the %s header limits, so a call of MCP 2026-07-28 or later that leaves it out is refused", limitsName())
 		}
 		// Candidates are found in each object's name order.
 		d.object.defaults = append(d.object.defaults, defaultValue{name: d.name, value: value})

@@ -71,6 +71,17 @@ func SetHeaderLimits(l HeaderLimits) {
 	headerLimits.Store(&l)
 }
 
+// limitsName says which header limits are in force, for warnings: the
+// dashboard and cedar-policy always compile with the defaults, as they do
+// not know which gateway's limits apply, and a gateway with its own limits
+// compiles with those.
+func limitsName() string {
+	if CurrentHeaderLimits() == DefaultHeaderLimits {
+		return "default"
+	}
+	return "configured"
+}
+
 // CurrentHeaderLimits returns the limits in force.
 func CurrentHeaderLimits() HeaderLimits {
 	if l := headerLimits.Load(); l != nil {

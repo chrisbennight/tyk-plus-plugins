@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/go-json-experiment/json/jsontext"
+
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
 )
 
 // Flag is an advisory note about a definition or instructions under
@@ -33,7 +35,8 @@ var (
 
 // Flags returns the advisory flags of a tool definition or of instructions:
 // instruction-like phrases, invisible or look-alike characters, references
-// to other tools, files or web addresses, and very long text. Every string in
+// to other tools, files or web addresses, very long text, and properties
+// whose names differ only by letter case. Every string in
 // a definition is checked, including member names. tools names the proxy's
 // other tools, whose mention is a reference.
 func Flags(content jsontext.Value, text string, tools []string) []Flag {
@@ -71,6 +74,12 @@ func Flags(content jsontext.Value, text string, tools []string) []Flag {
 	}
 	if len(all) > longText {
 		flags = append(flags, Flag{"long", "is very long"})
+	}
+	if len(content) > 0 {
+		notes, _ := policy.ReviewDefinition("", content)
+		for _, note := range notes {
+			flags = append(flags, Flag{"case", VisibleLine(note) + "; the gateway refuses any call that sends more than one of them, and an upstream that matches names regardless of case may read them as one"})
+		}
 	}
 	return flags
 }

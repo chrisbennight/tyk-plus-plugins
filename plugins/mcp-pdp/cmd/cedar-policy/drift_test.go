@@ -510,3 +510,39 @@ func TestAnApprovalSetsTheUndeclaredArgumentsOptOut(t *testing.T) {
 		}
 	}
 }
+
+// No review may approve an upstream tool under a reserved Code Mode name:
+// approving it by name is refused with the reason, approving all leaves it
+// waiting and adopts the rest, and rejecting it works.
+func TestReservedNamesAreNeverApproved(t *testing.T) {
+	r := newReviewWith(t, map[string]string{}, "")
+	start := time.Now()
+	lookup := `{"name":"lookup","description":"Find a record","inputSchema":{"type":"object"}}`
+	reserved := r.queue("codemode.search", `{"name":"codemode.search","inputSchema":{"type":"object"}}`, "one", start)
+	r.queue("lookup", lookup, "one", start)
+	if out, err := r.run("show", "-proxy", "governed", "-tool", "codemode.search", reserved); err != nil || !strings.Contains(out, "Cannot be approved:") {
+		t.Fatalf("show: %q, %v", out, err)
+	}
+	before := r.active().Version
+	if _, err := r.run("approve", "-proxy", "governed", "-tool", "codemode.search", reserved); !errors.Is(err, policy.ErrUnapprovable) || !strings.Contains(err.Error(), "rename") {
+		t.Fatalf("approving a reserved name: %v", err)
+	}
+	if r.active().Version != before {
+		t.Fatal("a refused approval changed the set")
+	}
+	out, err := r.run("approve-all", "-proxy", "governed")
+	if err == nil || !strings.Contains(out, "Skipped: codemode.search") || !strings.Contains(err.Error(), "1 change(s)") {
+		t.Fatalf("approve-all preview: %q, %v", out, err)
+	}
+	code := strings.Fields(err.Error()[strings.Index(err.Error(), "-confirm "):])[1]
+	if _, err := r.run("approve-all", "-proxy", "governed", "-confirm", code); err != nil {
+		t.Fatal(err)
+	}
+	view, _ := r.active().Drift("governed")
+	if _, _, ok := view.Approved("lookup"); !ok {
+		t.Fatal("approve-all did not adopt the approvable tool")
+	}
+	if _, err := r.run("reject", "-proxy", "governed", "-tool", "codemode.search", reserved); err != nil {
+		t.Fatalf("rejecting a reserved name: %v", err)
+	}
+}

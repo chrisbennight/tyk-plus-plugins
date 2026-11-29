@@ -239,10 +239,17 @@ func Compile(in Inputs, version string) (*Snapshot, error) {
 			}
 			// Every approved definition has a fingerprint, so drift review can
 			// compare it exactly. Any definition that loads has one.
+			var definition []byte
 			if t.Definition != nil {
 				if t.Definition.fingerprint, err = DefinitionFingerprint(t.Definition.raw); err != nil {
 					return nil, fmt.Errorf("tool %q for proxy %q: %w", name, proxy, err)
 				}
+				definition = t.Definition.raw
+			}
+			// The same check refuses the approval during review; a set written
+			// by hand must not get past it.
+			if err := unapprovableApproved(name, definition); err != nil {
+				return nil, fmt.Errorf("tool %q for proxy %q: %w", name, proxy, err)
 			}
 		}
 	}

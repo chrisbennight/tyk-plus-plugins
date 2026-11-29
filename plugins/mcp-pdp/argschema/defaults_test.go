@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -140,8 +139,8 @@ func TestFillIsBounded(t *testing.T) {
 }
 
 // A filled member annotated with x-mcp-header, reached through "properties"
-// keys alone, carries its Mcp-Param header, written as MCP 2026-07-28
-// requires.
+// keys alone, gets its Mcp-Param header from the filled-in call, written as
+// MCP 2026-07-28 requires. A default no header can carry is not filled.
 func TestFilledHeaders(t *testing.T) {
 	for _, c := range []struct{ value, header string }{
 		{`"us-west1"`, "us-west1"},
@@ -156,33 +155,26 @@ func TestFilledHeaders(t *testing.T) {
 		{`9007199254740992`, ""},
 	} {
 		schema := `{"type": "object", "properties": {"o": {"type": "object", "properties": {"v": {"x-mcp-header": "Region", "default": ` + c.value + `}}}}}`
-		_, filled, warnings := fill(t, schema, `{"o": {}}`)
-		if len(filled) != 1 || len(warnings) != 0 {
-			t.Fatalf("%s: filled %v, warnings %v", c.value, filled, warnings)
+		shape, warnings := Compile([]byte(schema), false)
+		got, filled, err := shape.Fill(json.RawMessage(`{"o": {}}`))
+		if c.header == "" {
+			if len(filled) != 0 || !strings.Contains(fmt.Sprint(warnings), "header cannot carry") {
+				t.Errorf("%s: filled %v, warnings %v", c.value, filled, warnings)
+			}
+			continue
 		}
-		var want []Header
-		if c.header != "" {
-			want = []Header{{Name: "Mcp-Param-Region", Value: c.header}}
-		}
-		if filled[0].Path != "o.v" || !slices.Equal(filled[0].Headers, want) {
-			t.Errorf("%s: got %+v, want %v", c.value, filled[0], want)
-		}
-	}
-	// Not through a reference, and not with a name that is not a header name.
-	for _, schema := range []string{
-		`{"type": "object", "properties": {"o": {"$ref": "#/$defs/O"}}, "$defs": {"O": {"type": "object", "properties": {"v": {"x-mcp-header": "Region", "default": "a"}}}}}`,
-		`{"type": "object", "properties": {"o": {"type": "object", "properties": {"v": {"x-mcp-header": "Re gion", "default": "a"}}}}}`,
-	} {
-		_, filled, _ := fill(t, schema, `{"o": {}}`)
-		if len(filled) != 1 || len(filled[0].Headers) != 0 {
-			t.Errorf("%s: filled %v", schema, filled)
+		headers, ok := shape.ParamHeaders(got)
+		if err != nil || len(filled) != 1 || len(warnings) != 0 || !ok || len(headers) != 1 ||
+			headers[0].Name != "Mcp-Param-Region" || headers[0].Value != c.header {
+			t.Errorf("%s: filled %v, warnings %v, headers %+v", c.value, filled, warnings, headers)
 		}
 	}
 	// An object default carries the headers of the annotated members it
 	// holds, since the upstream reads them from the body.
-	_, filled, _ := fill(t, `{"type": "object", "properties": {"o": {"type": "object", "properties": {"v": {"type": "string", "x-mcp-header": "Region"}, "n": {"type": "integer", "x-mcp-header": "N"}}, "default": {"v": "eu", "n": 3}}}}`, `{}`)
-	if want := []Header{{"Mcp-Param-N", "3"}, {"Mcp-Param-Region", "eu"}}; len(filled) != 1 || !slices.Equal(filled[0].Headers, want) {
-		t.Errorf("filled %+v, want headers %v", filled, want)
+	shape, _ := Compile([]byte(`{"type": "object", "properties": {"o": {"type": "object", "properties": {"v": {"type": "string", "x-mcp-header": "Region"}, "n": {"type": "integer", "x-mcp-header": "N"}}, "default": {"v": "eu", "n": 3}}}}`), false)
+	got, _, _ := shape.Fill(json.RawMessage(`{}`))
+	if headers, _ := shape.ParamHeaders(got); len(headers) != 2 || headers[0].Value != "eu" || headers[1].Value != "3" {
+		t.Errorf("headers %+v", headers)
 	}
 }
 

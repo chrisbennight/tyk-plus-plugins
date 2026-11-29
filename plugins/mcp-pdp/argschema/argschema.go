@@ -50,6 +50,9 @@ type Shape struct {
 	// filling is set when some object the gateway checks has a default to
 	// fill in.
 	filling bool
+	// headerNames are the canonical names of the Mcp-Param headers the
+	// schema declares, in name order.
+	headerNames []string
 }
 
 // object is one object of a tool's arguments that declares properties.
@@ -108,11 +111,12 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{},
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, headerNames: map[string]bool{},
 		annotated: holdsKey(root, "x-mcp-header")}
 	shape := &Shape{root: c.walk(root, "", "", true, true)}
 	c.shortenLinks()
 	shape.filling = c.checkDefaults(inputSchema)
+	shape.headerNames = slices.Sorted(maps.Keys(c.headerNames))
 	if c.dropped > 0 {
 		c.warnings = append(c.warnings, Warning{Reason: fmt.Sprintf("%d more parts of the schema are left open", c.dropped)})
 	}
@@ -166,6 +170,9 @@ type compiler struct {
 	requiredBeside []requiredReference
 	// annotated is set when the input schema uses x-mcp-header anywhere.
 	annotated bool
+	// headerNames holds the canonical names of the Mcp-Param headers
+	// declared through "properties" keys alone.
+	headerNames map[string]bool
 }
 
 // shortenLinks points every reference's object straight at the object it
@@ -295,7 +302,8 @@ func (c *compiler) walk(schema map[string]any, path, at string, plain, root bool
 			if o.headers == nil {
 				o.headers = map[string]string{}
 			}
-			o.headers[name] = "Mcp-Param-" + header
+			o.headers[name] = headerName(header)
+			c.headerNames[o.headers[name]] = true
 		}
 		if required[name] {
 			continue

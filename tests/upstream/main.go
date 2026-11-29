@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,6 +62,11 @@ func main() {
 	// header of a default it filled in.
 	var regionHeader atomic.Value
 	regionHeader.Store("")
+	// paramHeaders records the names of every Mcp-Param header of the last
+	// tools/call request, so tests can confirm which ones the gateway
+	// forwards.
+	var paramHeaders atomic.Value
+	paramHeaders.Store([]string{})
 	// The gateway's token exchange: this server also acts as the identity
 	// provider's token endpoint, and accepts only tokens it issued itself, so
 	// a caller's own credential is never accepted.
@@ -133,6 +139,14 @@ func main() {
 			if json.Unmarshal(body, &envelope) == nil && envelope.Method == "tools/call" {
 				lastCall.Store(string(body))
 				regionHeader.Store(strings.Join(r.Header.Values("Mcp-Param-Region"), ","))
+				names := []string{}
+				for name := range r.Header {
+					if strings.HasPrefix(name, "Mcp-Param-") {
+						names = append(names, name)
+					}
+				}
+				slices.Sort(names)
+				paramHeaders.Store(names)
 			}
 		}
 		if cutReply(w, r) {
@@ -141,7 +155,7 @@ func main() {
 		handler.ServeHTTP(w, r)
 	})
 	http.HandleFunc("/requests", func(w http.ResponseWriter, _ *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"requests": requests.Load(), "arguments": lastArgs.Load(), "protocolVersion": lastVersion.Load(), "lastCall": lastCall.Load(), "regionHeader": regionHeader.Load(),
+		json.NewEncoder(w).Encode(map[string]any{"requests": requests.Load(), "arguments": lastArgs.Load(), "protocolVersion": lastVersion.Load(), "lastCall": lastCall.Load(), "regionHeader": regionHeader.Load(), "paramHeaders": paramHeaders.Load(),
 			"exchanges": exchanges.Load(), "withIssuedToken": withIssuedToken.Load()})
 	})
 	log.Fatal(http.ListenAndServe(":8000", nil))

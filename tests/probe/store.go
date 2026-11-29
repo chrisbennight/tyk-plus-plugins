@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -269,12 +270,16 @@ func encodedCall(c *conn, cred credential, name, arguments, expected string) {
 	check(got == string(want), "%s: upstream received\n%s\nwant\n%s", sent, got, want)
 }
 
-// filledCall makes a tool call and checks that it reaches the upstream once
-// with received, the arguments after the gateway fills in approved defaults,
-// and, on the newer protocol, with header as its Mcp-Param-Region header.
-func filledCall(c *conn, cred credential, name string, arguments, received map[string]any, header string) {
+// filledCall makes a tool call, with the headers sent on the newer
+// protocol, and checks that it reaches the upstream once with received, the
+// arguments after the gateway fills in approved defaults, and, on the newer
+// protocol, with header as its only Mcp-Param header, Mcp-Param-Region.
+func filledCall(c *conn, cred credential, name string, arguments, received map[string]any, sent http.Header, header string) {
+	if c.version != newerProtocol {
+		sent = nil
+	}
 	before, _ := observed()
-	r := c.rpc(cred, "tools/call", map[string]any{"name": name, "arguments": arguments})
+	r := c.rpcWith(cred, "tools/call", map[string]any{"name": name, "arguments": arguments}, sent)
 	after, args := observed()
 	check(r.Status == http.StatusOK && r.Error == nil, "%s: expected success, got %v", name, r)
 	check(after == before+1, "%s: expected one dispatch, requests %d -> %d", name, before, after)
@@ -286,10 +291,27 @@ func filledCall(c *conn, cred credential, name string, arguments, received map[s
 	check(err == nil, "upstream: %v", err)
 	defer res.Body.Close()
 	var body struct {
-		RegionHeader string `json:"regionHeader"`
+		RegionHeader string   `json:"regionHeader"`
+		ParamHeaders []string `json:"paramHeaders"`
 	}
 	check(json.NewDecoder(res.Body).Decode(&body) == nil, "upstream reply")
 	check(body.RegionHeader == header, "%s: Mcp-Param-Region %q, want %q", name, body.RegionHeader, header)
+	want := []string{}
+	if header != "" {
+		want = []string{"Mcp-Param-Region"}
+	}
+	check(slices.Equal(body.ParamHeaders, want), "%s: upstream received Mcp-Param headers %v, want %v", name, body.ParamHeaders, want)
+}
+
+// headerRefused makes a tool call on the newer protocol with the Mcp-Param
+// headers sent, and checks that the gateway refuses it as MCP requires of a
+// header that does not match the body, without calling the upstream.
+func headerRefused(c *conn, cred credential, name string, arguments map[string]any, sent http.Header) {
+	before, _ := observed()
+	r := c.rpcWith(cred, "tools/call", map[string]any{"name": name, "arguments": arguments}, sent)
+	after, _ := observed()
+	check(r.Status == http.StatusBadRequest && r.Error != nil && r.Error.Code == -32020 && r.Error.Message == "Header mismatch" && after == before,
+		"%s %v %v: expected the header mismatch refusal with no dispatch, got %v (requests %d -> %d)", name, arguments, sent, r, before, after)
 }
 
 // lastCall returns the exact body of the last tools/call the upstream received.

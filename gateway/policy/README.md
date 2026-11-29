@@ -151,13 +151,25 @@ A call to an upstream tool that leaves out an optional argument with a `default`
 - A member the call sends, even as `null`, is kept. Arguments sent as `null` are decided and forwarded as they are, with nothing filled, and arguments that are neither an object nor `null` are refused, as before. Arguments left out are read as an empty object.
 - Nothing is filled inside a filled-in default, so a recursive schema cannot make filling endless.
 - A default is filled only when it is valid against its member's whole schema, following references within the schema, and, for an object, declares only members the gateway would accept from the caller. A default that is not, one under a `pattern` (an ECMA-262 regular expression, which this gateway does not evaluate), and one whose schema cannot be checked, such as a reference to another document, is not filled, and the review dashboard says why. JSON Schema only recommends that defaults be valid ([2020-12, section 9.2](https://json-schema.org/draft/2020-12/json-schema-validation#name-default)).
-- An object default holding members of an object the gateway does not read is not filled when the schema uses `x-mcp-header`, since those members may need headers the gateway cannot know.
+- When the schema uses `x-mcp-header`, a default is not filled if it holds an annotated value no header can carry, or members of an object the gateway does not read, which may need headers the gateway cannot know.
 - Defaults are checked only in input schemas of up to 128 KiB, and only up to a total size a few times the schema's own, so a schema cannot make checking them slow; past either limit, defaults are not filled, and the review dashboard says so.
 - A call whose arguments would exceed 1 MiB once defaults are filled in is refused with the reason `invalid_call`.
-- On calls of MCP 2026-07-28 and later, a filled-in member annotated with `x-mcp-header`, reached from the schema's top through `properties` keys alone, and any such member inside a filled-in object, is also sent as its `Mcp-Param-` header, encoded as the [specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) requires, since a server refuses a call whose body holds an annotated value without its header.
+- On calls of MCP 2026-07-28 and later, a filled-in member annotated with `x-mcp-header` is sent with its `Mcp-Param-` header, as every annotated value is (see [Mcp-Param headers](#mcp-param-headers)).
 - The decision log names the filled-in members in its `filled` field. Activation checks are decided with defaults filled in, as live calls are.
 
 An upstream that treats a missing argument differently from its declared default acts differently once the gateway fills it in. Review defaults as you would any argument a caller could send.
+
+### Mcp-Param headers
+
+From MCP 2026-07-28, a tool's `inputSchema` can mark a string, integer or boolean argument with `x-mcp-header`, and a client then sends its value in an `Mcp-Param-` header as well as in the body, so that intermediaries can route on it without reading the body ([SEP-2243](https://modelcontextprotocol.io/seps/2243-http-standardization), [transport](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)). Tyk checks `Mcp-Method` and `Mcp-Name` against the body itself ([Tyk](https://tyk.io/docs/ai-management/mcp-gateway/protocol-versions)); the plug-in checks `Mcp-Param-` headers for tools with an approved `definition`:
+
+- Rules decide on the body only, never on a header, as the specification requires of header values.
+- Once rules permit a call, its `Mcp-Param-` headers must be those a client writes for its body under the approved definition: one header for each annotated argument that is present and not `null`, carrying the same value, and none for an annotated argument that is missing or `null`. Annotations count only where the specification allows them, on arguments reached from the schema's top through `properties` keys alone.
+- Headers are read strictly. A value between the `=?base64?` and `?=` markers, which are case-sensitive, must be padded Base64 of valid UTF-8; any other value may hold only visible ASCII and spaces. Integers compare by value and must be written in plain decimal, so `42` matches a body's `42.0` but `+42` and `4.2e1` match nothing; strings and booleans compare exactly. A header sent twice, or longer than 8 KiB, never matches.
+- A call whose headers do not match, or whose annotated argument holds a value no header can carry, is refused with HTTP 400 and the JSON-RPC error `-32020`, `Header mismatch`, as the specification requires of a server, and logged with the reason `header_mismatch`. Headers are checked only once rules permit the call, so a caller the rules refuse gets the usual denial and learns nothing about the tool's headers.
+- The upstream receives `Mcp-Param-` headers written from the call the plug-in forwards, including any [defaults](#schema-defaults) it filled in. Headers the definition does not declare are dropped, since nothing checked them.
+- A tool without an approved `definition`, and calls of MCP 2025-11-25, keep their headers as the client sent them: the gateway cannot tell which arguments are annotated, and the upstream checks them itself.
+- [Code Mode](#code-mode) programs send no such headers with their calls to upstream tools; those calls get the headers written from the call, as any other.
 
 ### Input an upstream asks for
 
@@ -387,6 +399,10 @@ A declared `long` argument outside -(2^53-1) to 2^53-1 is now refused (see [Argu
 ### Upgrading to forwarded calls
 
 Permitted tool calls now reach the upstream as the gateway's own encoding (see [forwarded calls](#forwarded-calls)). Without Tyk's tracing, the call keeps every member and value the client sent; only whitespace and escaping change. With tracing on, the call is Tyk's rewrite, as described under [forwarded calls](#forwarded-calls). Names that differ only in letter case, or that hold a control character, are now refused in any object of a call to an upstream tool, where earlier builds checked only the top level, `params` and the top-level arguments; activation checks are decided the same way. A set whose activation checks send such arguments fails validation here, so run `cedar-policy show -store <store>` from the new image before upgrading, as for [the integer limit](#upgrading-to-the-integer-limit).
+
+### Upgrading to checked Mcp-Param headers
+
+Calls of MCP 2026-07-28 to a tool with an approved `definition` whose `inputSchema` uses `x-mcp-header` are now refused when their `Mcp-Param-` headers do not match the body (see [Mcp-Param headers](#mcp-param-headers)), and `Mcp-Param-` headers the definition does not declare are no longer forwarded. Clients built on the official MCP SDKs write these headers from the same schema; a client that writes them some other way, or an upstream that reads headers its definition does not declare, needs changing first. Activation checks carry no headers, so no set fails validation because of this.
 
 ### Upgrading to filled-in defaults
 

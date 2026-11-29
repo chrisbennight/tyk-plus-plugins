@@ -1,0 +1,41 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Forwarding test",
+    "version": "1.0"
+  },
+  "paths": {},
+  "x-tyk-api-gateway": {
+    "info": {
+      "id": "forwarding",
+      "orgId": "default",
+      "name": "Forwarding test",
+      "state": {
+        "active": true
+      }
+    },
+    "server": {
+      "listenPath": {
+        "value": "/forwarding/",
+        "strip": true
+      }
+    },
+    "upstream": {
+      "url": "http://echo:8000/mcp"
+    },
+    "middleware": {
+      "global": {
+        "pluginConfig": {
+          "driver": "goplugin"
+        },
+        "postPlugins": [
+          {
+            "enabled": true,
+            "functionName": "Rewrite",
+            "path": "/opt/tyk-gateway/middleware/forwarding.so"
+          }
+        ]
+      }
+    }
+  }
+}

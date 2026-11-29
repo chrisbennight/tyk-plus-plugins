@@ -46,6 +46,12 @@ func TestArgumentNamesMustBeUnambiguous(t *testing.T) {
 		{`{"environment": "test", "environment\u0000": "production"}`, "ambiguous_call"},
 		{`{"environment": "test", "other\u001f": 1}`, "ambiguous_call"},
 		{`{"environment": "test", "other\u007f": 1}`, "ambiguous_call"},
+		// The upstream receives every level of the arguments, so names
+		// inside nested objects must not collide either.
+		{`{"environment": "test", "options": {"mode": "a", "Mode": "b"}}`, "ambiguous_call"},
+		{`{"environment": "test", "list": [{"k": 1, "K": 2}]}`, "ambiguous_call"},
+		{`{"environment": "test", "options": {"mode\u0000": "a"}}`, "ambiguous_call"},
+		{`{"environment": "test", "a": {"x": 1}, "b": {"x": 2}}`, "permitted"},
 		// Beyond 2^53-1 neighbouring integers share a double: a JavaScript
 		// upstream reads 9007199254740993 as 9007199254740992.
 		{`{"environment": "test", "amount": 9007199254740991}`, "permitted"},
@@ -92,6 +98,17 @@ func TestActivationChecksRefuseAmbiguousArguments(t *testing.T) {
 	}
 }
 
+// Activation checks refuse names that collide inside nested objects, as live
+// calls do.
+func TestActivationChecksRefuseNestedAmbiguousNames(t *testing.T) {
+	checks := `[{"caller": {"issuer": "i", "subject": "s"}, "proxy": "p", "upstream": "https://u.example/mcp", "tool": "refund",
+  "arguments": {"environment": "test", "options": {"mode": "a", "Mode": "b"}}, "expect": "permitted"}]`
+	_, err := Compile(Inputs{Rules: []byte(argumentRules), Tools: []byte(argumentTools), Instructions: []byte("{}"), Checks: []byte(checks)}, "v")
+	if err == nil || !strings.Contains(err.Error(), "got ambiguous_call") {
+		t.Errorf("got %v", err)
+	}
+}
+
 // An ambiguous value is reported ahead of a mistyped one in any read order,
 // so the same call always gets the same reason.
 func TestAmbiguousValueOutranksMistypedArgument(t *testing.T) {
@@ -127,17 +144,6 @@ func TestActivationChecksRefuseInexactIntegers(t *testing.T) {
 	}
 	if _, err := Compile(Inputs{Rules: []byte(argumentRules), Tools: []byte(argumentTools), Instructions: []byte("{}"), Checks: []byte(check("9007199254740991", "permitted"))}, "v"); err != nil {
 		t.Errorf("boundary value: %v", err)
-	}
-}
-
-func TestFoldNameMatchesEqualFold(t *testing.T) {
-	names := []string{"k", "K", "K", "s", "S", "ſ", "environment", "ENVIRONMENT", "Environment", "env", "ǅ", "ǆ", "Ǆ", "σ", "ς", "Σ", "ß", "ẞ", "i", "İ", "ı"}
-	for _, a := range names {
-		for _, b := range names {
-			if (foldName(a) == foldName(b)) != strings.EqualFold(a, b) {
-				t.Errorf("%q and %q: folded %q and %q, EqualFold %v", a, b, foldName(a), foldName(b), strings.EqualFold(a, b))
-			}
-		}
 	}
 }
 

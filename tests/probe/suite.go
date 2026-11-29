@@ -231,6 +231,15 @@ permit (principal, action, resource) when {
 	refusedUnreadable(c, k.guest, "tools/list", "", "Request denied")
 	refusedUnreadable(c, k.guest, "tools/call", "change", "Tool call denied")
 	call(c, k.guest, "change", args("count", 3), "updated")
+	// The upstream receives the call as the gateway read it, not the client's
+	// bytes: whitespace dropped and escapes written the shortest way, so no
+	// parser can read it differently. Names that differ only by letter case
+	// would survive that as separate members, so they are refused at every
+	// level, in members the gateway never reads as well as in arguments.
+	encodedCall(c, k.guest, "change", `{ "\u0063ount" :  3 }`, "updated")
+	call(c, k.guest, "change", args("count", 3, "options", map[string]any{"mode": "a", "Mode": "b"}))
+	call(c, k.guest, "change", args("count", 3, "options", map[string]any{"mode\u0000": "a"}))
+	refusedRequest(c, k.guest, "change", map[string]any{"params": withParams("task", map[string]any{"ttl": 1, "TTL": 2})}, true)
 	// Cedar reads a declared integer exactly, but a JavaScript upstream reads
 	// 9007199254740993 as 9007199254740992. A declared integer beyond 2^53-1 is
 	// refused even where a rule permits it; the largest exact integer is not.

@@ -65,7 +65,7 @@ var (
 // case or drop control characters, and could read such a member in place of
 // the one the reviewer read.
 func Unapprovable(name string, definition []byte) error {
-	_, refusal := ReviewDefinition(name, definition)
+	_, refusal := review(name, definition, false)
 	return refusal
 }
 
@@ -94,6 +94,12 @@ func unapprovableApproved(name string, definition []byte) error {
 // note. The top-level _meta is not part of a definition's fingerprint and is
 // never approved, so it is not checked.
 func ReviewDefinition(name string, definition []byte) ([]string, error) {
+	return review(name, definition, true)
+}
+
+// review is ReviewDefinition. Without notes it only looks for a refusal, as
+// compiling a policy set needs, and skips comparing property names.
+func review(name string, definition []byte, notes bool) ([]string, error) {
 	if strings.HasPrefix(name, toolcall.ReservedPrefix) {
 		return nil, fmt.Errorf("%w: names starting with %q are reserved for the gateway's own Code Mode tools on every proxy, so the gateway never lists or calls an upstream tool with one; the upstream must rename the tool", ErrUnapprovable, toolcall.ReservedPrefix)
 	}
@@ -104,7 +110,10 @@ func ReviewDefinition(name string, definition []byte) ([]string, error) {
 	if err != nil || tool.kind != '{' {
 		return nil, fmt.Errorf("%w: the definition is not a JSON object with unique member names", ErrUnapprovable)
 	}
-	r := &reviewer{root: tool.member("inputSchema"), spare: len(definition)}
+	r := &reviewer{notes: notes, root: none, spare: len(definition)}
+	if root := tool.member("inputSchema"); notes && !nestedID(root) {
+		r.root = root
+	}
 	r.object(tool, toolMembers)
 	if annotations := tool.member("annotations"); annotations.kind == '{' {
 		r.object(annotations, annotationNames)
@@ -231,14 +240,17 @@ func read(dec *jsontext.Decoder, parent *node, key string) (*node, error) {
 // walking a definition. Keeping one description keeps the note no larger than
 // the definition.
 type reviewer struct {
+	notes   bool
 	refusal error
 	note    string
 	groups  int
-	// root is the input schema, against which "$ref" values are resolved.
+	// root is the input schema, against which "$ref" values are resolved,
+	// or none when references are not followed.
 	root *node
-	// spare is how many more property names twins may read from other
-	// subschemas. It starts at the definition's size, so the review stays
-	// linear in it even when many schemas refer to one large definition.
+	// spare is how many more bytes of property names twins may read from
+	// other subschemas. It starts at the definition's size, so the review
+	// stays linear in it even when many schemas refer to one large
+	// definition.
 	spare int
 	// Reused by twins for each schema.
 	sources     []*node
@@ -246,6 +258,7 @@ type reviewer struct {
 	first       map[string]string
 	more        map[string][]string
 	count, most map[string]int
+	seen        map[string]bool
 }
 
 // object refuses a member of obj whose name differs from one of known only by
@@ -270,7 +283,7 @@ func (r *reviewer) schema(s *node, input bool) {
 		return
 	}
 	r.object(s, schemaKeywords)
-	if input {
+	if input && r.notes {
 		r.twins(s)
 	}
 	for _, k := range oneSchema {
@@ -319,11 +332,11 @@ func (r *reviewer) twins(s *node) {
 	}
 	add := func(sub *node) {
 		p := sub.member("properties")
-		if sub.kind != '{' || p.kind != '{' || p.stamp == r.stamp || len(p.names) >= r.spare {
+		if sub.kind != '{' || p.kind != '{' || p.stamp == r.stamp || p.size() > r.spare {
 			return
 		}
 		p.stamp = r.stamp
-		r.spare -= len(p.names) + 1
+		r.spare -= p.size()
 		sources = append(sources, p)
 	}
 	add(r.resolve(s.member("$ref")))
@@ -342,24 +355,26 @@ func (r *reviewer) twins(s *node) {
 	// The maps are kept between schemas, so reading the same names again
 	// for each schema that refers to them allocates nothing new.
 	if r.first == nil {
-		r.first, r.more, r.count, r.most = map[string]string{}, map[string][]string{}, map[string]int{}, map[string]int{}
+		r.first, r.more, r.count, r.most, r.seen = map[string]string{}, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]bool{}
 	}
 	clear(r.first)
 	clear(r.more)
 	clear(r.most)
+	clear(r.seen)
 	var order []string
 	for _, p := range sources {
 		for j, name := range p.names {
 			key := p.folded()[j]
-			first, seen := r.first[key]
-			switch {
-			case !seen:
-				r.first[key] = name
-			case name != first && !slices.Contains(r.more[key], name):
-				if r.more[key] == nil {
-					order = append(order, key)
+			if !r.seen[name] {
+				r.seen[name] = true
+				if _, ok := r.first[key]; !ok {
+					r.first[key] = name
+				} else {
+					if r.more[key] == nil {
+						order = append(order, key)
+					}
+					r.more[key] = append(r.more[key], name)
 				}
-				r.more[key] = append(r.more[key], name)
 			}
 			if p != own {
 				r.count[key]++
@@ -396,6 +411,37 @@ func (r *reviewer) twins(s *node) {
 			}
 		}
 	}
+}
+
+// size is what reading an object's member names costs twins: their bytes,
+// and one for the object.
+func (n *node) size() int {
+	size := 1
+	for _, name := range n.names {
+		size += len(name)
+	}
+	return size
+}
+
+// nestedID reports whether any object inside a schema, below its root, has
+// an "$id" member. That starts another schema resource, against which a
+// "$ref" inside it resolves, so references are then not followed at all
+// rather than resolved against the wrong schema. A property named "$id"
+// counts too, which only turns following off.
+func nestedID(root *node) bool {
+	stack := []*node{root}
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if _, ok := n.members["$id"]; ok && n != root {
+			return true
+		}
+		for _, name := range n.names {
+			stack = append(stack, n.members[name])
+		}
+		stack = append(stack, n.items...)
+	}
+	return false
 }
 
 // folded returns the case-folded keys of an object's member names, worked out

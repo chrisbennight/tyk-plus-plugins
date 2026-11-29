@@ -48,6 +48,9 @@ func TestReviewDefinition(t *testing.T) {
 		// followed; the gateway still refuses a call holding both names.
 		{name: "an external reference", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"allOf":[{"$ref":"https://example.com/s.json#/properties"}]}}`},
 		{name: "a chain of references", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"$defs":{"A":{"$ref":"#/$defs/B"},"B":{"properties":{"Path":{}}}},"allOf":[{"$ref":"#/$defs/A"}]}}`},
+		// A nested "$id" starts another schema resource, so references are
+		// not followed rather than resolved against the wrong schema.
+		{name: "a nested schema resource", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"path":{}},"$defs":{"B":{"$id":"https://example.com/b.json","properties":{"Path":{}}}},"allOf":[{"$ref":"#/$defs/B"}]}}`},
 		{name: "output properties split across branches", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"path":{}},"allOf":[{"properties":{"Path":{}}}]}}`},
 	}
 	for _, c := range cases {
@@ -223,4 +226,29 @@ func TestReviewDefinitionConcurrently(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// A name has many case variants, and one object can declare them all. Each
+// is compared once, so reviewing them stays linear in the definition.
+func TestReviewDefinitionStaysLinearWithManyCaseVariants(t *testing.T) {
+	const base = "abcdefghijklmnop"
+	var props []string
+	for mask := range 1 << len(base) {
+		name := []byte(base)
+		for i := range name {
+			if mask&(1<<i) != 0 {
+				name[i] -= 'a' - 'A'
+			}
+		}
+		props = append(props, `"`+string(name)+`":{}`)
+	}
+	definition := []byte(`{"name":"wide","inputSchema":{"type":"object","properties":{` + strings.Join(props, ",") + `},"allOf":[{"properties":{"x":{}}}]}}`)
+	start := time.Now()
+	notes, err := ReviewDefinition("wide", definition)
+	if err != nil || len(notes) != 1 {
+		t.Fatalf("notes %q, %v", notes, err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("reviewing %d bytes took %v", len(definition), elapsed)
+	}
 }

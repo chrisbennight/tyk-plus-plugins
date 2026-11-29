@@ -124,9 +124,9 @@
 </dl>
 {{if .Approved}}<p class="notice">The active set already approves this.</p>{{end}}
 {{if .Rejected}}<p class="notice">The active set already rejects this.</p>{{end}}
-{{if .NotDeclared}}<p class="warning">No gateway has seen the upstream declare this tool, so this definition cannot be approved yet: it may have been queued before the upstream changed. It can be approved once a gateway lists the tool, and it can be rejected now.</p>{{end}}
+{{if and .NotDeclared (not .Refusal)}}<p class="warning">No gateway has seen the upstream declare this tool, so this definition cannot be approved yet: it may have been queued before the upstream changed. It can be approved once a gateway lists the tool, and it can be rejected now.</p>{{end}}
 {{if .Refusal}}<p class="warning">This cannot be approved: {{.Refusal}}. It can be rejected.</p>{{end}}
-{{if .Superseded}}<p class="warning">Gateways have since seen the upstream declare a different definition, so this one cannot be approved: it would not release calls, and could refuse calls that work now. It can still be rejected.</p>{{end}}
+{{if and .Superseded (not .Refusal)}}<p class="warning">Gateways have since seen the upstream declare a different definition, so this one cannot be approved: it would not release calls, and could refuse calls that work now. It can still be rejected.</p>{{end}}
 {{if .Invisible}}<p class="warning">Contains {{.Invisible}} invisible character(s), written as ⟨U+XXXX⟩.</p>{{end}}
 {{if .LookAlike}}<p class="warning">Contains {{.LookAlike}} look-alike character(s), each followed by ⟨U+XXXX⟩.</p>{{end}}
 {{if .Flags}}<div class="warning"><p>Worth a closer look. These flags are hints only: text without them can still be harmful.</p><ul>{{range .Flags}}<li><strong>{{.Name}}</strong>: {{.Detail}}</li>{{end}}</ul></div>{{end}}

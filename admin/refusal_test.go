@@ -1,11 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"html"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -75,6 +78,20 @@ func TestCaseVariantPropertiesAreFlagged(t *testing.T) {
 	cookie, _ := d.signIn(reviewer)
 	page := html.UnescapeString(body(t, d.get("/change?proxy=governed&tool=paths&fp="+fp, cookie)))
 	if !strings.Contains(page, `properties "path", "Path"`) || strings.Contains(page, "cannot be approved") || !strings.Contains(page, "Approve this definition</button>") {
+		t.Fatalf("change page:\n%s", page)
+	}
+}
+
+// A refused tool that no gateway has listed yet is not described as one that
+// can be approved later.
+func TestRefusedToolsAreNotPromisedApproval(t *testing.T) {
+	d := newDashboard(t)
+	fp := fingerprint(t, reservedTool)
+	d.write(filepath.Join(encode("governed"), "tools", encode("codemode.search"), fp+".json"), map[string]any{
+		"proxy": "governed", "tool": "codemode.search", "fingerprint": fp, "definition": json.RawMessage(reservedTool), "firstSeen": time.Now(), "gateway": "one"})
+	cookie, _ := d.signIn(reviewer)
+	page := html.UnescapeString(body(t, d.get("/change?proxy=governed&tool=codemode.search&fp="+fp, cookie)))
+	if !strings.Contains(page, "This cannot be approved") || strings.Contains(page, "can be approved once") {
 		t.Fatalf("change page:\n%s", page)
 	}
 }

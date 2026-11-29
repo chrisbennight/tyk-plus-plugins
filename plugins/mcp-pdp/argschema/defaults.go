@@ -112,21 +112,29 @@ func (c *compiler) checkDefaults(inputSchema []byte) bool {
 		// A filled-in default reaches the upstream with the Mcp-Param
 		// headers of the annotated values in it, which the gateway writes
 		// from the call it forwards.
-		if !defaultCarriesHeaders(d.headers, d.name, value) {
+		carried, tooLong := defaultHeaders(d.headers, d.name, value)
+		if !carried {
 			c.warn(Unfilled, d.path, "its default holds an annotated value no Mcp-Param header can carry, so it is not filled in")
 			continue
 		}
 		// A default with members its schema closes with "additionalProperties":
 		// false failed the check above, so this one only finds members of
 		// objects closed because undeclared members are refused, which a tool
-		// opted out accepts. It runs last, so its warning, which says so, is
-		// given only when nothing else keeps the default from being filled.
+		// opted out accepts. It runs after every check that keeps a default
+		// from being filled, so its warning, which says so, is given only
+		// when nothing else does.
 		if child := d.object.properties[d.name]; child != nil && (&Shape{root: child}).Undeclared(json.RawMessage(value)) != "" {
 			if len(c.warnings) >= maxWarnings {
 				c.droppedUndeclared++
 			}
 			c.warn(Unfilled, d.path, "its default holds members the schema does not declare, so it is not filled in when undeclared arguments are refused (the default)")
 			continue
+		}
+		if tooLong {
+			// Filled in, but a call that leaves it out is refused, so the
+			// default never takes effect: reported with the defaults not
+			// filled in.
+			c.warn(Unfilled, d.path, "its default's Mcp-Param headers would pass the limits this gateway sends, so a call that leaves it out is refused")
 		}
 		// Candidates are found in each object's name order.
 		d.object.defaults = append(d.object.defaults, defaultValue{name: d.name, value: value})

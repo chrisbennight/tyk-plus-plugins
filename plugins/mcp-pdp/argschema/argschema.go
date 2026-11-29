@@ -90,7 +90,8 @@ const (
 	// cannot tell which members it declares, so undeclared members there are
 	// not refused.
 	Open Kind = iota
-	// Unfilled is a default the gateway does not fill in.
+	// Unfilled is a default the gateway does not fill in, or fills in only
+	// to refuse a call that leaves it out, so it never takes effect.
 	Unfilled
 )
 

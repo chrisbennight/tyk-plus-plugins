@@ -212,6 +212,29 @@ func undeclaredCall(c *conn, cred credential, name string, arguments map[string]
 	check(after == before, "%s: an undeclared argument reached the upstream (requests %d -> %d)", name, before, after)
 }
 
+// headerTooLarge makes a tool call on the newer protocol with the Mcp-Param
+// headers sent, and checks that the gateway answers it with a tool result
+// marked isError naming the header too long to forward, without calling the
+// upstream, rather than with the header mismatch a client would answer by
+// listing tools and retrying.
+func headerTooLarge(c *conn, cred credential, name string, arguments map[string]any, sent http.Header, header string) {
+	before, _ := observed()
+	r := c.rpcWith(cred, "tools/call", map[string]any{"name": name, "arguments": arguments}, sent)
+	after, _ := observed()
+	var result struct {
+		IsError bool             `json:"isError"`
+		Content []map[string]any `json:"content"`
+	}
+	check(r.Status == http.StatusOK && r.Error == nil && json.Unmarshal(r.Result, &result) == nil, "%s: expected a tool result, got %v", name, r)
+	text := ""
+	if len(result.Content) == 1 {
+		text, _ = result.Content[0]["text"].(string)
+	}
+	check(result.IsError && strings.Contains(text, "its "+header+" header") && strings.Contains(text, "Send a shorter value"),
+		"%s: result %v %v", name, result.IsError, result.Content)
+	check(after == before, "%s: a header too long to forward reached the upstream (requests %d -> %d)", name, before, after)
+}
+
 // refusedRequest sends a tools/call whose top-level members the caller
 // supplies, beside the usual jsonrpc, id and method, and checks that it never
 // reached the upstream. Tyk itself refuses case variants of some members it

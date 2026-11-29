@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 )
 
 func fill(t *testing.T, schema, args string) (string, []Filled, []Warning) {
@@ -246,16 +245,20 @@ func TestManyLargeDefaultsAcrossObjects(t *testing.T) {
 // Checking defaults is bounded by the schema's size, however many members
 // share one default.
 func TestSharedDefaultCheckIsBounded(t *testing.T) {
-	var props strings.Builder
-	for i := range 2000 {
-		fmt.Fprintf(&props, `"p%d": {"$ref": "#/$defs/Big"},`, i)
+	// k times the members sharing a default k times the size: without the
+	// budget the work would grow with k squared.
+	build := func(k int) []byte {
+		var props strings.Builder
+		for i := range 125 * k {
+			fmt.Fprintf(&props, `"p%d": {"$ref": "#/$defs/Big"},`, i)
+		}
+		return []byte(`{"type": "object", "properties": {` + props.String() + `"x": {}}, "$defs": {"Big": {"type": "string", "default": "` + strings.Repeat("x", 15<<10*k) + `"}}}`)
 	}
-	schema := `{"type": "object", "properties": {` + props.String() + `"x": {}}, "$defs": {"Big": {"type": "string", "default": "` + strings.Repeat("x", 60<<10) + `"}}}`
-	start := time.Now()
-	_, warnings := Compile([]byte(schema), false)
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("took %v", elapsed)
-	}
+	scales(t, 1, func(k int) func() {
+		schema := build(k)
+		return func() { Compile(schema, false) }
+	})
+	_, warnings := Compile(build(4), false)
 	if !strings.Contains(fmt.Sprint(warnings), "more defaults than this gateway checks") {
 		t.Errorf("warnings %v", warnings)
 	}
@@ -288,10 +291,15 @@ func TestObjectDefaultsThroughUnreadObjects(t *testing.T) {
 // on a recursive schema cannot make it grow with the square of the depth.
 func TestFillWorkIsLinear(t *testing.T) {
 	shape, _ := Compile([]byte(`{"$ref": "#/$defs/N", "$defs": {"N": {"type": "object", "properties": {"n": {"default": 0}, "o": {"$ref": "#/$defs/N"}}}}}`), false)
+	nested := func(depth int) json.RawMessage {
+		return json.RawMessage(strings.Repeat(`{"o":`, depth) + `{}` + strings.Repeat(`}`, depth))
+	}
+	scales(t, 1000, func(depth int) func() {
+		args := nested(depth)
+		return func() { shape.Fill(args) }
+	})
 	depth := 4000
-	args := json.RawMessage(strings.Repeat(`{"o":`, depth) + `{}` + strings.Repeat(`}`, depth))
-	start := time.Now()
-	_, filled, err := shape.Fill(args)
+	_, filled, err := shape.Fill(nested(depth))
 	if err != nil || len(filled) != depth+1 {
 		t.Fatalf("filled %d, %v", len(filled), err)
 	}
@@ -299,8 +307,5 @@ func TestFillWorkIsLinear(t *testing.T) {
 		if len(f.Path) > maxPathBytes+len("…")+maxNameBytes+8 {
 			t.Fatalf("path of %d bytes", len(f.Path))
 		}
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("took %v", elapsed)
 	}
 }

@@ -361,7 +361,12 @@ Permitted tool calls now reach the upstream as the gateway's own encoding (see [
 
 ### Upgrading to refusing undeclared arguments
 
-Calls to a tool with an approved `definition` are now refused when they carry members the definition does not declare (see [undeclared arguments](#undeclared-arguments)). A set whose activation checks expect a permit for such a call fails validation here; run `cedar-policy show -store <store>` from the new image before upgrading. The `undeclaredArguments` field is new, and gateways, `cedar-policy` and dashboards built before it refuse a set that uses it. So upgrade every one of them that shares a store first. Then opt out, with `undeclaredArguments`, any tool whose upstream you know reads members its schema leaves out. The dashboard shows a definition's warnings when it is next reviewed.
+Calls to a tool with an approved `definition` are now refused when they carry members the definition does not declare (see [undeclared arguments](#undeclared-arguments)). Two things constrain the order of an upgrade. A gateway that starts on a set whose activation checks fail has no valid set and refuses every tool call, and the dashboard cannot change a set until one is valid. And gateways, `cedar-policy` and dashboards built before this change refuse a set that uses the new `undeclaredArguments` field, so the opt-out cannot be set before upgrading. Upgrade in this order:
+
+1. Run `cedar-policy show -store <store>` from the new image. It validates the active set with the new code, without changing the store, and reports any failure in its `error` field.
+2. If an activation check fails because it expects a permit for a call carrying an undeclared member, change that check, for example by removing the member from its `arguments` or by declaring it in the tool's approved `definition`. Publish the result with `promote` from the build you run now, and repeat step 1 until it passes.
+3. Upgrade every gateway, `cedar-policy` and dashboard that shares the store.
+4. Opt out, with `undeclaredArguments`, any tool whose upstream you know reads members its schema leaves out. The dashboard shows a definition's warnings when it is next reviewed.
 
 ### Upgrading to approval refusals
 

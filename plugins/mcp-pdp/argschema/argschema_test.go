@@ -286,7 +286,7 @@ func TestReferenceLoopIsOpen(t *testing.T) {
 	if got := shape.Undeclared([]byte(`{"x": {"z": 1}}`)); got != "" {
 		t.Errorf("got %q", got)
 	}
-	if len(warnings) == 0 || !strings.Contains(warnings[0].Reason, "loops back on itself") {
+	if len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "loops back on itself") || !strings.HasPrefix(warnings[0].Path, "#/$defs/") {
 		t.Errorf("warnings %v", warnings)
 	}
 }
@@ -398,5 +398,31 @@ func TestReferenceKeysDoNotCollide(t *testing.T) {
 	}
 	if got := shape.Undeclared([]byte(`{"x": {"k": 1}}`)); got != "" {
 		t.Errorf("x: got %q", got)
+	}
+}
+
+// Many references leading into one loop are resolved in linear time, and
+// the loop is reported once.
+func TestManyReferencesIntoOneLoop(t *testing.T) {
+	const n = 20000
+	var props, defs strings.Builder
+	for i := range n {
+		if i > 0 {
+			props.WriteString(",")
+		}
+		fmt.Fprintf(&props, `"p%d": {"$ref": "#/$defs/R%d"}`, i, i)
+		fmt.Fprintf(&defs, `"R%d": {"$ref": "#/$defs/R%d"},`, i, i+1)
+	}
+	fmt.Fprintf(&defs, `"R%d": {"$ref": "#/$defs/L1"}, "L1": {"$ref": "#/$defs/L2"}, "L2": {"$ref": "#/$defs/L1"}`, n)
+	start := time.Now()
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {`+props.String()+`}, "$defs": {`+defs.String()+`}}`), false)
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("took %v", time.Since(start))
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "loops back on itself") {
+		t.Fatalf("warnings %v", warnings)
+	}
+	if got := shape.Undeclared([]byte(`{"p0": {"z": 1}}`)); got != "" {
+		t.Errorf("got %q", got)
 	}
 }

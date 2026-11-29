@@ -98,25 +98,9 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}}
 	shape := &Shape{root: c.walk(root, "", true)}
-	// Shorten every reference's link to the object it finally stands for,
-	// so checking a call follows at most one link. A chain of references
-	// that loops back on itself stands for nothing, and is left open.
-	for _, o := range c.refs {
-		end, steps := o, 0
-		for end.link != nil && steps <= len(c.refs) {
-			end, steps = end.link, steps+1
-		}
-		if end.link != nil {
-			o.link = &object{properties: map[string]*object{}}
-			c.warn("", "a chain of references loops back on itself, so the object it names is left open")
-			continue
-		}
-		if end != o {
-			o.link = end
-		}
-	}
+	c.shortenLinks()
 	if c.dropped > 0 {
 		c.warnings = append(c.warnings, Warning{Reason: fmt.Sprintf("%d more parts of the schema are left open", c.dropped)})
 	}
@@ -154,6 +138,43 @@ type compiler struct {
 	depth int
 	// dropped counts warnings past maxWarnings.
 	dropped int
+	// names holds the reference each reference object was made for, to name
+	// it in a warning.
+	names map[*object]string
+}
+
+// shortenLinks points every reference's object straight at the object it
+// finally stands for, so checking a call follows at most one link. Each
+// object's end is found once and recorded, so the work is linear in the
+// number of references. A chain of references that loops back on itself
+// stands for nothing, and is left open with a warning naming where the loop
+// was found.
+func (c *compiler) shortenLinks() {
+	end := map[*object]*object{}
+	for _, key := range slices.Sorted(maps.Keys(c.refs)) {
+		var chain []*object
+		inChain := map[*object]bool{}
+		current := c.refs[key]
+		for current.link != nil && end[current] == nil && !inChain[current] {
+			inChain[current] = true
+			chain = append(chain, current)
+			current = current.link
+		}
+		var target *object
+		switch {
+		case end[current] != nil:
+			target = end[current]
+		case current.link == nil:
+			target = current
+		default:
+			c.warn(c.names[current], "a chain of references loops back on itself, so the object it names is left open")
+			target = &object{properties: map[string]*object{}}
+		}
+		for _, o := range chain {
+			end[o] = target
+			o.link = target
+		}
+	}
 }
 
 // warn records a part of the schema left open. At most maxWarnings are
@@ -252,7 +273,7 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	// An object left open has no declared members and is not closed, so it
 	// refuses nothing.
 	o := &object{properties: map[string]*object{}}
-	c.refs[key] = o
+	c.refs[key], c.names[o] = o, cut(ref)
 	target, ok := c.resolve(tokens)
 	if !ok {
 		c.warn(cut(ref), "the reference does not name a schema this gateway can follow, so the object is left open")

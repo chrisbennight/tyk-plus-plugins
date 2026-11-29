@@ -115,7 +115,7 @@ An argument the call does not send is not a fact, so **a forbid that tests an ar
 
 ### Forwarded calls
 
-A permitted call to an upstream tool reaches the upstream as the gateway writes it from the reading it decided on, not as the client's bytes, so the upstream's JSON parser cannot read a different call:
+A permitted call to an upstream tool reaches the upstream as the gateway writes it from the reading it decided on, not as the client's bytes, so the upstream's JSON parser reads the same members, names and values the gateway read. Two things remain the upstream's own: how it handles numbers (see the last point below), and any JSON text held inside a string argument, which the gateway forwards as a string and the upstream may parse again; a rule that matches text inside such an argument does not govern the structure the upstream reads from it.
 
 - Every member the client sent is kept, at every level, including members the gateway does not read, such as `task` or keys in `_meta`. Members keep the order of the body the plug-in reads; with Tyk's tracing on, that is Tyk's rewrite (below), which has already reordered them.
 - Whitespace is dropped, and every string and member name is written with its shortest escaping: `"\u006eame"` arrives as `"name"`, and `"x\/y"` as `"x/y"`.
@@ -327,7 +327,7 @@ A declared `long` argument outside -(2^53-1) to 2^53-1 is now refused (see [Argu
 
 ### Upgrading to forwarded calls
 
-Permitted tool calls now reach the upstream as the gateway's own encoding (see [forwarded calls](#forwarded-calls)). The call keeps every member and value the client sent; only whitespace and escaping change. Names that differ only in letter case, or that hold a control character, are now refused in any object of a call to an upstream tool, where earlier builds checked only the top level, `params` and the top-level arguments; activation checks are decided the same way. A set whose activation checks send such arguments fails validation here, so run `cedar-policy show -store <store>` from the new image before upgrading, as for [the integer limit](#upgrading-to-the-integer-limit).
+Permitted tool calls now reach the upstream as the gateway's own encoding (see [forwarded calls](#forwarded-calls)). The call keeps every member and value the client sent; only whitespace and escaping change, apart from the trace context Tyk itself adds to `params._meta` when tracing is on. Names that differ only in letter case, or that hold a control character, are now refused in any object of a call to an upstream tool, where earlier builds checked only the top level, `params` and the top-level arguments; activation checks are decided the same way. A set whose activation checks send such arguments fails validation here, so run `cedar-policy show -store <store>` from the new image before upgrading, as for [the integer limit](#upgrading-to-the-integer-limit).
 
 ### Upgrading from the three-file layout
 

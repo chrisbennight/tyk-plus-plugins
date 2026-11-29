@@ -131,7 +131,7 @@
 {{if .LookAlike}}<p class="warning">Contains {{.LookAlike}} look-alike character(s), each followed by ⟨U+XXXX⟩.</p>{{end}}
 {{if .Flags}}<div class="warning"><p>Worth a closer look. These flags are hints only: text without them can still be harmful.</p><ul>{{range .Flags}}<li><strong>{{.Name}}</strong>: {{.Detail}}</li>{{end}}</ul></div>{{end}}
 {{range .Hints}}<p class="notice">This may be a rename of {{.}}, which is approved but no longer declared.</p>{{end}}
-{{if .SchemaWarnings}}<div class="warning"><p>The gateway refuses arguments this definition does not declare, but it leaves these parts of the input schema open, because it cannot tell which members they declare. Arguments there reach the upstream unchecked.</p><ul>{{range .SchemaWarnings}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+{{if .SchemaWarnings}}<div class="warning"><p>The gateway refuses arguments this definition does not declare and fills in its defaults, but not in these parts of the input schema. Where a part is left open, because the gateway cannot tell which members it declares, arguments there reach the upstream unchecked. Where a default is not filled in, rules decide without it, and the upstream may still apply it.</p><ul>{{range .SchemaWarnings}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
 {{if .Diff}}
 <h2>What changed</h2>
 <div class="diff" role="table" aria-label="Differences from the approved version">

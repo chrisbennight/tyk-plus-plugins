@@ -8,7 +8,13 @@ require github.com/go-json-experiment/json v1.27.2
 
 require github.com/chrisbennight/tyk-plus-plugins/sandbox/protocol v0.0.0
 
-require golang.org/x/exp v0.0.0-20220921023135-46d9e7742f1e // indirect
+// The version the pinned Tyk gateway already builds with.
+require github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
+
+require (
+	golang.org/x/exp v0.0.0-20220921023135-46d9e7742f1e // indirect
+	golang.org/x/text v0.44.0 // indirect
+)
 
 // Not imported by the plug-in. The gateway builds Tyk in the same Go
 // workspace, so these raise the versions Tyk is built with to ones that fix

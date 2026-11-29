@@ -121,6 +121,23 @@ func policySuite(k keys) {
 	call(c, k.operator, "lookup", args())
 	publishInventory(inventory, upstream, "activated")
 	call(c, k.operator, "lookup", args(), "found")
+	// A default in the approved definition is filled in before the rules
+	// decide and forwarded, with its Mcp-Param header on the newer protocol,
+	// Base64-encoded as MCP requires for text that is not plain ASCII. An
+	// argument the caller sends is kept.
+	withDefault := map[string]any{}
+	data, _ := json.Marshal(catalog["lookup"])
+	check(json.Unmarshal(data, &withDefault) == nil, "lookup definition %s", data)
+	properties, _ := withDefault["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	check(properties != nil, "lookup declares no properties: %s", data)
+	properties["region"] = map[string]any{"type": "string", "default": "eu-wést", "x-mcp-header": "Region"}
+	publishInventory(map[string]any{"lookup": map[string]any{"facts": args("readOnly", true), "definition": withDefault,
+		"arguments": args("count", "long")}}, upstream, "activated")
+	for _, each := range []*conn{c, connect(k.operator, newerProtocol)} {
+		filledCall(each, k.operator, "lookup", args("count", 1), args("count", 1, "region", "eu-wést"), "=?base64?ZXUtd8Opc3Q=?=")
+		filledCall(each, k.operator, "lookup", args("count", 1, "region", "us"), args("count", 1, "region", "us"), "")
+	}
+	publishInventory(inventory, upstream, "activated")
 	// A null tool entry is rejected rather than treated as a reviewed tool.
 	publishInventory(with(inventory, "change", nil), upstream, "rejected")
 	call(c, k.operator, "change", args("count", 2))

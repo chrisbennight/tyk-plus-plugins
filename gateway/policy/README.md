@@ -112,7 +112,7 @@ The plug-in reads each request body once, with the same strict settings for ever
 
 Letter case is compared as Go's `strings.EqualFold` compares it, so `ſ` matches `s` and the Kelvin sign matches `k`. Activation checks are decided the same way, so a check whose arguments are ambiguous fails whatever it expects. The checks of the top level and `params` also apply to [Code Mode](#code-mode) tools; the plug-in answers those calls itself, so the checks of deeper levels, which protect what an upstream receives, do not, and each call a program makes to an upstream tool is checked on its own. Their arguments are read only by the plug-in, by their exact names as their input schemas declare them, and are never facts. A Code Mode call whose arguments hold a name that differs from a declared one only by letter case, such as `Source`, or `Calls` inside `limits`, gets an invalid-arguments error rather than having that member ignored, so a limit the caller set cannot silently fail to apply.
 
-An argument the call does not send is not a fact, so **a forbid that tests an argument's value does not apply when the argument is missing**. An upstream that supplies a default for a missing argument may act on a value your rules never saw. Instead of only forbidding the unsafe value, permit only the safe one, for example `context.strings.contains({name: "environment", value: "test"})`, or make sure the approved tool definition's `inputSchema` requires the argument and the upstream enforces it.
+An argument the call does not send is not a fact, so **a forbid that tests an argument's value does not apply when the argument is missing**, unless the tool's approved definition gives it a default the gateway [fills in](#schema-defaults), which rules then see. An upstream that supplies a default the gateway does not fill may act on a value your rules never saw. Instead of only forbidding the unsafe value, permit only the safe one, for example `context.strings.contains({name: "environment", value: "test"})`, or make sure the approved tool definition's `inputSchema` requires the argument and the upstream enforces it.
 
 ### Forwarded calls
 
@@ -121,6 +121,7 @@ A permitted call to an upstream tool reaches the upstream as the gateway writes 
 - Every member of the body the plug-in reads is kept, at every level, including members the gateway does not read, such as `task` or keys in `_meta`, in that body's order. Without Tyk's tracing, that body is the client's. With tracing on, it is Tyk's rewrite (below), which has already reordered members and kept only one copy of any member Tyk reads into a map.
 - Whitespace is dropped, and every string and member name is written with its shortest escaping: `"\u006eame"` arrives as `"name"`, and `"x\/y"` as `"x/y"`.
 - Number text is kept exactly as sent: `1e2`, `-0`, `1.0` and `9007199254740993` arrive unchanged.
+- Defaults from the tool's approved `definition` are added where the call leaves out an optional argument (see [schema defaults](#schema-defaults)).
 - The forwarded request carries the new body's length.
 
 Calls the plug-in answers itself, such as [Code Mode](#code-mode) tools, and refused calls reach no upstream. Requests other than tool calls are forwarded as the client sent them, once their envelope passes the check above.
@@ -139,6 +140,24 @@ A permitted call to an upstream tool is refused when it carries a member that th
 - Objects built with `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, `dependentSchemas`, draft-07 `dependencies` holding schemas, or `unevaluatedProperties`, a `$ref` to another document or beside the object's own members, objects with `patternProperties` (JSON Schema patterns are ECMA-262 regular expressions, which this gateway does not evaluate), objects inside another schema resource started by a nested `$id`, and objects nested more than 64 levels deep stay open, because their declared members are spread over places the gateway does not merge. The review dashboard lists each such place on a definition's change page, and flags it on bulk approvals, so you know where undeclared members are not refused. A tool already approved shows its warnings when its definition next changes.
 - The refusal is a tool result with `isError: true`, not a JSON-RPC error, as MCP requires of input validation errors, so the model can correct the call. Its text names the undeclared members and the members each object accepts, and is the same for the same call. Names are quoted and cut to 64 bytes, a path shows at most its last eight names, each list at most twenty names, and the check stops at the fifth object with undeclared members, so the message stays a few kilobytes whatever the call. The decision log records it with the reason `undeclared_argument`, and the upstream is not called.
 - A tool without an approved `definition` refuses nothing for this reason, and a tool opted out with `undeclaredArguments` refuses only where its definition closes an object itself. Activation checks are decided the same way.
+
+### Schema defaults
+
+A call to an upstream tool that leaves out an optional argument with a `default` in the tool's approved `definition` is decided and forwarded with that default filled in. The official MCP SDKs apply a schema's defaults inside the server, so a rule deciding on the call without them would decide on something other than what runs; the tool-call smuggling paper ([arXiv 2611.30624](https://arxiv.org/abs/2611.30624)) lists exactly this difference as one way to make a guard and a server read different calls.
+
+- Defaults are filled in every object whose `properties` the gateway reads for [undeclared arguments](#undeclared-arguments), including objects whose `additionalProperties` is a schema and objects of a tool opted out with `undeclaredArguments`. They are not filled inside arrays, or in the parts of a schema the gateway cannot read, which the review dashboard's warnings list.
+- A default beside a member's schema is used, or else one in the schema its `$ref` names, following a chain of references within the schema, as JSON Schema applies a reference's annotations.
+- A member listed in `required` beside the object's `properties` is never filled: a call leaving it out is an error for the upstream to report, and a default does not satisfy `required`. A member listed in `required` beside a `$ref` is never filled in the schema that reference names, wherever that schema is used, since the gateway reads each referenced schema once for every reference to it.
+- A member the call sends, even as `null`, is kept. Arguments sent as `null` are decided and forwarded as they are, with nothing filled, and arguments that are neither an object nor `null` are refused, as before. Arguments left out are read as an empty object.
+- Nothing is filled inside a filled-in default, so a recursive schema cannot make filling endless.
+- A default is filled only when it is valid against its member's whole schema, following references within the schema, and, for an object, declares only members the gateway would accept from the caller. A default that is not, one under a `pattern` (an ECMA-262 regular expression, which this gateway does not evaluate), and one whose schema cannot be checked, such as a reference to another document, is not filled, and the review dashboard says why. JSON Schema only recommends that defaults be valid ([2020-12, section 9.2](https://json-schema.org/draft/2020-12/json-schema-validation#name-default)).
+- An object default holding members of an object the gateway does not read is not filled when the schema uses `x-mcp-header`, since those members may need headers the gateway cannot know.
+- Defaults are checked only in input schemas of up to 128 KiB, and only up to a total size a few times the schema's own, so a schema cannot make checking them slow; past either limit, defaults are not filled, and the review dashboard says so.
+- A call whose arguments would exceed 1 MiB once defaults are filled in is refused with the reason `invalid_call`.
+- On calls of MCP 2026-07-28 and later, a filled-in member annotated with `x-mcp-header`, reached from the schema's top through `properties` keys alone, and any such member inside a filled-in object, is also sent as its `Mcp-Param-` header, encoded as the [specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) requires, since a server refuses a call whose body holds an annotated value without its header.
+- The decision log names the filled-in members in its `filled` field. Activation checks are decided with defaults filled in, as live calls are.
+
+An upstream that treats a missing argument differently from its declared default acts differently once the gateway fills it in. Review defaults as you would any argument a caller could send.
 
 ### Input an upstream asks for
 
@@ -368,6 +387,10 @@ A declared `long` argument outside -(2^53-1) to 2^53-1 is now refused (see [Argu
 ### Upgrading to forwarded calls
 
 Permitted tool calls now reach the upstream as the gateway's own encoding (see [forwarded calls](#forwarded-calls)). Without Tyk's tracing, the call keeps every member and value the client sent; only whitespace and escaping change. With tracing on, the call is Tyk's rewrite, as described under [forwarded calls](#forwarded-calls). Names that differ only in letter case, or that hold a control character, are now refused in any object of a call to an upstream tool, where earlier builds checked only the top level, `params` and the top-level arguments; activation checks are decided the same way. A set whose activation checks send such arguments fails validation here, so run `cedar-policy show -store <store>` from the new image before upgrading, as for [the integer limit](#upgrading-to-the-integer-limit).
+
+### Upgrading to filled-in defaults
+
+Calls to a tool with an approved `definition` now have its schema defaults filled in before rules decide (see [schema defaults](#schema-defaults)). A rule that tests whether an argument is present, and an activation check that sends a call leaving out an argument with a default, now see the default. A set whose activation checks then fail fails validation here, so run `cedar-policy show -store <store>` from the new image before upgrading, as for [the integer limit](#upgrading-to-the-integer-limit), and change any failing check. Review the defaults of approved definitions as you would any argument a caller could send: the upstream acts on them.
 
 ### Upgrading to refusing undeclared arguments
 

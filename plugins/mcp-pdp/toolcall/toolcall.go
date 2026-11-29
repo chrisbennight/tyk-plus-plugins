@@ -240,3 +240,86 @@ func Ambiguous(members map[string]json.RawMessage, known []string) bool {
 	}
 	return false
 }
+
+// WithArguments returns a tools/call request read by Parse with
+// params.arguments replaced by arguments, or added at the end of params
+// when the call has none. Every other member is kept as it was. Parse has
+// already refused member names another parser could read differently, so
+// the exact names are matched here.
+func WithArguments(body, arguments []byte) ([]byte, error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(body))
+	var out bytes.Buffer
+	enc := jsontext.NewEncoder(&out)
+	// copyToken moves one token from the request to the result.
+	copyToken := func() (jsontext.Token, error) {
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return tok, err
+		}
+		return tok, enc.WriteToken(tok)
+	}
+	copyValue := func() error {
+		value, err := dec.ReadValue()
+		if err != nil {
+			return err
+		}
+		return enc.WriteValue(value)
+	}
+	if tok, err := copyToken(); err != nil || tok.Kind() != '{' {
+		return nil, errors.New("the request is not a JSON object")
+	}
+	replaced := false
+	for dec.PeekKind() != '}' {
+		name, err := copyToken()
+		if err != nil {
+			return nil, err
+		}
+		if name.String() != "params" || dec.PeekKind() != '{' {
+			if err := copyValue(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if _, err := copyToken(); err != nil {
+			return nil, err
+		}
+		for dec.PeekKind() != '}' {
+			member, err := copyToken()
+			if err != nil {
+				return nil, err
+			}
+			if member.String() == "arguments" {
+				if err := dec.SkipValue(); err != nil {
+					return nil, err
+				}
+				if err := enc.WriteValue(arguments); err != nil {
+					return nil, err
+				}
+				replaced = true
+				continue
+			}
+			if err := copyValue(); err != nil {
+				return nil, err
+			}
+		}
+		if !replaced {
+			if err := enc.WriteToken(jsontext.String("arguments")); err != nil {
+				return nil, err
+			}
+			if err := enc.WriteValue(arguments); err != nil {
+				return nil, err
+			}
+			replaced = true
+		}
+		if _, err := copyToken(); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := copyToken(); err != nil {
+		return nil, err
+	}
+	if !replaced {
+		return nil, errors.New("the request has no params object")
+	}
+	return bytes.TrimRight(out.Bytes(), "\n"), nil
+}

@@ -47,6 +47,9 @@ var composed = []string{"allOf", "anyOf", "oneOf", "not", "if", "then", "else", 
 // closes.
 type Shape struct {
 	root *object
+	// filling is set when some object the gateway checks has a default to
+	// fill in.
+	filling bool
 }
 
 // object is one object of a tool's arguments that declares properties.
@@ -61,6 +64,13 @@ type object struct {
 	// link, set on the object of a reference, is the object its target
 	// compiled to; Compile shortens every link to one step.
 	link *object
+	// defaults lists, in name order, the defaults filled in when the call
+	// leaves out the member.
+	defaults []defaultValue
+	// headers maps each member annotated with x-mcp-header, in an object
+	// reached from the input schema through "properties" keys alone, to its
+	// Mcp-Param header.
+	headers map[string]string
 }
 
 // target returns the object a reference's object stands for.
@@ -72,7 +82,7 @@ func (o *object) target() *object {
 }
 
 // Warning describes part of a schema the gateway leaves open because it
-// cannot tell which members it declares.
+// cannot tell which members it declares, or a default it does not fill in.
 type Warning struct {
 	// Path names the object, as property names joined by ".", or "" for the
 	// top level.
@@ -98,9 +108,11 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}}
-	shape := &Shape{root: c.walk(root, "", true)}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{},
+		annotated: holdsKey(root, "x-mcp-header")}
+	shape := &Shape{root: c.walk(root, "", "", true, true)}
 	c.shortenLinks()
+	shape.filling = c.checkDefaults(inputSchema)
 	if c.dropped > 0 {
 		c.warnings = append(c.warnings, Warning{Reason: fmt.Sprintf("%d more parts of the schema are left open", c.dropped)})
 	}
@@ -141,6 +153,19 @@ type compiler struct {
 	// names holds the reference each reference object was made for, to name
 	// it in a warning.
 	names map[*object]string
+	// candidates are the defaults found, checked once every object is
+	// compiled.
+	candidates []candidate
+	// refDefaults holds, by reference target as refs keys them, the JSON
+	// Pointer of the default each reference leads to, or "" for none.
+	refDefaults map[string]string
+	// requiredBeside holds each reference whose schema also lists
+	// "required", with the names it lists. Those members are never filled
+	// in the object the reference names, wherever that object is used: the
+	// object is shared by every reference to it.
+	requiredBeside []requiredReference
+	// annotated is set when the input schema uses x-mcp-header anywhere.
+	annotated bool
 }
 
 // shortenLinks points every reference's object straight at the object it
@@ -187,9 +212,11 @@ func (c *compiler) warn(path, format string, args ...any) {
 	c.warnings = append(c.warnings, Warning{Path: path, Reason: fmt.Sprintf(format, args...)})
 }
 
-// walk reads one schema at path; root is set for the input schema itself.
-// It returns nil for a schema whose members the gateway leaves open.
-func (c *compiler) walk(schema map[string]any, path string, root bool) *object {
+// walk reads one schema at path, whose JSON Pointer within the input schema
+// is at; plain is set while the schema is reached from the input schema
+// through "properties" keys alone, and root for the input schema itself. It
+// returns nil for a schema whose members the gateway leaves open.
+func (c *compiler) walk(schema map[string]any, path, at string, plain, root bool) *object {
 	// Composition keywords apply beside a reference too, so they are checked
 	// first: the object they build is not the reference's target alone.
 	for _, keyword := range composed {
@@ -215,7 +242,11 @@ func (c *compiler) walk(schema map[string]any, path string, root bool) *object {
 		return nil
 	}
 	if raw, ok := schema["$ref"]; ok {
-		return c.reference(schema, raw, path)
+		o := c.reference(schema, raw, path)
+		if names := requiredNames(schema); o != nil && len(names) > 0 {
+			c.requiredBeside = append(c.requiredBeside, requiredReference{object: o, names: names})
+		}
+		return o
 	}
 	if c.depth >= maxDepth {
 		c.warn(path, "the schema nests more than %d levels deep, so the objects below are left open", maxDepth)
@@ -247,16 +278,111 @@ func (c *compiler) walk(schema map[string]any, path string, root bool) *object {
 		// A schema for further members: the author allows them.
 		o.closed = false
 	}
+	// A required member is never filled: a call leaving it out is an error
+	// for the upstream to report, and a default does not satisfy "required".
+	required := requiredNames(schema)
 	c.depth++
 	defer func() { c.depth-- }()
 	for _, name := range o.accepted {
-		if sub, ok := properties[name].(map[string]any); ok {
-			o.properties[name] = c.walk(sub, schemaPath(path, name), false)
-		} else {
+		sub, ok := properties[name].(map[string]any)
+		if !ok {
 			o.properties[name] = nil
+			continue
+		}
+		subPath, subAt := schemaPath(path, name), at+"/properties/"+escapeToken(name)
+		o.properties[name] = c.walk(sub, subPath, subAt, plain, false)
+		if header, ok := sub["x-mcp-header"].(string); ok && plain && isToken(header) {
+			if o.headers == nil {
+				o.headers = map[string]string{}
+			}
+			o.headers[name] = "Mcp-Param-" + header
+		}
+		if required[name] {
+			continue
+		}
+		if _, ok := sub["default"]; ok {
+			c.candidates = append(c.candidates, candidate{object: o, name: name, path: subPath, at: subAt, value: subAt + "/default"})
+		} else if value, ok := c.referencedDefault(sub); ok {
+			c.candidates = append(c.candidates, candidate{object: o, name: name, path: subPath, at: subAt, value: value})
 		}
 	}
 	return o
+}
+
+// holdsKey reports whether any object in a decoded JSON value has a member
+// named key, data included, so it errs toward true.
+func holdsKey(value any, key string) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		if _, ok := v[key]; ok {
+			return true
+		}
+		for _, member := range v {
+			if holdsKey(member, key) {
+				return true
+			}
+		}
+	case []any:
+		for _, element := range v {
+			if holdsKey(element, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// requiredReference is a reference whose schema also lists "required".
+type requiredReference struct {
+	object *object
+	names  map[string]bool
+}
+
+// requiredNames returns the members a schema lists as "required".
+func requiredNames(schema map[string]any) map[string]bool {
+	list, _ := schema["required"].([]any)
+	names := map[string]bool{}
+	for _, name := range list {
+		if name, ok := name.(string); ok {
+			names[name] = true
+		}
+	}
+	return names
+}
+
+// referencedDefault returns the JSON Pointer of the default a member's
+// schema takes from the schema its reference names, following a chain of
+// references within this schema, as JSON Schema applies the annotations of
+// a reference's target to the same value. Each reference's answer is kept,
+// so many references into one chain follow it once, and a chain that loops
+// back on itself has no default.
+func (c *compiler) referencedDefault(schema map[string]any) (string, bool) {
+	ref, ok := schema["$ref"].(string)
+	if !ok {
+		return "", false
+	}
+	tokens, ok := pointer(ref)
+	if !ok {
+		return "", false
+	}
+	key := fmt.Sprintf("%q", tokens)
+	if found, seen := c.refDefaults[key]; seen {
+		return found, found != ""
+	}
+	// Recorded before following the chain, so a loop ends here.
+	c.refDefaults[key] = ""
+	target, ok := c.resolve(tokens)
+	if !ok {
+		return "", false
+	}
+	found := ""
+	if _, ok := target["default"]; ok {
+		found = tokensPointer(tokens) + "/default"
+	} else {
+		found, _ = c.referencedDefault(target)
+	}
+	c.refDefaults[key] = found
+	return found, found != ""
 }
 
 // reference reads a schema holding "$ref". A target within this schema is
@@ -293,7 +419,7 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	// whichever argument reached it first.
 	saved := c.depth
 	c.depth = 0
-	o.link = c.walk(target, cut(ref), false)
+	o.link = c.walk(target, cut(ref), tokensPointer(tokens), false, false)
 	c.depth = saved
 	return o
 }

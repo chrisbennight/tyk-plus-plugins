@@ -10,6 +10,7 @@ import (
 	"github.com/cedar-policy/cedar-go"
 	jsonv2 "github.com/go-json-experiment/json"
 
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/argschema"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
 )
 
@@ -150,16 +151,45 @@ func ambiguousNames(args map[string]json.RawMessage, declared map[string]string)
 	return false
 }
 
-// Decide decides a call to an upstream tool. A call Cedar permits is refused
-// with "undeclared_argument" when it carries members the tool's approved
+// Decide decides a call to an upstream tool, with the defaults of the tool's
+// approved definition filled in first, as FillDefaults does, so the rules
+// read the call the upstream receives. A call Cedar permits is refused with
+// "undeclared_argument" when it carries members the tool's approved
 // definition does not declare, in an object the gateway closes; see
-// UndeclaredArguments.
+// UndeclaredArguments. A call that filling would make too large is refused
+// with "invalid_call".
 func (s *Snapshot) Decide(who Caller, proxy, upstream, name string, args json.RawMessage) (string, []string) {
+	args, _, err := s.FillDefaults(proxy, name, args)
+	if err != nil {
+		return "invalid_call", nil
+	}
+	return s.DecideFilled(who, proxy, upstream, name, args)
+}
+
+// DecideFilled decides a call as Decide does, on arguments FillDefaults has
+// already filled in. Filling is not repeated: a second fill would reach
+// into objects the first one added, so the call decided would differ from
+// the one forwarded.
+func (s *Snapshot) DecideFilled(who Caller, proxy, upstream, name string, args json.RawMessage) (string, []string) {
 	reason, ids := s.decideRules(who, proxy, upstream, name, args)
 	if reason == "permitted" && s.UndeclaredArguments(proxy, name, args) != "" {
 		return "undeclared_argument", ids
 	}
 	return reason, ids
+}
+
+// FillDefaults returns a call's arguments with the defaults of the tool's
+// approved definition filled in where the call leaves out an optional
+// member, and the members filled; see argschema.Shape.Fill. Filling the
+// result again may add defaults inside the objects it added, so a call is
+// filled once. A tool without an approved definition has no
+// defaults to fill.
+func (s *Snapshot) FillDefaults(proxy, name string, args json.RawMessage) (json.RawMessage, []argschema.Filled, error) {
+	t := s.tools[proxy].Tools[name]
+	if t == nil || t.shape == nil {
+		return args, nil, nil
+	}
+	return t.shape.Fill(args)
 }
 
 // UndeclaredArguments returns the message refusing a call's members that the

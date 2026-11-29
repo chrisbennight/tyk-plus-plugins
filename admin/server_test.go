@@ -486,7 +486,7 @@ func TestAnApprovalCanOptOutOfRefusingUndeclaredArguments(t *testing.T) {
 	cookie, csrf := d.signIn(reviewer)
 	base := active(t, d.cfg.store)
 	page := body(t, d.get("/change?proxy=governed&tool=change&fp="+fp, cookie))
-	if !strings.Contains(page, "leaves these parts of the input schema open") || !strings.Contains(page, "target: ") ||
+	if !strings.Contains(page, "but not in these parts of the input schema") || !strings.Contains(page, "target: ") ||
 		!strings.Contains(page, `name="forward_undeclared"`) || strings.Contains(page, ` checked>`) {
 		t.Fatalf("change page:\n%s", page)
 	}

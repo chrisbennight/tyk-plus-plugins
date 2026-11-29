@@ -162,6 +162,14 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		attrs = append(attrs, "code_mode_run", nested.Run)
 	}
 	slog.Info("Cedar authorization", attrs...)
+	if reason == "undeclared_argument" {
+		// MCP treats input validation errors as tool execution errors
+		// (SEP-1303), so the model is told which members to drop and can
+		// correct the call. The upstream is not called.
+		writeResult(w, req.id, map[string]any{"isError": true, "content": []map[string]any{
+			{"type": "text", "text": state.UndeclaredArguments(oas.GetTykExtension().Info.ID, name, call.Arguments)}}})
+		return
+	}
 	if reason == "permitted" && builtIn {
 		answerCodeMode(w, r, call.ID, name, call.Arguments, call.Meta, who, method, oas.GetTykExtension().Info.ID)
 		return

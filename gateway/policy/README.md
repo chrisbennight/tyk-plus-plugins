@@ -92,6 +92,7 @@ Every field of a tool entry is optional:
 - `tags` is a list of names you choose. Rules see it as `resource.reviewed.tags`, for example `resource.reviewed.tags.contains("directory")`.
 - `arguments` selects top-level call arguments for rules, typed `string`, `long`, or `boolean`. Rules see them as `context.strings`, `context.numbers`, and `context.flags`, for example `context.numbers.contains({name: "count", value: 2})`.
 - `definition` is the upstream’s tool object copied from `tools/list` during review. Rules can match its annotations through `resource.upstreamAnnotations.strings`, `.numbers`, and `.flags`, and the direct `readOnlyHint` field. Nested values, nulls, and non-integer numbers are omitted. Upstream annotations can only restrict an otherwise permitted call.
+- `undeclaredArguments` is `"refuse"` (the default when left out) or `"forward"`. With `"forward"`, the tool is opted out of [refusing undeclared arguments](#undeclared-arguments): only objects its definition itself closes with `"additionalProperties": false` refuse members it does not declare. Set it for a tool whose upstream reads members its schema leaves out, from the review dashboard when approving the definition, or in this file.
 
 A fact or tag that a tool does not have contributes nothing to a rule. Write rules so that a missing fact cannot grant access.
 
@@ -117,7 +118,7 @@ An argument the call does not send is not a fact, so **a forbid that tests an ar
 
 A permitted call to an upstream tool reaches the upstream as the gateway writes it from the reading it decided on, not as the client's bytes, so the upstream's JSON parser reads the same members, names and values the gateway read. Two things remain the upstream's own: how it handles numbers (see the last point below), and any JSON text held inside a string argument, which the gateway forwards as a string and the upstream may parse again; a rule that matches text inside such an argument does not govern the structure the upstream reads from it.
 
-- Every member the client sent is kept, at every level, including members the gateway does not read, such as `task` or keys in `_meta`. Members keep the order of the body the plug-in reads; with Tyk's tracing on, that is Tyk's rewrite (below), which has already reordered them.
+- Every member of the body the plug-in reads is kept, at every level, including members the gateway does not read, such as `task` or keys in `_meta`, in that body's order. Without Tyk's tracing, that body is the client's. With tracing on, it is Tyk's rewrite (below), which has already reordered members and kept only one copy of any member Tyk reads into a map.
 - Whitespace is dropped, and every string and member name is written with its shortest escaping: `"\u006eame"` arrives as `"name"`, and `"x\/y"` as `"x/y"`.
 - Number text is kept exactly as sent: `1e2`, `-0`, `1.0` and `9007199254740993` arrive unchanged.
 - The forwarded request carries the new body's length.
@@ -125,8 +126,19 @@ A permitted call to an upstream tool reaches the upstream as the gateway writes 
 Calls the plug-in answers itself, such as [Code Mode](#code-mode) tools, and refused calls reach no upstream. Requests other than tool calls are forwarded as the client sent them, once their envelope passes the check above.
 
 - With Tyk's OpenTelemetry tracing on, Tyk writes its trace context into `params._meta` before the plug-in runs. The plug-in reads, decides and forwards that body, so the trace context reaches the upstream.
-- When Tyk's analytics are on (`enable_analytics`, off in the shipped `tyk.conf`), its MCP analytics record the body the client sent, not the one forwarded. The plug-in's decision log records each decision, made on the call as it is forwarded. A permitted call that then cannot be given an upstream credential is not forwarded, and is logged separately as `Upstream credential unavailable`.
+- When Tyk's analytics are on (`enable_analytics`, off in the shipped `tyk.conf`), its MCP analytics record the body the client sent, not the one forwarded. The plug-in's decision log records each decision, made on the call as it is forwarded. A permitted call that then cannot be given an upstream credential is not forwarded, and is logged separately as `Upstream credential unavailable`, or as `Token exchange failed` when the identity provider refuses or fails a [token exchange](../token-exchange.md).
 - Only integers that rules read are limited to -(2^53-1) to 2^53-1 (see [argument names](#argument-names)). Other numbers, such as undeclared arguments and values inside objects, are forwarded with their text unchanged, and a JavaScript upstream may round integers beyond 2^53.
+
+### Undeclared arguments
+
+A permitted call to an upstream tool is refused when it carries a member that the tool's approved `definition` does not declare. Re-encoding a call does not stop an upstream from acting on such a member: an upstream that matches names regardless of letter case would, for example, read an undeclared `Mode` as its own `mode`, a value no rule ever saw. Silently dropping such members is no better, since a call missing a filter it meant to send can act on everything.
+
+- Every object in the definition's `inputSchema` that declares `properties` is treated as closed, at every level reachable through a chain of `properties` keys, whether or not the schema sets `"additionalProperties": false`.
+- Objects that declare no `properties`, such as `{"type": "object"}`, are maps whose keys the author left free, and stay open. So do objects whose `additionalProperties` is a schema, and objects inside arrays.
+- A `$ref` to a JSON Pointer within the same schema, such as `#/$defs/Address`, is followed, as long as the schema holding it declares no members of its own. Each target is read once and shared by every reference to it, so a recursive schema is closed at every depth.
+- Objects built with `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, `dependentSchemas`, draft-07 `dependencies` holding schemas, or `unevaluatedProperties`, a `$ref` to another document or beside the object's own members, objects with `patternProperties` (JSON Schema patterns are ECMA-262 regular expressions, which this gateway does not evaluate), objects inside another schema resource started by a nested `$id`, and objects nested more than 64 levels deep stay open, because their declared members are spread over places the gateway does not merge. The review dashboard lists each such place on a definition's change page, and flags it on bulk approvals, so you know where undeclared members are not refused. A tool already approved shows its warnings when its definition next changes.
+- The refusal is a tool result with `isError: true`, not a JSON-RPC error, as MCP requires of input validation errors, so the model can correct the call. Its text names the undeclared members and the members each object accepts, and is the same for the same call. Names are quoted and cut to 64 bytes, a path shows at most its last eight names, each list at most twenty names, and the check stops at the fifth object with undeclared members, so the message stays a few kilobytes whatever the call. The decision log records it with the reason `undeclared_argument`, and the upstream is not called.
+- A tool without an approved `definition` refuses nothing for this reason, and a tool opted out with `undeclaredArguments` refuses only where its definition closes an object itself. Activation checks are decided the same way.
 
 ## Rules
 
@@ -345,7 +357,16 @@ A declared `long` argument outside -(2^53-1) to 2^53-1 is now refused (see [Argu
 
 ### Upgrading to forwarded calls
 
-Permitted tool calls now reach the upstream as the gateway's own encoding (see [forwarded calls](#forwarded-calls)). The call keeps every member and value the client sent; only whitespace and escaping change, apart from the trace context Tyk itself adds to `params._meta` when tracing is on. Names that differ only in letter case, or that hold a control character, are now refused in any object of a call to an upstream tool, where earlier builds checked only the top level, `params` and the top-level arguments; activation checks are decided the same way. A set whose activation checks send such arguments fails validation here, so run `cedar-policy show -store <store>` from the new image before upgrading, as for [the integer limit](#upgrading-to-the-integer-limit).
+Permitted tool calls now reach the upstream as the gateway's own encoding (see [forwarded calls](#forwarded-calls)). Without Tyk's tracing, the call keeps every member and value the client sent; only whitespace and escaping change. With tracing on, the call is Tyk's rewrite, as described under [forwarded calls](#forwarded-calls). Names that differ only in letter case, or that hold a control character, are now refused in any object of a call to an upstream tool, where earlier builds checked only the top level, `params` and the top-level arguments; activation checks are decided the same way. A set whose activation checks send such arguments fails validation here, so run `cedar-policy show -store <store>` from the new image before upgrading, as for [the integer limit](#upgrading-to-the-integer-limit).
+
+### Upgrading to refusing undeclared arguments
+
+Calls to a tool with an approved `definition` are now refused when they carry members the definition does not declare (see [undeclared arguments](#undeclared-arguments)). Two things constrain the order of an upgrade. A gateway that starts on a set whose activation checks fail has no valid set and refuses every tool call, and the dashboard cannot change a set until one is valid. And gateways, `cedar-policy` and dashboards built before this change refuse a set that uses the new `undeclaredArguments` field, so the opt-out cannot be set before upgrading. Upgrade in this order:
+
+1. Run `cedar-policy show -store <store>` from the new image. It validates the active set with the new code, without changing the store, and reports any failure in its `error` field.
+2. If an activation check fails because it expects a permit for a call carrying an undeclared member, change that check, for example by removing the member from its `arguments`. Do not declare the member in the tool's approved `definition` instead: on a proxy under drift enforcement, an approved definition that differs from the one the upstream declares stops every call to that tool. Publish the result with `promote` from the build you run now, and repeat step 1 until it passes.
+3. Upgrade every gateway, `cedar-policy` and dashboard that shares the store.
+4. Opt out, with `undeclaredArguments`, any tool whose upstream you know reads members its schema leaves out. The dashboard shows a definition's warnings when it is next reviewed.
 
 ### Upgrading to approval refusals
 

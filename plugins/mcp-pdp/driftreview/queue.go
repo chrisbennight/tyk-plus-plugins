@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/argschema"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/drift"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
 	jsonv2 "github.com/go-json-experiment/json"
@@ -183,6 +184,28 @@ type Decision struct {
 	Text       string
 	// Approve is set to approve, and unset to reject.
 	Approve bool
+	// ForwardUndeclared, when set on an approval, sets whether the tool is
+	// opted out of refusing members its definition does not declare. Unset,
+	// the tool keeps its current setting.
+	ForwardUndeclared *bool
+}
+
+// SchemaWarnings names the parts of a tool definition's input schema that
+// the gateway leaves open, because it cannot tell which members they
+// declare, so a reviewer knows where undeclared members are not refused.
+func SchemaWarnings(definition jsontext.Value) []string {
+	var d struct {
+		InputSchema jsontext.Value `json:"inputSchema"`
+	}
+	if jsonv2.Unmarshal(definition, &d) != nil {
+		return nil
+	}
+	_, warnings := argschema.Compile(d.InputSchema, false)
+	out := make([]string, 0, len(warnings))
+	for _, w := range warnings {
+		out = append(out, w.String())
+	}
+	return out
 }
 
 // Describe names a decision's subject for a terminal, with hidden
@@ -342,6 +365,13 @@ func apply(proxy map[string]jsontext.Value, instructions map[string]string, acti
 			return err
 		}
 		tools[d.Tool]["definition"] = definition
+		if d.ForwardUndeclared != nil {
+			if *d.ForwardUndeclared {
+				tools[d.Tool]["undeclaredArguments"] = jsontext.Value(`"forward"`)
+			} else {
+				delete(tools[d.Tool], "undeclaredArguments")
+			}
+		}
 	} else if approved, _, _ := view.Approved(d.Tool); approved == d.Fingerprint {
 		return errors.New("this is the approved definition")
 	}

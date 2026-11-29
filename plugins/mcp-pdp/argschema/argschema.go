@@ -1,0 +1,502 @@
+// Package argschema reads a tool's input schema to find the arguments the
+// tool declares, so the gateway can refuse a call carrying members the tool
+// does not declare.
+//
+// An object schema that declares properties is treated as closed, at every
+// level reachable from the root through a chain of "properties" keys, even
+// when the schema does not set "additionalProperties": false. JSON Schema
+// leaves such objects open, and every public MCP tool schema surveyed in
+// "Oops!... I Parsed It Again" (arXiv 2611.30624) accepts undeclared
+// members, so a gateway that waited for the upstream to close its schema
+// would almost never refuse one. Objects that declare no properties are maps
+// whose keys the author left free, and stay open, as do objects whose
+// "additionalProperties" is a schema.
+//
+// Objects built with composition keywords stay open, with a warning, since
+// their declared members are spread over branches this package does not
+// merge. So do objects with "patternProperties", whose ECMA-262 patterns Go's
+// regexp does not match the same way, and objects inside another schema
+// resource started by a nested "$id". A "$ref" to a JSON Pointer within the
+// same schema is followed, so that nested models placed under "$defs", as
+// Pydantic writes them, are closed too. Each reference target is compiled
+// once and shared, however many properties refer to it.
+package argschema
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
+)
+
+// dictionaries are the keywords whose value maps names to schemas.
+var dictionaries = []string{"$defs", "definitions", "properties", "patternProperties", "dependentSchemas"}
+
+// composed are the keywords whose objects stay open: an object using one
+// may declare members in places this package does not read.
+var composed = []string{"allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas", "unevaluatedProperties", "$dynamicRef"}
+
+// Shape is what a tool's input schema declares, for the objects the gateway
+// closes.
+type Shape struct {
+	root *object
+}
+
+// object is one object of a tool's arguments that declares properties.
+type object struct {
+	// closed is set when members it does not declare are refused.
+	closed bool
+	// properties maps each declared member to its own object, or to nil
+	// when its value is not an object the gateway closes.
+	properties map[string]*object
+	// accepted lists the declared members in name order.
+	accepted []string
+	// link, set on the object of a reference, is the object its target
+	// compiled to; Compile shortens every link to one step.
+	link *object
+}
+
+// target returns the object a reference's object stands for.
+func (o *object) target() *object {
+	if o.link != nil {
+		return o.link
+	}
+	return o
+}
+
+// Warning describes part of a schema the gateway leaves open because it
+// cannot tell which members it declares.
+type Warning struct {
+	// Path names the object, as property names joined by ".", or "" for the
+	// top level.
+	Path   string
+	Reason string
+}
+
+func (w Warning) String() string {
+	if w.Path == "" {
+		return "the arguments: " + w.Reason
+	}
+	return w.Path + ": " + w.Reason
+}
+
+// Compile reads a tool's inputSchema. With forwardUndeclared set, an object
+// is closed only when its schema sets "additionalProperties": false, as for
+// a tool a reviewer opted out. A schema that is not a JSON object closes
+// nothing, with a warning.
+func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
+	// The schema is decoded once into a tree, which the compiler and the
+	// pointers it follows then read without decoding again.
+	var root map[string]any
+	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
+		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
+	}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}}
+	shape := &Shape{root: c.walk(root, "", true)}
+	c.shortenLinks()
+	if c.dropped > 0 {
+		c.warnings = append(c.warnings, Warning{Reason: fmt.Sprintf("%d more parts of the schema are left open", c.dropped)})
+	}
+	return shape, c.warnings
+}
+
+// Limits on a refusal message, so that a call cannot make the gateway build
+// a message larger than a few kilobytes, however many objects it repeats.
+const (
+	maxFindings  = 5
+	maxNames     = 20
+	maxNameBytes = 64
+	maxPathNames = 8
+	// maxWarnings and maxPathBytes bound the warnings shown to a reviewer.
+	maxWarnings  = 20
+	maxPathBytes = 512
+	// maxDepth bounds how deeply objects nest within one schema the
+	// compiler reads, counting from the input schema or a reference's
+	// target; deeper objects are left open, with a warning. No tool schema
+	// in practice nests so deeply.
+	maxDepth = 64
+)
+
+type compiler struct {
+	root     map[string]any
+	forward  bool
+	warnings []Warning
+	// refs holds the object for each reference target, by its decoded JSON
+	// Pointer, so every spelling of one target shares one object. The object
+	// is created before its target is read, so a reference back to it from
+	// inside the target shares it too.
+	refs map[string]*object
+	// depth counts the objects being read, one inside another, within the
+	// input schema or the reference target being compiled.
+	depth int
+	// dropped counts warnings past maxWarnings.
+	dropped int
+	// names holds the reference each reference object was made for, to name
+	// it in a warning.
+	names map[*object]string
+}
+
+// shortenLinks points every reference's object straight at the object it
+// finally stands for, so checking a call follows at most one link. Each
+// object's end is found once and recorded, so the work is linear in the
+// number of references. A chain of references that loops back on itself
+// stands for nothing, and is left open with a warning naming where the loop
+// was found.
+func (c *compiler) shortenLinks() {
+	end := map[*object]*object{}
+	for _, key := range slices.Sorted(maps.Keys(c.refs)) {
+		var chain []*object
+		inChain := map[*object]bool{}
+		current := c.refs[key]
+		for current.link != nil && end[current] == nil && !inChain[current] {
+			inChain[current] = true
+			chain = append(chain, current)
+			current = current.link
+		}
+		var target *object
+		switch {
+		case end[current] != nil:
+			target = end[current]
+		case current.link == nil:
+			target = current
+		default:
+			c.warn(c.names[current], "a chain of references loops back on itself, so the object it names is left open")
+			target = &object{properties: map[string]*object{}}
+		}
+		for _, o := range chain {
+			end[o] = target
+			o.link = target
+		}
+	}
+}
+
+// warn records a part of the schema left open. At most maxWarnings are
+// kept, so a definition cannot make its review page hold an unbounded list.
+func (c *compiler) warn(path, format string, args ...any) {
+	if len(c.warnings) >= maxWarnings {
+		c.dropped++
+		return
+	}
+	c.warnings = append(c.warnings, Warning{Path: path, Reason: fmt.Sprintf(format, args...)})
+}
+
+// walk reads one schema at path; root is set for the input schema itself.
+// It returns nil for a schema whose members the gateway leaves open.
+func (c *compiler) walk(schema map[string]any, path string, root bool) *object {
+	// Composition keywords apply beside a reference too, so they are checked
+	// first: the object they build is not the reference's target alone.
+	for _, keyword := range composed {
+		if _, ok := schema[keyword]; ok {
+			c.warn(path, "%q may declare members this gateway does not read, so the object is left open", keyword)
+			return nil
+		}
+	}
+	// Draft-07 "dependencies" holds either lists of required names or, like
+	// "dependentSchemas", schemas that may declare more members.
+	if deps, ok := schema["dependencies"].(map[string]any); ok {
+		for _, value := range deps {
+			if _, isSchema := value.(map[string]any); isSchema {
+				c.warn(path, "%q may declare members this gateway does not read, so the object is left open", "dependencies")
+				return nil
+			}
+		}
+	}
+	if _, ok := schema["$id"]; ok && !root {
+		// A nested $id starts another schema resource, against which the
+		// references inside it resolve.
+		c.warn(path, "%q starts another schema resource, so the object is left open", "$id")
+		return nil
+	}
+	if raw, ok := schema["$ref"]; ok {
+		return c.reference(schema, raw, path)
+	}
+	if c.depth >= maxDepth {
+		c.warn(path, "the schema nests more than %d levels deep, so the objects below are left open", maxDepth)
+		return nil
+	}
+	if _, ok := schema["patternProperties"]; ok {
+		// JSON Schema patterns are ECMA-262 regular expressions, which Go's
+		// regexp does not match the same way, such as for \s.
+		c.warn(path, "%q uses regular expressions this gateway does not evaluate, so the object is left open", "patternProperties")
+		return nil
+	}
+	rawProperties, ok := schema["properties"]
+	if !ok {
+		// A map whose keys the author left free.
+		return nil
+	}
+	properties, ok := rawProperties.(map[string]any)
+	if !ok {
+		c.warn(path, "%q is not an object, so the object is left open", "properties")
+		return nil
+	}
+	o := &object{properties: map[string]*object{}, accepted: slices.Sorted(maps.Keys(properties))}
+	switch additional := schema["additionalProperties"]; additional {
+	case false:
+		o.closed = true
+	case nil, true:
+		o.closed = !c.forward
+	default:
+		// A schema for further members: the author allows them.
+		o.closed = false
+	}
+	c.depth++
+	defer func() { c.depth-- }()
+	for _, name := range o.accepted {
+		if sub, ok := properties[name].(map[string]any); ok {
+			o.properties[name] = c.walk(sub, schemaPath(path, name), false)
+		} else {
+			o.properties[name] = nil
+		}
+	}
+	return o
+}
+
+// reference reads a schema holding "$ref". A target within this schema is
+// compiled once, with its own depth count, and every reference to it, from
+// any depth and in any spelling, shares the result.
+func (c *compiler) reference(schema map[string]any, raw any, path string) *object {
+	ref, _ := raw.(string)
+	for _, own := range []string{"properties", "patternProperties", "additionalProperties"} {
+		if _, ok := schema[own]; ok {
+			c.warn(path, "%q beside %q applies both, so the object is left open", "$ref", own)
+			return nil
+		}
+	}
+	tokens, ok := pointer(ref)
+	if !ok {
+		c.warn(path, "the reference %s is not within this schema, so the object is left open", quote(ref))
+		return nil
+	}
+	// Each token is quoted, so no two pointers share a key.
+	key := fmt.Sprintf("%q", tokens)
+	if o, seen := c.refs[key]; seen {
+		return o
+	}
+	// An object left open has no declared members and is not closed, so it
+	// refuses nothing.
+	o := &object{properties: map[string]*object{}}
+	c.refs[key], c.names[o] = o, cut(ref)
+	target, ok := c.resolve(tokens)
+	if !ok {
+		c.warn(cut(ref), "the reference does not name a schema this gateway can follow, so the object is left open")
+		return o
+	}
+	// The target's warnings name its place in the schema, once, rather than
+	// whichever argument reached it first.
+	saved := c.depth
+	c.depth = 0
+	o.link = c.walk(target, cut(ref), false)
+	c.depth = saved
+	return o
+}
+
+// pointer reads a reference within this schema: a URI fragment holding a
+// JSON Pointer (RFC 6901), percent-decoded, as its tokens.
+func pointer(ref string) ([]string, bool) {
+	if !strings.HasPrefix(ref, "#/") {
+		return nil, false
+	}
+	fragment, err := url.PathUnescape(ref[1:])
+	if err != nil {
+		return nil, false
+	}
+	tokens := strings.Split(fragment[1:], "/")
+	for i, token := range tokens {
+		tokens[i] = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
+	}
+	return tokens, true
+}
+
+// resolve follows a pointer's tokens from the schema's root, through objects
+// and arrays. It does not follow a pointer whose path or target is a schema
+// that sets $id, since references there resolve against another schema
+// resource.
+func (c *compiler) resolve(tokens []string) (map[string]any, bool) {
+	var current any = c.root
+	// dictionary is set while the pointer is inside a map of named schemas,
+	// such as $defs, whose keys are names rather than schema keywords.
+	dictionary := false
+	for _, token := range tokens {
+		switch node := current.(type) {
+		case map[string]any:
+			next, ok := node[token]
+			if !ok {
+				return nil, false
+			}
+			current = next
+		case []any:
+			index, err := strconv.Atoi(token)
+			if err != nil || index < 0 || index >= len(node) || token != strconv.Itoa(index) {
+				return nil, false
+			}
+			current = node[index]
+		default:
+			return nil, false
+		}
+		// A map entered through a keyword such as $defs maps names to
+		// schemas; a map entered through one of its names is a schema.
+		dictionary = !dictionary && slices.Contains(dictionaries, token)
+		if schema, ok := current.(map[string]any); ok && !dictionary {
+			if _, ok := schema["$id"]; ok {
+				return nil, false
+			}
+		}
+	}
+	target, ok := current.(map[string]any)
+	return target, ok
+}
+
+// Undeclared returns a message naming the members of arguments that the
+// tool does not declare, in the objects the gateway closes, and the members
+// each such object accepts. It returns "" when there are none, including
+// when arguments are not a JSON object, which the upstream checks itself.
+//
+// It reads the arguments once and stops at the maxFindings-th object with
+// undeclared members, so its time and memory are bounded by the size of the
+// call and its message by the limits below. Objects are reported in the
+// order they end in the call, so the same call always gets the same message.
+func (s *Shape) Undeclared(arguments json.RawMessage) string {
+	if s == nil || s.root == nil {
+		return ""
+	}
+	type frame struct {
+		object *object
+		parent *frame
+		name   string
+		// undeclared holds the first maxNames undeclared names, and count
+		// all of them.
+		undeclared []string
+		count      int
+	}
+	// path names an object by at most its last maxPathNames members.
+	path := func(f *frame) string {
+		var parts []string
+		for ; f.parent != nil; f = f.parent {
+			if len(parts) == maxPathNames {
+				parts = append(parts, "…")
+				break
+			}
+			parts = append(parts, quote(f.name))
+		}
+		slices.Reverse(parts)
+		return strings.Join(parts, ".")
+	}
+	dec := jsontext.NewDecoder(bytes.NewReader(arguments))
+	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
+		return ""
+	}
+	stack := []*frame{{object: s.root.target()}}
+	var findings []string
+	for len(stack) > 0 {
+		top := stack[len(stack)-1]
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return ""
+		}
+		if tok.Kind() == '}' {
+			stack = stack[:len(stack)-1]
+			if top.count > 0 {
+				findings = append(findings, top.object.describe(path(top), top.undeclared, top.count))
+				if len(findings) == maxFindings {
+					findings = append(findings, "Further arguments were not checked.")
+					break
+				}
+			}
+			continue
+		}
+		name := tok.String()
+		child, declared := top.object.properties[name]
+		if !declared && top.object.closed {
+			if top.count < maxNames {
+				top.undeclared = append(top.undeclared, name)
+			}
+			top.count++
+		}
+		if child != nil && dec.PeekKind() == '{' {
+			if _, err := dec.ReadToken(); err != nil {
+				return ""
+			}
+			stack = append(stack, &frame{object: child.target(), parent: top, name: name})
+			continue
+		}
+		if dec.SkipValue() != nil {
+			return ""
+		}
+	}
+	return strings.Join(findings, " ")
+}
+
+// describe writes one object's finding: at most maxNames names in each
+// list, each quoted and cut to maxNameBytes, so names holding punctuation
+// cannot be read as several names or a different path.
+func (o *object) describe(path string, undeclared []string, count int) string {
+	where := ""
+	if path != "" {
+		where = " in " + path
+	}
+	slices.Sort(undeclared)
+	accepted := "none"
+	if len(o.accepted) > 0 {
+		accepted = names(o.accepted, len(o.accepted))
+	}
+	return fmt.Sprintf("Arguments the tool does not declare%s: %s. Arguments it accepts%s: %s.", where, names(undeclared, count), where, accepted)
+}
+
+// names quotes up to maxNames names, noting how many of count are left out.
+func names(list []string, count int) string {
+	shown := list[:min(len(list), maxNames)]
+	quoted := make([]string, len(shown))
+	for i, n := range shown {
+		quoted[i] = quote(n)
+	}
+	text := strings.Join(quoted, ", ")
+	if count > len(shown) {
+		text += fmt.Sprintf(" and %d more", count-len(shown))
+	}
+	return text
+}
+
+// quote writes a name as a JSON string, cut to maxNameBytes.
+func quote(name string) string {
+	return strconv.Quote(cut(name))
+}
+
+// schemaPath names a property's place in the schema for a warning: each
+// name cut to maxNameBytes, and the path to its last maxPathBytes, so a
+// deep or wide schema cannot make its warnings large.
+func schemaPath(path, name string) string {
+	name = cut(name)
+	if name == "" || strings.ContainsAny(name, ".:\"\\ ") || !strconv.CanBackquote(name) {
+		// Quoted, a name holding a separator cannot read as a path of
+		// several names.
+		name = strconv.Quote(name)
+	}
+	path = join(path, name)
+	if len(path) > maxPathBytes {
+		path = "…" + strings.ToValidUTF8(path[len(path)-maxPathBytes:], "")
+	}
+	return path
+}
+
+// cut shortens text to maxNameBytes.
+func cut(text string) string {
+	if len(text) > maxNameBytes {
+		return strings.ToValidUTF8(text[:maxNameBytes], "") + "…"
+	}
+	return text
+}
+
+func join(path, name string) string {
+	if path == "" {
+		return name
+	}
+	return path + "." + name
+}

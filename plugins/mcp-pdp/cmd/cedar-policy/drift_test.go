@@ -484,6 +484,33 @@ func TestRevokeWithdrawsTheApprovedDefinition(t *testing.T) {
 	}
 }
 
+// An approval can set or clear a tool's opt-out from refusing undeclared
+// arguments; an approval that does not mention it keeps the current setting.
+func TestAnApprovalSetsTheUndeclaredArgumentsOptOut(t *testing.T) {
+	r := newReview(t, map[string]string{"change": approvedChange})
+	actor := policy.Actor{Issuer: "local", Subject: "test"}
+	yes, no := true, false
+	for i, c := range []struct {
+		definition string
+		forward    *bool
+		want       bool
+	}{
+		{changedChange, &yes, true},
+		{newerChange, nil, true},
+		{changedChange, &no, false},
+	} {
+		fp := r.queue("change", c.definition, "one", time.Now())
+		decision := driftreview.Decision{Proxy: "governed", Tool: "change", Fingerprint: fp, Definition: []byte(c.definition), Approve: true, ForwardUndeclared: c.forward}
+		if _, err := driftreview.Apply(r.store, r.active().Version, "opt-out", actor, epoch, []driftreview.Decision{decision}); err != nil {
+			t.Fatalf("approval %d: %v", i, err)
+		}
+		view, _ := r.active().Drift("governed")
+		if got := view.ForwardsUndeclared("change"); got != c.want {
+			t.Fatalf("approval %d: opted out %v, want %v", i, got, c.want)
+		}
+	}
+}
+
 // No review may approve an upstream tool under a reserved Code Mode name:
 // approving it by name is refused with the reason, approving all leaves it
 // waiting and adopts the rest, and rejecting it works.

@@ -475,3 +475,32 @@ func TestChangedWordsAreMarked(t *testing.T) {
 		t.Fatalf("old %+v new %+v", o, n)
 	}
 }
+
+// The change page names the parts of a definition's input schema the gateway
+// leaves open, and an approval can opt the tool out of refusing undeclared
+// arguments.
+func TestAnApprovalCanOptOutOfRefusingUndeclaredArguments(t *testing.T) {
+	d := newDashboard(t)
+	definition := `{"name":"change","description":"Change a record.","inputSchema":{"type":"object","properties":{"count":{"type":"integer"},"target":{"anyOf":[{"type":"object"}]}}}}`
+	fp := d.queue("change", definition)
+	cookie, csrf := d.signIn(reviewer)
+	base := active(t, d.cfg.store)
+	page := body(t, d.get("/change?proxy=governed&tool=change&fp="+fp, cookie))
+	if !strings.Contains(page, "leaves these parts of the input schema open") || !strings.Contains(page, "target: ") ||
+		!strings.Contains(page, `name="forward_undeclared"`) || strings.Contains(page, ` checked>`) {
+		t.Fatalf("change page:\n%s", page)
+	}
+	res := d.post("/decide", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "tool": {"change"}, "fingerprint": {fp}, "base": {base},
+		"action": {"approve"}, "undeclared_setting": {"1"}, "forward_undeclared": {"1"}})
+	if res.StatusCode != http.StatusSeeOther || !strings.HasSuffix(res.Header.Get("Location"), "done=approved") {
+		t.Fatalf("approve: %d %s %s", res.StatusCode, res.Header.Get("Location"), body(t, res))
+	}
+	snapshot, _, err := policy.LoadSet(d.cfg.store, active(t, d.cfg.store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, _ := snapshot.Drift("governed")
+	if !view.ForwardsUndeclared("change") {
+		t.Fatal("the approval did not opt the tool out")
+	}
+}

@@ -23,6 +23,7 @@
 package argschema
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -52,6 +53,8 @@ type object struct {
 	// properties maps each declared member to its own object, or to nil
 	// when its value is not an object the gateway closes.
 	properties map[string]*object
+	// accepted lists the declared members in name order.
+	accepted []string
 }
 
 // Warning describes part of a schema the gateway leaves open because it
@@ -79,24 +82,29 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*refState{}}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, decoded: map[string]map[string]jsontext.Value{}}
 	return &Shape{root: c.walk(root, "", true)}, c.warnings
 }
+
+// Limits on a refusal message, so that a call cannot make the gateway build
+// a message larger than a few kilobytes, however many objects it repeats.
+const (
+	maxFindings = 5
+	maxNames    = 20
+)
 
 type compiler struct {
 	root     map[string]jsontext.Value
 	forward  bool
 	warnings []Warning
-	// refs holds each reference target once it has been read, so a target
-	// shared by many properties is compiled once: compiling stays linear in
-	// the size of the schema, however its references are arranged.
-	refs map[string]*refState
-}
-
-// refState is a reference target being compiled, or compiled.
-type refState struct {
-	done   bool
-	object *object
+	// refs holds the object for each reference target, created before the
+	// target is read, so every reference to it, including a recursive one,
+	// shares one object: compiling is linear in the size of the schema, and
+	// a recursive schema is closed at every depth.
+	refs map[string]*object
+	// decoded holds each object a pointer passed through, by pointer prefix,
+	// so references into one large map decode it once.
+	decoded map[string]map[string]jsontext.Value
 }
 
 func (c *compiler) warn(path, format string, args ...any) {
@@ -104,6 +112,7 @@ func (c *compiler) warn(path, format string, args ...any) {
 }
 
 // walk reads one schema at path; root is set for the input schema itself.
+// It returns nil for a schema whose members the gateway leaves open.
 func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool) *object {
 	// Composition keywords apply beside a reference too, so they are checked
 	// first: the object they build is not the reference's target alone.
@@ -132,22 +141,25 @@ func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool
 			c.warn(path, "the reference %q is not within this schema, so the object is left open", ref)
 			return nil
 		}
-		state, seen := c.refs[ref]
-		if seen {
-			// A target still being compiled is a recursive schema, left
-			// open at its repetition; a compiled one is shared.
-			return state.object
+		if o, seen := c.refs[ref]; seen {
+			return o
 		}
-		state = &refState{}
-		c.refs[ref] = state
+		// The object exists before its target is read, so a reference back
+		// to it from inside the target shares it. An object left open has no
+		// declared members and is not closed, so it refuses nothing.
+		o := &object{properties: map[string]*object{}}
+		c.refs[ref] = o
 		target, ok := c.resolve(ref)
 		if !ok {
-			c.warn(path, "the reference %q does not name a schema this gateway can follow, so the object is left open", ref)
-			state.done = true
-			return nil
+			c.warn(ref, "the reference does not name a schema this gateway can follow, so the object is left open")
+			return o
 		}
-		state.object, state.done = c.walk(target, path, false), true
-		return state.object
+		// A target's warnings name its place in the schema, once, rather
+		// than whichever argument reached it first.
+		if compiled := c.walk(target, ref, false); compiled != nil {
+			*o = *compiled
+		}
+		return o
 	}
 	if _, ok := schema["patternProperties"]; ok {
 		// JSON Schema patterns are ECMA-262 regular expressions, which Go's
@@ -165,7 +177,7 @@ func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool
 		c.warn(path, "%q is not an object, so the object is left open", "properties")
 		return nil
 	}
-	o := &object{properties: map[string]*object{}}
+	o := &object{properties: map[string]*object{}, accepted: slices.Sorted(maps.Keys(properties))}
 	switch additional := strings.TrimSpace(string(schema["additionalProperties"])); additional {
 	case "false":
 		o.closed = true
@@ -175,7 +187,7 @@ func (c *compiler) walk(schema map[string]jsontext.Value, path string, root bool
 		// A schema for further members: the author allows them.
 		o.closed = false
 	}
-	for _, name := range slices.Sorted(maps.Keys(properties)) {
+	for _, name := range o.accepted {
 		var sub map[string]jsontext.Value
 		if jsonv2.Unmarshal(properties[name], &sub) != nil || sub == nil {
 			o.properties[name] = nil
@@ -197,7 +209,9 @@ func (c *compiler) resolve(ref string) (map[string]jsontext.Value, bool) {
 	}
 	current := jsontext.Value(nil)
 	object := c.root
+	prefix := ""
 	for _, token := range strings.Split(fragment[1:], "/") {
+		prefix += "/" + token
 		token = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
 		if object != nil {
 			raw, ok := object[token]
@@ -213,14 +227,17 @@ func (c *compiler) resolve(ref string) (map[string]jsontext.Value, bool) {
 			}
 			current = items[index]
 		}
-		object = nil
-		var next map[string]jsontext.Value
-		if jsonv2.Unmarshal(current, &next) == nil && next != nil {
-			if _, ok := next["$id"]; ok {
-				return nil, false
+		next, cached := c.decoded[prefix]
+		if !cached {
+			if jsonv2.Unmarshal(current, &next) != nil {
+				next = nil
 			}
-			object = next
+			c.decoded[prefix] = next
 		}
+		if _, ok := next["$id"]; ok {
+			return nil, false
+		}
+		object = next
 	}
 	return object, object != nil
 }
@@ -230,47 +247,95 @@ func (c *compiler) resolve(ref string) (map[string]jsontext.Value, bool) {
 // each such object accepts. It returns "" when there are none, including
 // when arguments are not a JSON object, which the upstream checks itself.
 // The message depends only on the call and the schema, so the same call
-// always gets the same message.
+// always gets the same message. It reads the arguments once, and its
+// length is bounded whatever the call.
 func (s *Shape) Undeclared(arguments json.RawMessage) string {
 	if s == nil || s.root == nil {
 		return ""
 	}
-	var findings []string
-	s.root.check(arguments, "", &findings)
-	return strings.Join(findings, " ")
+	type frame struct {
+		object     *object
+		path       string
+		order      int
+		undeclared []string
+	}
+	type finding struct {
+		order int
+		text  string
+	}
+	dec := jsontext.NewDecoder(bytes.NewReader(arguments))
+	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
+		return ""
+	}
+	stack := []*frame{{object: s.root}}
+	var findings []finding
+	order := 0
+	for len(stack) > 0 {
+		top := stack[len(stack)-1]
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return ""
+		}
+		if tok.Kind() == '}' {
+			stack = stack[:len(stack)-1]
+			if len(top.undeclared) > 0 {
+				findings = append(findings, finding{top.order, top.object.describe(top.path, top.undeclared)})
+			}
+			continue
+		}
+		name := tok.String()
+		child, declared := top.object.properties[name]
+		if !declared && top.object.closed {
+			top.undeclared = append(top.undeclared, name)
+		}
+		if child != nil && dec.PeekKind() == '{' {
+			if _, err := dec.ReadToken(); err != nil {
+				return ""
+			}
+			order++
+			stack = append(stack, &frame{object: child, path: join(top.path, name), order: order})
+			continue
+		}
+		if dec.SkipValue() != nil {
+			return ""
+		}
+	}
+	if len(findings) == 0 {
+		return ""
+	}
+	// Each object's finding comes before those of the objects inside it.
+	slices.SortFunc(findings, func(a, b finding) int { return a.order - b.order })
+	texts := make([]string, 0, maxFindings+1)
+	for i, f := range findings {
+		if i == maxFindings {
+			texts = append(texts, fmt.Sprintf("%d more objects carry arguments the tool does not declare.", len(findings)-maxFindings))
+			break
+		}
+		texts = append(texts, f.text)
+	}
+	return strings.Join(texts, " ")
 }
 
-func (o *object) check(value json.RawMessage, path string, findings *[]string) {
-	var members map[string]jsontext.Value
-	if jsonv2.Unmarshal(value, &members) != nil || members == nil {
-		return
+// describe writes one object's finding, with at most maxNames names in each
+// list.
+func (o *object) describe(path string, undeclared []string) string {
+	where := ""
+	if path != "" {
+		where = " in " + path
 	}
-	// The object's own members are reported first, then each declared
-	// member's, in name order, so the same call always gets the same message.
-	names := slices.Sorted(maps.Keys(members))
-	var undeclared []string
-	for _, name := range names {
-		if _, declared := o.properties[name]; !declared && o.closed {
-			undeclared = append(undeclared, name)
-		}
+	slices.Sort(undeclared)
+	accepted := "none"
+	if len(o.accepted) > 0 {
+		accepted = names(o.accepted)
 	}
-	if len(undeclared) > 0 {
-		where := ""
-		if path != "" {
-			where = " in " + path
-		}
-		accepted := "none"
-		if len(o.properties) > 0 {
-			accepted = strings.Join(slices.Sorted(maps.Keys(o.properties)), ", ")
-		}
-		*findings = append(*findings, fmt.Sprintf("Arguments the tool does not declare%s: %s. Arguments it accepts%s: %s.",
-			where, strings.Join(undeclared, ", "), where, accepted))
+	return fmt.Sprintf("Arguments the tool does not declare%s: %s. Arguments it accepts%s: %s.", where, names(undeclared), where, accepted)
+}
+
+func names(list []string) string {
+	if len(list) <= maxNames {
+		return strings.Join(list, ", ")
 	}
-	for _, name := range names {
-		if child := o.properties[name]; child != nil {
-			child.check(json.RawMessage(members[name]), join(path, name), findings)
-		}
-	}
+	return strings.Join(list[:maxNames], ", ") + fmt.Sprintf(" and %d more", len(list)-maxNames)
 }
 
 func join(path, name string) string {

@@ -106,8 +106,8 @@ func TestComposedSchemasStayOpen(t *testing.T) {
 	}
 }
 
-// A recursive schema is closed down to its first repetition and open below,
-// without a warning or an endless walk.
+// A recursive schema is closed at every depth, without a warning or an
+// endless walk.
 func TestRecursiveReference(t *testing.T) {
 	shape, warnings := Compile([]byte(`{"type": "object", "properties": {"node": {"$ref": "#/$defs/Node"}},
 	  "$defs": {"Node": {"type": "object", "properties": {"name": {}, "child": {"$ref": "#/$defs/Node"}}}}}`), false)
@@ -115,7 +115,8 @@ func TestRecursiveReference(t *testing.T) {
 		t.Fatalf("warnings %v", warnings)
 	}
 	if got := shape.Undeclared([]byte(`{"node": {"name": "a", "x": 1, "child": {"name": "b", "y": 2}}}`)); got !=
-		"Arguments the tool does not declare in node: x. Arguments it accepts in node: child, name." {
+		"Arguments the tool does not declare in node: x. Arguments it accepts in node: child, name. "+
+			"Arguments the tool does not declare in node.child: y. Arguments it accepts in node.child: child, name." {
 		t.Errorf("got %q", got)
 	}
 }
@@ -179,5 +180,58 @@ func TestSharedReferencesCompileOnce(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("compiling a schema with shared references took more than 5 seconds")
+	}
+}
+
+// Mutually recursive definitions are closed whichever root property is read
+// first.
+func TestMutualRecursionIsClosedInEveryOrder(t *testing.T) {
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}, "b": {"$ref": "#/$defs/B"}},
+	  "$defs": {"A": {"type": "object", "properties": {"b": {"$ref": "#/$defs/B"}}}, "B": {"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}}}}}`), false)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings %v", warnings)
+	}
+	for args, want := range map[string]string{
+		`{"a": {"b": {"a": {"z": 1}}}}`: "in a.b.a: z.",
+		`{"b": {"a": {"b": {"z": 1}}}}`: "in b.a.b: z.",
+	} {
+		if got := shape.Undeclared([]byte(args)); !strings.Contains(got, want) {
+			t.Errorf("%s: got %q", args, got)
+		}
+	}
+}
+
+// A definition shared by several properties is reported once, at its place
+// in the schema.
+func TestSharedDefinitionWarnsOnce(t *testing.T) {
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {"x": {"$ref": "#/$defs/U"}, "y": {"$ref": "#/$defs/U"}},
+	  "$defs": {"U": {"anyOf": [{}]}}}`), false)
+	if len(warnings) != 1 || warnings[0].Path != "#/$defs/U" {
+		t.Fatalf("warnings %v", warnings)
+	}
+}
+
+// The refusal message stays small however many objects and names a call
+// repeats, and checking deeply nested arguments is linear in their size.
+func TestRefusalIsBounded(t *testing.T) {
+	var props strings.Builder
+	for i := range 500 {
+		if i > 0 {
+			props.WriteString(",")
+		}
+		fmt.Fprintf(&props, `"p%d": {}`, i)
+	}
+	shape, _ := Compile([]byte(`{"type": "object", "properties": {"n": {"$ref": "#/$defs/N"}},
+	  "$defs": {"N": {"type": "object", "properties": {"n": {"$ref": "#/$defs/N"}, `+props.String()+`}}}}`), false)
+	const depth = 5000
+	args := strings.Repeat(`{"extra": 1, "n": `, depth) + `{}` + strings.Repeat(`}`, depth)
+	args = `{"n": ` + args + `}`
+	start := time.Now()
+	got := shape.Undeclared([]byte(args))
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("checking %d nested objects took %v", depth, time.Since(start))
+	}
+	if len(got) > 4096 || !strings.Contains(got, "more objects carry arguments the tool does not declare") || !strings.Contains(got, " and 481 more") {
+		t.Fatalf("message of %d bytes: %.300s", len(got), got)
 	}
 }

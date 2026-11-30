@@ -87,10 +87,25 @@ permitted call has defaults filled, and the outcomes match
 | `typical` | 50 µs | 55 µs | 5 µs (10%) |
 | `nested` | 54 µs | 57 µs | 3 µs (6%) |
 
-**Verdict: no further work needed.** A realistic schema adds about 2 to 6 µs
-to a call, measured either way. The Cedar decision itself takes about
-50 µs with 500 rules. The time a call spends goes into Cedar's rules, which
-`cedar-policy bench` already measures, not into schemas.
+When defaults are filled, the gateway also writes the filled arguments
+into the request body before encoding it for the upstream
+(`toolcall.WithArguments`). Encoding runs for every permitted call with or
+without a schema, so only this rebuild is added:
+
+| Shape | Rebuilding the body | Allocated |
+|---|---|---|
+| `typical` | 2.0 µs | 4.4 KB |
+| `nested` | 3.8 µs | 8.9 KB |
+| `shared-defs` | 3.0 µs | 6.3 KB |
+
+**Verdict: no further work needed.** A realistic schema adds about 4 to
+10 µs to a call: 2 to 6 µs in the decision and 2 to 4 µs rebuilding the
+body. That is about 10 to 20% of the Cedar decision, which takes about
+50 µs with 500 rules. The time a call spends goes mostly into Cedar's
+rules, which `cedar-policy bench` already measures. Not measured: building
+and checking `Mcp-Param-*` headers, which applies only to MCP 2026-07-28
+calls to tools whose schemas annotate arguments as headers; none of the
+shapes here do.
 
 The cost grows only through a large schema a reviewer has approved:
 - A call that leaves out the members of a `wide` schema just under 128 KiB
@@ -131,12 +146,17 @@ Reviewing and fingerprinting one definition:
 | `wide-127KiB` | 1.4 ms | 3.8 ms | 50 ms |
 | `wide-250KiB` | 2.7 ms | 8.3 ms | 15 ms |
 
-**Verdict: no new limit is needed.** Every cost grows with the size of
-the definition, and the most expensive bytes are bounded:
+**Verdict: no new limit is needed for the schemas measured here.** Every
+measured cost grows with the size of the definition, and the most expensive
+step is bounded by size:
 - Defaults are checked only in schemas up to 128 KiB (`maxCheckedSchemaBytes`).
-  Checking them costs about 270 ns per byte, the highest rate of any step,
-  so a schema just under that size costs about 35 ms to compile and 50 ms to
-  review.
+  For these shapes checking costs about 270 ns per byte, the highest rate of
+  any step, so the `wide` schema just under that size costs about 35 ms to
+  compile and 50 ms to review. Each default is checked against its member's
+  schema, and every member here has a small schema. A schema built so that
+  each small default is checked against a large or slow member schema could
+  cost more per byte; that case was not measured, so these times are not a
+  proven bound for every schema of that size.
 - Above 128 KiB, compiling costs about 15 ms per MiB and reviewing about
   60 ms per MiB.
 - Shared defaults are checked only up to a byte budget (`checkBudget`).
@@ -189,7 +209,10 @@ changes and at startup:
   (`policy/reload.go`).
 - Only startup waits for a load.
 - Memory is modest. Most of what a load allocates is freed as it goes: 5,000
-  nested tools peak at 175 MiB of heap and keep 71 MiB.
+  nested tools peak at 175 MiB of heap and keep 71 MiB. A gateway keeps
+  serving with its previous set while the next one compiles, so a reload
+  needs room for both: about 250 MiB when one 5,000-tool nested set
+  replaces another.
 
 **The dashboard was where load time mattered, and now keeps compiled sets.**
 - Before this evaluation, `admin` compiled the whole active set on every
@@ -211,6 +234,8 @@ changes and at startup:
 ## Limits of this evaluation
 
 - One machine and one session (six runs of each small benchmark, three of each load), not the gateway's Linux image.
+- Memory during a reload is the sum of the measured peak and the previous
+  set's retained heap, not measured directly.
 - The shapes are modelled on published measurements, not captured from
   servers in use.
 - The synthetic deployment's Cedar rules set the 50 µs decision time. Real

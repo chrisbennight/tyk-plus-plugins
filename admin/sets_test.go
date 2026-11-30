@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,6 +91,8 @@ func TestSetCacheSharesOneCompilation(t *testing.T) {
 		return &policy.Snapshot{}, nil
 	})
 	const requests = 8
+	waiting := make(chan struct{}, requests)
+	c.waiting = func(string) { waiting <- struct{}{} }
 	results := make(chan *policy.Snapshot, requests)
 	for range requests {
 		go func() {
@@ -99,11 +100,10 @@ func TestSetCacheSharesOneCompilation(t *testing.T) {
 			results <- snapshot
 		}()
 	}
-	// Let every request reach the cache before the compilation ends.
-	for counts.of("a") == 0 {
-		time.Sleep(time.Millisecond)
+	// One request loads the set; the others wait for it.
+	for range requests - 1 {
+		<-waiting
 	}
-	time.Sleep(20 * time.Millisecond)
 	close(release)
 	first := <-results
 	for range requests - 1 {
@@ -145,16 +145,13 @@ func TestSetCacheForgetsAPanickedLoad(t *testing.T) {
 // it waited for ends without a result.
 func TestSetCacheWaitersSeeAnAbandonedLoad(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
-	errLate := errors.New("the waiter arrived after the load ended")
-	var calls atomic.Int32
-	c, _ := countingCache(func(string) (*policy.Snapshot, error) {
-		if calls.Add(1) > 1 {
-			return nil, errLate
-		}
+	c, counts := countingCache(func(string) (*policy.Snapshot, error) {
 		close(started)
 		<-release
 		panic("compile failed")
 	})
+	waiting := make(chan struct{}, 1)
+	c.waiting = func(string) { waiting <- struct{}{} }
 	go func() {
 		defer func() { recover() }()
 		c.load("a")
@@ -165,16 +162,13 @@ func TestSetCacheWaitersSeeAnAbandonedLoad(t *testing.T) {
 		_, _, err := c.load("a")
 		waited <- err
 	}()
-	time.Sleep(20 * time.Millisecond)
+	<-waiting
 	close(release)
-	// A waiter that reached the cache only after the failed load was
-	// forgotten loads the set itself, which is also correct, but leaves
-	// this run without a waiter to check.
-	switch err := <-waited; {
-	case errors.Is(err, errLate):
-		t.Log("the waiter arrived after the load ended")
-	case !errors.Is(err, errLoadAbandoned):
+	if err := <-waited; !errors.Is(err, errLoadAbandoned) {
 		t.Fatalf("waiter got %v", err)
+	}
+	if counts.of("a") != 1 {
+		t.Fatalf("the set was compiled %d times", counts.of("a"))
 	}
 }
 

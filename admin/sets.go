@@ -28,6 +28,9 @@ type setCache struct {
 	store string
 	// loadSet is policy.LoadSet, replaced in tests.
 	loadSet func(root, set string) (*policy.Snapshot, policy.Manifest, error)
+	// waiting, when set, is called as a request starts waiting for a load
+	// in progress, so tests can tell it is waiting.
+	waiting func(set string)
 
 	mu sync.Mutex
 	// sets holds the compiled sets, the most recently used first. Only a
@@ -66,6 +69,9 @@ func (c *setCache) load(name string) (*policy.Snapshot, policy.Manifest, error) 
 	}
 	if s := c.loading[name]; s != nil {
 		c.mu.Unlock()
+		if c.waiting != nil {
+			c.waiting(name)
+		}
 		<-s.done
 		return s.snapshot, s.manifest, s.err
 	}

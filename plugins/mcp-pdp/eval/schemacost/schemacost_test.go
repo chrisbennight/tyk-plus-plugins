@@ -19,6 +19,7 @@ import (
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/bench"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/driftreview"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
+	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/toolcall"
 )
 
 // TestShapesMeasureTheIntendedPath checks that each realistic shape is read
@@ -100,6 +101,31 @@ func BenchmarkUndeclared(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				shape.Undeclared(filled)
+			}
+		})
+	}
+}
+
+// BenchmarkRebuildBody measures the rest of what filling defaults costs a
+// call: when defaults are filled, the gateway writes the filled arguments
+// into the request body before encoding it for the upstream. Encoding runs
+// for every permitted call, with or without a schema, so only the rebuild is
+// added by schemas.
+func BenchmarkRebuildBody(b *testing.B) {
+	for _, s := range realistic() {
+		shape, _ := argschema.Compile(s.schema, false)
+		filled, added, err := shape.Fill(s.call)
+		if err != nil || len(added) == 0 {
+			continue
+		}
+		body := []byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"` + s.name + `","arguments":` + string(s.call) + `}}`)
+		if _, err := toolcall.WithArguments(body, filled); err != nil {
+			b.Fatalf("%s: %v", s.name, err)
+		}
+		b.Run(s.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				toolcall.WithArguments(body, filled)
 			}
 		})
 	}

@@ -1,0 +1,149 @@
+# Runs the official MCP conformance suite through the gateway, with the suite's
+# own reference server behind it, to check that the gateway's code passes
+# ordinary MCP traffic correctly. Everything is built from this checkout or
+# pinned, runs on this stack's internal network, and is removed afterwards; it
+# tests no deployed gateway. See tests/conformance/README.md.
+#
+#   export TYK_GW_SECRET=$(openssl rand -hex 32) TYK_GW_NODESECRET=$(openssl rand -hex 32) SESSION_BINDING_KEY=$(openssl rand -hex 32)
+#   docker compose -f tests/conformance.compose.yaml build
+#   docker compose -f tests/conformance.compose.yaml run --rm runner          # both requirement sets
+#   docker compose -f tests/conformance.compose.yaml run --rm header-runner   # header scenarios, against the SDK test servers
+#   docker compose -f tests/conformance.compose.yaml run --rm runner break    # the suite must catch a broken reply
+#   docker compose -f tests/conformance.compose.yaml down -v
+name: tyk-plus-conformance
+
+x-gateway-image: &gateway-image
+  image: tyk-plus-conformance-gateway
+  build:
+    context: ../gateway
+    additional_contexts:
+      mcp-pdp: ../plugins/mcp-pdp
+      sandbox-protocol: ../sandbox/protocol
+
+services:
+  gateway:
+    <<: *gateway-image
+    environment:
+      CEDAR_REFRESH_INTERVAL: 2s
+      CEDAR_STATUS_FILE: /opt/tyk-gateway/cedar-status/status.json
+      CEDAR_GATEWAY_ID: conformance-gateway
+      TYK_GW_SECRET: ${TYK_GW_SECRET:?Set a random secret for this run}
+      TYK_GW_NODESECRET: ${TYK_GW_NODESECRET:?Set a random secret for this run}
+      SESSION_BINDING_KEY: ${SESSION_BINDING_KEY:?Set a random key for this run}
+    volumes:
+      # Only the conformance proxy loads.
+      - ./conformance/apps:/opt/tyk-gateway/mcp-apps:ro
+      - policy-store:/opt/tyk-gateway/cedar:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+      policy:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/opt/tyk-gateway/bin/cedar-policy", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
+
+  # Publishes the test policy set into the store the gateway reads, with the
+  # same validation the gateway applies, then exits.
+  policy:
+    <<: *gateway-image
+    user: "0"
+    entrypoint: ["/opt/tyk-gateway/bin/cedar-policy", "promote", "-store", "/store", "-label", "conformance", "/policy"]
+    volumes:
+      - ./conformance/policy:/policy:ro
+      - policy-store:/store
+
+  redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  # The reference server accepts only localhost Host names, as its DNS
+  # rebinding guard has no setting, so it shares the gateway's network
+  # namespace and the gateway reaches it at localhost:3000.
+  reference-server:
+    build:
+      context: ./conformance
+      target: reference-server
+    network_mode: service:gateway
+    # Ready once it answers HTTP, whatever the status; it has no health route.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/').then(() => process.exit(0), () => process.exit(1))"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # The test upstreams built with the official MCP TypeScript and Python SDKs.
+  # They declare x-mcp-header properties, which the suite's header scenarios
+  # need and the reference server does not have. The Python server accepts
+  # only the Host name upstream:8000.
+  sdk-ts:
+    build:
+      context: .
+      target: upstream-ts
+    # Ready once it answers HTTP, whatever the status.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8000/').then(() => process.exit(0), () => process.exit(1))"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  sdk-py:
+    build:
+      context: .
+      target: upstream-py
+    networks:
+      default:
+        aliases: [upstream]
+    # Ready once it answers HTTP, whatever the status.
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import urllib.request, urllib.error\ntry:\n    urllib.request.urlopen('http://localhost:8000/', timeout=2)\nexcept urllib.error.HTTPError:\n    pass"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  runner:
+    build:
+      context: ./conformance
+      target: runner
+    environment:
+      TYK_GW_SECRET: ${TYK_GW_SECRET:?}
+      GATEWAY_URL: http://gateway:8080/
+      CONTROL_URL: http://gateway:9696
+    depends_on:
+      gateway:
+        condition: service_healthy
+      reference-server:
+        condition: service_healthy
+
+  # The runner for the header scenarios, which need only the SDK test servers.
+  header-runner:
+    build:
+      context: ./conformance
+      target: runner
+    command: ["headers"]
+    environment:
+      TYK_GW_SECRET: ${TYK_GW_SECRET:?}
+      GATEWAY_URL: http://gateway:8080/
+      CONTROL_URL: http://gateway:9696
+    depends_on:
+      gateway:
+        condition: service_healthy
+      sdk-ts:
+        condition: service_healthy
+      sdk-py:
+        condition: service_healthy
+
+# Nothing in this stack reaches outside it while it runs.
+networks:
+  default:
+    internal: true
+
+volumes:
+  policy-store:

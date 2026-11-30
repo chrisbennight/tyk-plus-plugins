@@ -1,0 +1,89 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Conformance (TypeScript SDK)",
+    "version": "1.0"
+  },
+  "paths": {},
+  "components": {
+    "securitySchemes": {
+      "key": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
+      }
+    }
+  },
+  "security": [
+    {
+      "key": []
+    }
+  ],
+  "x-tyk-api-gateway": {
+    "info": {
+      "id": "conformance-ts",
+      "orgId": "default",
+      "name": "Conformance (TypeScript SDK)",
+      "state": {
+        "active": true
+      }
+    },
+    "server": {
+      "listenPath": {
+        "value": "/conformance-ts/",
+        "strip": true
+      },
+      "authentication": {
+        "enabled": true,
+        "stripAuthorizationData": true,
+        "securitySchemes": {
+          "key": {
+            "enabled": true
+          }
+        },
+        "securityProcessingMode": "compliant"
+      }
+    },
+    "upstream": {
+      "url": "http://sdk-ts:8000/mcp"
+    },
+    "middleware": {
+      "global": {
+        "pluginConfig": {
+          "driver": "goplugin"
+        },
+        "contextVariables": {
+          "enabled": true
+        },
+        "prePlugins": [
+          {
+            "enabled": true,
+            "functionName": "OneCredential",
+            "path": "/opt/tyk-gateway/middleware/mcp-pdp.so"
+          }
+        ],
+        "postPlugins": [
+          {
+            "enabled": true,
+            "functionName": "Authorize",
+            "path": "/opt/tyk-gateway/middleware/mcp-pdp.so"
+          }
+        ],
+        "postAuthenticationPlugins": [
+          {
+            "enabled": true,
+            "functionName": "Capture",
+            "path": "/opt/tyk-gateway/middleware/mcp-pdp.so"
+          }
+        ],
+        "responsePlugins": [
+          {
+            "enabled": true,
+            "functionName": "CheckResponse",
+            "path": "/opt/tyk-gateway/middleware/mcp-pdp.so"
+          }
+        ]
+      }
+    }
+  }
+}

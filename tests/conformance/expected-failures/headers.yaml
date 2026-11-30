@@ -1,0 +1,3 @@
+# The header scenarios through the SDK test servers are expected to pass.
+# The file exists so that the suite counts warnings as failures.
+server: []

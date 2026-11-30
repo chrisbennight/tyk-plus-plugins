@@ -1,0 +1,20 @@
+# Known failures through the gateway on MCP 2025-11-25. Run directly against
+# the reference server, this revision passes every scenario, so each entry is
+# something the gateway changes.
+server:
+  # Tyk refuses any POST whose body has no JSON-RPC method, with -32600
+  # "invalid request" (Tyk 5.16, gateway/mw_jsonrpc.go). A client's answer to a
+  # request from the server is a JSON-RPC response, which has no method, so
+  # answers to sampling and elicitation requests never reach the server and
+  # these scenarios time out. The 2025-11-25 transport allows a client POST to
+  # carry a request, a notification or a response.
+  - tools-call-sampling:scenario-timeout
+  - tools-call-elicitation:scenario-timeout
+  - elicitation-sep1034-defaults:scenario-timeout
+  - elicitation-sep1330-enums:scenario-timeout
+  # Tyk refuses an Origin that differs from the request's Host, but accepts one
+  # that matches it as same-origin, which is what a browser sends after DNS
+  # rebinding. Every MCP request to the gateway still needs a key or token,
+  # which a rebinding page cannot supply. The scenario is written for servers
+  # on localhost without HTTPS.
+  - dns-rebinding-protection:localhost-host-rebinding-rejected

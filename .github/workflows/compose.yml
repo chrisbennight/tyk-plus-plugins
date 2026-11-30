@@ -176,6 +176,68 @@ jobs:
           trap 'docker compose logs gateway; docker compose down -v' EXIT
           docker compose build
           docker compose run --rm probe
+  # The official MCP conformance suite, run through a gateway built from this
+  # checkout, with the suite's own reference server behind it. Everything runs
+  # in the job's own Compose stack; see tests/conformance/README.md.
+  conformance:
+    if: inputs.gateway-image == ''
+    runs-on: ubuntu-latest
+    # Building the gateway compiles Tyk as well as the plug-ins.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # One check per protocol revision, so each can be made required on
+        # its own. The 2025-11-25 job builds and starts only what its
+        # requirement set needs; the 2026-07-28 job also runs that revision's
+        # header scenarios and the break check, whose rewritten replies are
+        # plain JSON only on 2026-07-28.
+        revision: ["2025-11-25", "2026-07-28"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the conformance suite through the gateway
+        env:
+          REVISION: ${{ matrix.revision }}
+        run: |
+          export COMPOSE_FILE=tests/conformance.compose.yaml
+          export TYK_GW_SECRET="$(openssl rand -hex 32)"
+          export TYK_GW_NODESECRET="$(openssl rand -hex 32)"
+          export SESSION_BINDING_KEY="$(openssl rand -hex 32)"
+          trap 'docker compose logs gateway reference-server; docker compose down -v' EXIT
+          if [ "$REVISION" = 2026-07-28 ]; then
+            docker compose build
+          else
+            docker compose build gateway policy reference-server runner
+          fi
+          mkdir -p conformance-results
+          # The results are only for reading. A runner that failed before
+          # writing any leaves nothing to copy; the runs' own statuses still
+          # decide the job.
+          run() {
+            local name="$1"; shift
+            local code=0
+            docker compose run --name "$name" "$@" || code=$?
+            docker cp "$name:/conformance/results/." conformance-results/ || true
+            docker rm "$name"
+            return "$code"
+          }
+          status=0
+          run conformance-runner runner "$REVISION" || status=$?
+          if [ "$REVISION" = 2026-07-28 ]; then
+            # The header scenarios, against the SDK test servers.
+            run conformance-headers header-runner || status=$?
+            # The suite must also fail when replies break the protocol.
+            docker compose run --rm runner break || status=$?
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: conformance-results-${{ matrix.revision }}
+          path: conformance-results
+          if-no-files-found: ignore
   sandbox:
     runs-on: ubuntu-latest
     timeout-minutes: 20

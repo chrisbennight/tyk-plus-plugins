@@ -53,9 +53,12 @@ type server struct {
 	cfg  config
 	auth *auth
 	now  func() time.Time
+	sets *setCache
 }
 
-func newServer(cfg config, a *auth) *server { return &server{cfg: cfg, auth: a, now: time.Now} }
+func newServer(cfg config, a *auth) *server {
+	return &server{cfg: cfg, auth: a, now: time.Now, sets: newSetCache(cfg.store)}
+}
 
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
@@ -182,7 +185,7 @@ func (s *server) read() (*state, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the policy store's active pointer cannot be read: %w", err)
 	}
-	snapshot, manifest, err := policy.LoadSet(s.cfg.store, pointer.Set)
+	snapshot, manifest, err := s.sets.load(pointer.Set)
 	if err != nil {
 		return nil, fmt.Errorf("the active policy set cannot be loaded: %w", err)
 	}
@@ -604,7 +607,7 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, sess *session) {
 	var view policy.DriftView
 	if d.Approve {
 		// Approvals are checked against the set the page was made from.
-		if snapshot, _, err = policy.LoadSet(s.cfg.store, base); err != nil {
+		if snapshot, _, err = s.sets.load(base); err != nil {
 			http.Redirect(w, r, back+"&done=stale", http.StatusSeeOther)
 			return
 		}

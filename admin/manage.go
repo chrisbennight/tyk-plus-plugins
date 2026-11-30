@@ -91,7 +91,7 @@ func toolNames(review *drift.Review, view policy.DriftView, proxy string) []stri
 // permitChecks counts the activation checks of a set that expect a proxy's
 // tool to be permitted.
 func (s *server) permitChecks(set, proxy, tool string) int {
-	snapshot, _, err := policy.LoadSet(s.cfg.store, set)
+	snapshot, _, err := s.sets.load(set)
 	if err != nil {
 		return 0
 	}

@@ -30,8 +30,12 @@ type setCache struct {
 	loadSet func(root, set string) (*policy.Snapshot, policy.Manifest, error)
 
 	mu sync.Mutex
-	// sets holds the most recently used set first.
+	// sets holds the compiled sets, the most recently used first. Only a
+	// load that succeeded joins it, so a load in progress or one that fails
+	// never pushes out a set that works.
 	sets []*cachedSet
+	// loading holds the loads in progress, by set name.
+	loading map[string]*cachedSet
 }
 
 type cachedSet struct {
@@ -46,7 +50,9 @@ type cachedSet struct {
 // load ended without a result, as when it panicked.
 var errLoadAbandoned = errors.New("the policy set could not be loaded")
 
-func newSetCache(store string) *setCache { return &setCache{store: store, loadSet: policy.LoadSet} }
+func newSetCache(store string) *setCache {
+	return &setCache{store: store, loadSet: policy.LoadSet, loading: map[string]*cachedSet{}}
+}
 
 // load returns a set as policy.LoadSet does. Callers must not change the
 // snapshot or manifest it returns, which other requests share.
@@ -56,29 +62,32 @@ func (c *setCache) load(name string) (*policy.Snapshot, policy.Manifest, error) 
 		s := c.sets[i]
 		c.sets = slices.Insert(slices.Delete(c.sets, i, i+1), 0, s)
 		c.mu.Unlock()
+		return s.snapshot, s.manifest, nil
+	}
+	if s := c.loading[name]; s != nil {
+		c.mu.Unlock()
 		<-s.done
 		return s.snapshot, s.manifest, s.err
 	}
 	s := &cachedSet{name: name, done: make(chan struct{})}
-	c.sets = slices.Insert(c.sets, 0, s)
-	if len(c.sets) > cachedSets {
-		c.sets = c.sets[:cachedSets]
-	}
+	c.loading[name] = s
 	c.mu.Unlock()
 
-	// A failed or abandoned load is forgotten before waiting requests are
-	// released, so the next request reads the set again. A panic still
-	// reaches the request that loaded the set.
+	// The load leaves loading before waiting requests are released. A
+	// failed or abandoned load is not kept, so the next request reads the
+	// set again; a panic still reaches the request that loaded the set.
 	loaded := false
 	defer func() {
-		if !loaded {
-			if s.err == nil {
-				s.err = errLoadAbandoned
-			}
-			c.mu.Lock()
-			c.sets = slices.DeleteFunc(c.sets, func(e *cachedSet) bool { return e == s })
-			c.mu.Unlock()
+		c.mu.Lock()
+		delete(c.loading, name)
+		if loaded {
+			// A new slice, so the backing array of the old one does not
+			// keep an evicted set alive.
+			c.sets = append([]*cachedSet{s}, c.sets[:min(len(c.sets), cachedSets-1)]...)
+		} else if s.err == nil {
+			s.err = errLoadAbandoned
 		}
+		c.mu.Unlock()
 		close(s.done)
 	}()
 	s.snapshot, s.manifest, s.err = c.loadSet(c.store, name)

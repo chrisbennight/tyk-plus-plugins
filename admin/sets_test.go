@@ -206,3 +206,68 @@ func TestDashboardFollowsTheActiveSet(t *testing.T) {
 		t.Fatalf("the overview does not show the new set %s", second)
 	}
 }
+
+// A load in progress is not pushed out by other sets loading meanwhile, so
+// a later request for it waits rather than compiling it again.
+func TestSetCacheKeepsALoadInProgress(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	c, counts := countingCache(func(set string) (*policy.Snapshot, error) {
+		if set == "a" {
+			close(started)
+			<-release
+		}
+		return &policy.Snapshot{}, nil
+	})
+	first := make(chan *policy.Snapshot)
+	go func() {
+		snapshot, _, _ := c.load("a")
+		first <- snapshot
+	}()
+	<-started
+	c.load("b")
+	c.load("c")
+	c.load("d")
+	second := make(chan *policy.Snapshot)
+	go func() {
+		snapshot, _, _ := c.load("a")
+		second <- snapshot
+	}()
+	close(release)
+	if <-first != <-second || counts.of("a") != 1 {
+		t.Fatalf("set a was compiled %d times", counts.of("a"))
+	}
+}
+
+// A load that fails does not push out a set that works.
+func TestSetCacheKeepsWorkingSetsWhenALoadFails(t *testing.T) {
+	c, counts := countingCache(func(set string) (*policy.Snapshot, error) {
+		if set == "bad" {
+			return nil, errors.New("rejected")
+		}
+		return &policy.Snapshot{}, nil
+	})
+	c.load("a")
+	c.load("b")
+	c.load("bad")
+	c.load("a")
+	c.load("b")
+	if counts.of("a") != 1 || counts.of("b") != 1 {
+		t.Fatalf("loads a=%d b=%d, want 1 each", counts.of("a"), counts.of("b"))
+	}
+}
+
+// An evicted set is not kept alive by the cache's storage.
+func TestSetCacheReleasesEvictedSets(t *testing.T) {
+	c, _ := countingCache(func(string) (*policy.Snapshot, error) { return &policy.Snapshot{}, nil })
+	evicted, _, _ := c.load("a")
+	c.load("b")
+	c.load("c")
+	for _, s := range c.sets[:cap(c.sets)] {
+		if s != nil && s.snapshot == evicted {
+			t.Fatal("the evicted set is still referenced")
+		}
+	}
+	if len(c.sets) != cachedSets {
+		t.Fatalf("keeps %d sets", len(c.sets))
+	}
+}

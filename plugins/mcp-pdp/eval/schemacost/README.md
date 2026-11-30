@@ -76,25 +76,33 @@ description of about 10 KB.
 | `shared-defs` | 4.1 µs | 2.0 µs | 6.2 µs | 10 KB |
 | `long-description` | 1.3 µs | 0.9 µs | 2.2 µs | 4.2 KB |
 
-A whole decision on the synthetic deployment:
+A whole decision on the synthetic deployment. Each row decides the same
+calls against the same set, with and without the tools' schemas. The calls
+carry the shape's members, so defaults are filled and members checked; every
+permitted call has defaults filled, and the outcomes match
+(`TestDecideMeasuresSchemaWork`).
 
-| Tools' schemas | `Decide` | Allocated |
-|---|---|---|
-| none | 51 µs | 13 KB |
-| `typical` | 48 µs | 17 KB |
-| `nested` | 44 µs | 14 KB |
+| Shape | Without schemas | With schemas | Added |
+|---|---|---|---|
+| `typical` | 50 µs | 55 µs | 5 µs (10%) |
+| `nested` | 54 µs | 57 µs | 3 µs (6%) |
 
-**Verdict: no further work needed.** A typical schema adds about 2 µs to a
-call, and the largest realistic one about 6 µs. The Cedar decision itself
-takes about 50 µs with 500 rules. The difference between no schema and a
-schema is smaller than the run-to-run noise of a whole decision. The time a
-call spends goes into Cedar's rules, which `cedar-policy bench` already
-measures, not into schemas.
+**Verdict: no further work needed.** A realistic schema adds about 2 to 6 µs
+to a call, measured either way. The Cedar decision itself takes about
+50 µs with 500 rules. The time a call spends goes into Cedar's rules, which
+`cedar-policy bench` already measures, not into schemas.
 
-The cost grows only through a schema a reviewer has approved: a `wide`
-schema just under 128 KiB adds about 0.4 ms per call (170 µs filling plus
-240 µs checking undeclared members). Above 128 KiB, filling stops (see 2),
-so the per-call cost falls back to almost nothing.
+The cost grows only through a large schema a reviewer has approved:
+- A call that leaves out the members of a `wide` schema just under 128 KiB
+  costs about 0.4 ms (170 µs filling, then 240 µs checking the members
+  filled in). Above 128 KiB defaults are not filled, so a call that leaves
+  them out stays cheap.
+- Members a caller supplies are checked at any schema size, at about
+  5 µs per kilobyte of arguments (190 MB/s): about 175 µs for a call that
+  supplies every member of a `wide` schema just under or just over 128 KiB
+  (33 KB of arguments), and 350 µs at 256 KiB. A client controls this cost
+  only through members the approved schema declares, and only up to the
+  size of a call Tyk accepts.
 
 ## 2. Whether a size limit is needed
 
@@ -123,16 +131,24 @@ Reviewing and fingerprinting one definition:
 | `wide-127KiB` | 1.4 ms | 3.8 ms | 50 ms |
 | `wide-250KiB` | 2.7 ms | 8.3 ms | 15 ms |
 
-**Verdict: no new limit is needed.** The existing limits already bound every
-path:
+**Verdict: no new limit is needed.** Every cost grows with the size of
+the definition, and the most expensive bytes are bounded:
 - Defaults are checked only in schemas up to 128 KiB (`maxCheckedSchemaBytes`).
+  Checking them costs about 270 ns per byte, the highest rate of any step,
+  so a schema just under that size costs about 35 ms to compile and 50 ms to
+  review.
+- Above 128 KiB, compiling costs about 15 ms per MiB and reviewing about
+  60 ms per MiB.
 - Shared defaults are checked only up to a byte budget (`checkBudget`).
 - Objects deeper than 64 levels are left open (`maxDepth`).
-- Gateways fingerprint definitions only up to 256 KiB
-  (`CEDAR_PENDING_MAX_DEFINITION_BYTES`).
-- Each proxy queues at most 200 pending definitions.
+- Definitions from upstreams are fingerprinted and queued for review only up
+  to 256 KiB (`CEDAR_PENDING_MAX_DEFINITION_BYTES`), and each proxy queues
+  at most 200.
 
-The worst single definition costs about 35 ms to compile and 50 ms to review.
+These bounds cover what upstreams send. A definition an operator writes into
+the policy set's files by hand has no size limit, so its cost grows with
+its size at the rates above: a 1 MiB schema compiles in about 15 ms and
+fingerprints in about 11 ms.
 
 What the numbers show:
 - **Checking defaults is almost all of `Compile`'s cost.** About 80% of the

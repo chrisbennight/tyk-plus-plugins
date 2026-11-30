@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"runtime"
 	"runtime/metrics"
+	"slices"
 	"testing"
 	"time"
 
@@ -104,6 +105,43 @@ func BenchmarkUndeclared(b *testing.B) {
 	}
 }
 
+// fullCall returns a call that supplies every top-level member of a schema
+// with the value of its default, as a caller that leaves nothing to fill.
+func fullCall(s shape) []byte {
+	var schema struct {
+		Properties map[string]struct {
+			Default any `json:"default"`
+		} `json:"properties"`
+	}
+	json.Unmarshal(s.schema, &schema)
+	call := map[string]any{}
+	for name, p := range schema.Properties {
+		call[name] = p.Default
+	}
+	return mustJSON(call)
+}
+
+// BenchmarkUndeclaredFullCall checks calls that supply every member of a
+// wide schema. Above 128 KiB defaults are not filled, but members a caller
+// supplies are still checked.
+func BenchmarkUndeclaredFullCall(b *testing.B) {
+	for _, kib := range []int{4, 127, 129, 256} {
+		s := wide(kib << 10)
+		shape, _ := argschema.Compile(s.schema, false)
+		call := fullCall(s)
+		if msg := shape.Undeclared(call); msg != "" {
+			b.Fatalf("%s: %s", s.name, msg)
+		}
+		b.Run(s.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(call)))
+			for b.Loop() {
+				shape.Undeclared(call)
+			}
+		})
+	}
+}
+
 // largest are the largest shapes an upstream can have a gateway read: just
 // under the size above which defaults are no longer checked, and just under
 // the largest definition a gateway fingerprints by default
@@ -150,8 +188,18 @@ func BenchmarkReview(b *testing.B) {
 // and the nested shape, each with the tool's own Cedar arguments declared.
 var schemaKinds = []string{"none", "typical", "nested"}
 
+// shapeOf returns the realistic shape a schema kind uses.
+func shapeOf(kind string) shape {
+	if kind == "nested" {
+		return nested()
+	}
+	return typical()
+}
+
 // deployment returns a synthetic policy set whose tools carry the given
-// kind of input schema, and its vocabulary.
+// kind of input schema, and its vocabulary. The schema is added to each
+// tool's definition, keeping the annotations the generator gave it, so the
+// rules decide the same way with or without schemas.
 func deployment(sizes bench.Sizes, kind string) (policy.Inputs, bench.Vocabulary) {
 	rules, tools, vocab := bench.Synthetic(1, sizes)
 	if kind != "none" {
@@ -164,7 +212,12 @@ func deployment(sizes bench.Sizes, kind string) (policy.Inputs, bench.Vocabulary
 		}
 		for _, inv := range inventory {
 			for name, spec := range inv.Tools {
-				spec["definition"] = toolDefinition(name, kind, spec["arguments"])
+				definition, _ := spec["definition"].(map[string]any)
+				if definition == nil {
+					definition = map[string]any{"name": name}
+				}
+				definition["inputSchema"] = inputSchema(kind, spec["arguments"])
+				spec["definition"] = definition
 			}
 		}
 		tools = mustJSON(inventory)
@@ -172,53 +225,115 @@ func deployment(sizes bench.Sizes, kind string) (policy.Inputs, bench.Vocabulary
 	return policy.Inputs{Rules: rules, Tools: tools, Instructions: []byte("{}\n"), Checks: []byte("[]")}, vocab
 }
 
-// toolDefinition gives a synthetic tool a definition whose schema declares
-// its Cedar arguments alongside the members of the chosen shape, so calls
-// the generator draws are neither refused as undeclared nor left unfilled.
-func toolDefinition(name, kind string, arguments any) map[string]any {
+// inputSchema returns the chosen shape's schema with a synthetic tool's
+// Cedar arguments declared alongside its members, so calls the generator
+// draws are not refused as undeclared.
+func inputSchema(kind string, arguments any) map[string]any {
 	var schema map[string]any
-	switch kind {
-	case "typical":
-		json.Unmarshal(typical().schema, &schema)
-		delete(schema, "required")
-	case "nested":
-		json.Unmarshal(nested().schema, &schema)
-		delete(schema, "required")
-	}
+	json.Unmarshal(shapeOf(kind).schema, &schema)
+	delete(schema, "required")
 	props := schema["properties"].(map[string]any)
 	if args, ok := arguments.(map[string]any); ok {
 		for arg, k := range args {
 			props[arg] = map[string]any{"type": map[string]string{"string": "string", "long": "integer", "boolean": "boolean"}[k.(string)]}
 		}
 	}
-	return map[string]any{"name": name, "inputSchema": schema}
+	return schema
+}
+
+// withShapeCall adds the members of a shape's call to a generated call's
+// arguments, so the call reaches the schema's members and their defaults.
+func withShapeCall(args json.RawMessage, s shape) json.RawMessage {
+	merged := map[string]any{}
+	json.Unmarshal(s.call, &merged)
+	var own map[string]any
+	json.Unmarshal(args, &own)
+	for k, v := range own {
+		merged[k] = v
+	}
+	return mustJSON(merged)
 }
 
 // BenchmarkDecide measures a whole decision, as the gateway makes one per
-// tool call: filling defaults, Cedar, and refusing undeclared arguments.
-// Comparing the kinds shows what schemas add to a call.
+// tool call: filling defaults, Cedar, and refusing undeclared arguments. For
+// each shape it decides the same calls against the same set with and
+// without the tools' schemas, so the difference is what schemas add.
 func BenchmarkDecide(b *testing.B) {
 	sizes := bench.DefaultSizes
 	sizes.Requests = 4000
-	for _, kind := range schemaKinds {
-		in, vocab := deployment(sizes, kind)
-		snapshot, err := policy.Compile(in, "eval")
+	plain, vocab := deployment(sizes, "none")
+	without, err := policy.Compile(plain, "eval")
+	if err != nil {
+		b.Fatal(err)
+	}
+	drawn := bench.Requests(1, without, vocab, sizes)
+	for _, kind := range schemaKinds[1:] {
+		in, _ := deployment(sizes, kind)
+		with, err := policy.Compile(in, "eval")
 		if err != nil {
 			b.Fatal(err)
 		}
-		requests := bench.Requests(1, snapshot, vocab, sizes)
-		b.Run(kind, func(b *testing.B) {
-			b.ReportAllocs()
-			outcomes := map[string]int{}
-			i := 0
-			for b.Loop() {
-				r := requests[i%len(requests)]
-				outcome, _ := snapshot.Decide(r.Caller, r.Tool.Proxy, r.Tool.Upstream, r.Tool.Name, r.Arguments)
-				outcomes[outcome]++
-				i++
+		requests := slices.Clone(drawn)
+		for i := range requests {
+			requests[i].Arguments = withShapeCall(requests[i].Arguments, shapeOf(kind))
+		}
+		for _, variant := range []struct {
+			name     string
+			snapshot *policy.Snapshot
+		}{{"without-schema", without}, {"with-schema", with}} {
+			b.Run(kind+"/"+variant.name, func(b *testing.B) {
+				b.ReportAllocs()
+				outcomes := map[string]int{}
+				i := 0
+				for b.Loop() {
+					r := requests[i%len(requests)]
+					outcome, _ := variant.snapshot.Decide(r.Caller, r.Tool.Proxy, r.Tool.Upstream, r.Tool.Name, r.Arguments)
+					outcomes[outcome]++
+					i++
+				}
+				b.ReportMetric(float64(outcomes["permitted"])/float64(i), "permitted/op")
+			})
+		}
+	}
+}
+
+// TestDecideMeasuresSchemaWork checks that the decision benchmark's calls
+// reach the schemas: with schemas, permitted calls have defaults filled in
+// and none is refused as undeclared, and the rules decide them as they do
+// without schemas.
+func TestDecideMeasuresSchemaWork(t *testing.T) {
+	sizes := bench.DefaultSizes
+	sizes.Requests = 500
+	plain, vocab := deployment(sizes, "none")
+	without, err := policy.Compile(plain, "eval")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawn := bench.Requests(1, without, vocab, sizes)
+	for _, kind := range schemaKinds[1:] {
+		in, _ := deployment(sizes, kind)
+		with, err := policy.Compile(in, "eval")
+		if err != nil {
+			t.Fatal(err)
+		}
+		filled, permitted := 0, 0
+		for _, r := range drawn {
+			args := withShapeCall(r.Arguments, shapeOf(kind))
+			a, _ := without.Decide(r.Caller, r.Tool.Proxy, r.Tool.Upstream, r.Tool.Name, args)
+			b, _ := with.Decide(r.Caller, r.Tool.Proxy, r.Tool.Upstream, r.Tool.Name, args)
+			if a != b {
+				t.Fatalf("%s: outcome %s without schemas, %s with", kind, a, b)
 			}
-			b.ReportMetric(float64(outcomes["permitted"])/float64(i), "permitted/op")
-		})
+			if b == "permitted" {
+				permitted++
+				if _, added, _ := with.FillDefaults(r.Tool.Proxy, r.Tool.Name, args); len(added) > 0 {
+					filled++
+				}
+			}
+		}
+		if permitted == 0 || filled != permitted {
+			t.Errorf("%s: %d of %d permitted calls had defaults filled", kind, filled, permitted)
+		}
 	}
 }
 

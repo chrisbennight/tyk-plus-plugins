@@ -1,0 +1,52 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/eval/schemacost
+cpu: Apple M6
+BenchmarkUndeclaredFullCall/wide-4KiB-12         	   63325	      5043 ns/op	 202.47 MB/s	    5640 B/op	      99 allocs/op
+BenchmarkUndeclaredFullCall/wide-4KiB-12         	   73254	      4898 ns/op	 208.47 MB/s	    5640 B/op	      99 allocs/op
+BenchmarkUndeclaredFullCall/wide-4KiB-12         	   73310	      4916 ns/op	 207.68 MB/s	    5640 B/op	      99 allocs/op
+BenchmarkUndeclaredFullCall/wide-4KiB-12         	   73540	      5096 ns/op	 200.37 MB/s	    5640 B/op	      99 allocs/op
+BenchmarkUndeclaredFullCall/wide-4KiB-12         	   72387	      4962 ns/op	 205.78 MB/s	    5640 B/op	      99 allocs/op
+BenchmarkUndeclaredFullCall/wide-4KiB-12         	   74300	      4872 ns/op	 209.55 MB/s	    5640 B/op	      99 allocs/op
+BenchmarkUndeclaredFullCall/wide-127KiB-12       	    1828	    176069 ns/op	 187.77 MB/s	  265523 B/op	    3376 allocs/op
+BenchmarkUndeclaredFullCall/wide-127KiB-12       	    2049	    174499 ns/op	 189.46 MB/s	  265523 B/op	    3376 allocs/op
+BenchmarkUndeclaredFullCall/wide-127KiB-12       	    2086	    173929 ns/op	 190.08 MB/s	  265522 B/op	    3376 allocs/op
+BenchmarkUndeclaredFullCall/wide-127KiB-12       	    2095	    174034 ns/op	 189.97 MB/s	  265523 B/op	    3376 allocs/op
+BenchmarkUndeclaredFullCall/wide-127KiB-12       	    2079	    172977 ns/op	 191.13 MB/s	  265522 B/op	    3376 allocs/op
+BenchmarkUndeclaredFullCall/wide-127KiB-12       	    2092	    173074 ns/op	 191.02 MB/s	  265522 B/op	    3376 allocs/op
+BenchmarkUndeclaredFullCall/wide-129KiB-12       	    2095	    172661 ns/op	 194.43 MB/s	  266882 B/op	    3427 allocs/op
+BenchmarkUndeclaredFullCall/wide-129KiB-12       	    2078	    173342 ns/op	 193.67 MB/s	  266882 B/op	    3427 allocs/op
+BenchmarkUndeclaredFullCall/wide-129KiB-12       	    2080	    173258 ns/op	 193.76 MB/s	  266882 B/op	    3427 allocs/op
+BenchmarkUndeclaredFullCall/wide-129KiB-12       	    2095	    178280 ns/op	 188.30 MB/s	  266881 B/op	    3427 allocs/op
+BenchmarkUndeclaredFullCall/wide-129KiB-12       	    2085	    173178 ns/op	 193.85 MB/s	  266881 B/op	    3427 allocs/op
+BenchmarkUndeclaredFullCall/wide-129KiB-12       	    2096	    172604 ns/op	 194.50 MB/s	  266881 B/op	    3427 allocs/op
+BenchmarkUndeclaredFullCall/wide-256KiB-12       	    1018	    351624 ns/op	 189.50 MB/s	  527749 B/op	    6746 allocs/op
+BenchmarkUndeclaredFullCall/wide-256KiB-12       	    1023	    351341 ns/op	 189.65 MB/s	  527750 B/op	    6746 allocs/op
+BenchmarkUndeclaredFullCall/wide-256KiB-12       	    1026	    352515 ns/op	 189.02 MB/s	  527750 B/op	    6746 allocs/op
+BenchmarkUndeclaredFullCall/wide-256KiB-12       	    1023	    352401 ns/op	 189.08 MB/s	  527750 B/op	    6746 allocs/op
+BenchmarkUndeclaredFullCall/wide-256KiB-12       	    1021	    351937 ns/op	 189.33 MB/s	  527750 B/op	    6746 allocs/op
+BenchmarkUndeclaredFullCall/wide-256KiB-12       	    1026	    352282 ns/op	 189.14 MB/s	  527749 B/op	    6746 allocs/op
+BenchmarkDecide/typical/without-schema-12        	    7052	     50197 ns/op	         0.4999 permitted/op	   13881 B/op	     164 allocs/op
+BenchmarkDecide/typical/without-schema-12        	    7236	     49861 ns/op	         0.4982 permitted/op	   13886 B/op	     164 allocs/op
+BenchmarkDecide/typical/without-schema-12        	    7170	     50286 ns/op	         0.4993 permitted/op	   13883 B/op	     164 allocs/op
+BenchmarkDecide/typical/without-schema-12        	    7023	     50244 ns/op	         0.4998 permitted/op	   13875 B/op	     164 allocs/op
+BenchmarkDecide/typical/without-schema-12        	    7093	     50180 ns/op	         0.5001 permitted/op	   13880 B/op	     164 allocs/op
+BenchmarkDecide/typical/without-schema-12        	    7098	     50093 ns/op	         0.5000 permitted/op	   13879 B/op	     164 allocs/op
+BenchmarkDecide/typical/with-schema-12           	    6460	     55007 ns/op	         0.4983 permitted/op	   20233 B/op	     271 allocs/op
+BenchmarkDecide/typical/with-schema-12           	    6693	     54896 ns/op	         0.4989 permitted/op	   20250 B/op	     271 allocs/op
+BenchmarkDecide/typical/with-schema-12           	    6570	     54857 ns/op	         0.4982 permitted/op	   20249 B/op	     271 allocs/op
+BenchmarkDecide/typical/with-schema-12           	    6618	     55040 ns/op	         0.4985 permitted/op	   20247 B/op	     271 allocs/op
+BenchmarkDecide/typical/with-schema-12           	    6574	     56108 ns/op	         0.4982 permitted/op	   20248 B/op	     271 allocs/op
+BenchmarkDecide/typical/with-schema-12           	    6723	     55577 ns/op	         0.4987 permitted/op	   20250 B/op	     271 allocs/op
+BenchmarkDecide/nested/without-schema-12         	    6202	     62852 ns/op	         0.4981 permitted/op	   20247 B/op	     261 allocs/op
+BenchmarkDecide/nested/without-schema-12         	    6952	     55099 ns/op	         0.4996 permitted/op	   20250 B/op	     261 allocs/op
+BenchmarkDecide/nested/without-schema-12         	    6924	     53013 ns/op	         0.4994 permitted/op	   20239 B/op	     261 allocs/op
+BenchmarkDecide/nested/without-schema-12         	    6930	     53085 ns/op	         0.4996 permitted/op	   20245 B/op	     261 allocs/op
+BenchmarkDecide/nested/without-schema-12         	    6645	     53860 ns/op	         0.4986 permitted/op	   20249 B/op	     261 allocs/op
+BenchmarkDecide/nested/without-schema-12         	    6746	     53790 ns/op	         0.4991 permitted/op	   20242 B/op	     261 allocs/op
+BenchmarkDecide/nested/with-schema-12            	    6381	     56854 ns/op	         0.4985 permitted/op	   30738 B/op	     444 allocs/op
+BenchmarkDecide/nested/with-schema-12            	    6435	     56723 ns/op	         0.4984 permitted/op	   30735 B/op	     444 allocs/op
+BenchmarkDecide/nested/with-schema-12            	    6385	     56868 ns/op	         0.4987 permitted/op	   30735 B/op	     444 allocs/op
+BenchmarkDecide/nested/with-schema-12            	    6279	     56892 ns/op	         0.4993 permitted/op	   30741 B/op	     444 allocs/op
+BenchmarkDecide/nested/with-schema-12            	    6426	     57374 ns/op	         0.4984 permitted/op	   30727 B/op	     444 allocs/op
+BenchmarkDecide/nested/with-schema-12            	    6447	     57077 ns/op	         0.4985 permitted/op	   30728 B/op	     444 allocs/op

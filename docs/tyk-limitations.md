@@ -1,6 +1,6 @@
 # Tyk limitations to plan around
 
-The gateway is Tyk Gateway 5.16.0 (pinned in [`gateway/Dockerfile`](../gateway/Dockerfile)) with this project's plug-in. Tyk reads every MCP request before the plug-in runs, and a few of the things it does change what works through the gateway. Each one below has been reported to Tyk; [#135](https://github.com/chrisbennight/tyk-plus-plugins/issues/135) tracks them and says what to change here when Tyk fixes them. The [MCP conformance check](../tests/conformance/README.md) records each of them as an expected failure, so a Tyk release that fixes one makes that check fail until this guide and the expected failures are updated.
+The gateway is Tyk Gateway 5.16.0 (pinned in [`gateway/Dockerfile`](../gateway/Dockerfile)) with this project's plug-in. Tyk reads every MCP request before the plug-in runs, and a few of the things it does change what works through the gateway. Each one below has been reported to Tyk; [#135](https://github.com/chrisbennight/tyk-plus-plugins/issues/135) tracks them and says what to change here when Tyk fixes them. The [MCP conformance check](../tests/conformance/README.md) records the three items of TykTechnologies/tyk#9013 as expected failures, so a Tyk release that fixes one of them makes that check fail until its entry is removed; update this guide at the same time. The conformance check uses a single credential scheme, so it does not cover TykTechnologies/tyk#9011: check that issue by hand on each Tyk upgrade.
 
 | Limitation | Who is affected | What to do |
 | --- | --- | --- |

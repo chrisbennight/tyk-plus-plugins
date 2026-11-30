@@ -7,6 +7,7 @@
 #   export TYK_GW_SECRET=$(openssl rand -hex 32) TYK_GW_NODESECRET=$(openssl rand -hex 32) SESSION_BINDING_KEY=$(openssl rand -hex 32)
 #   docker compose -f tests/conformance.compose.yaml build
 #   docker compose -f tests/conformance.compose.yaml run --rm runner          # both requirement sets
+#   docker compose -f tests/conformance.compose.yaml run --rm header-runner   # header scenarios, against the SDK test servers
 #   docker compose -f tests/conformance.compose.yaml run --rm runner break    # the suite must catch a broken reply
 #   docker compose -f tests/conformance.compose.yaml down -v
 name: tyk-plus-conformance
@@ -119,6 +120,20 @@ services:
       gateway:
         condition: service_healthy
       reference-server:
+        condition: service_healthy
+
+  # The runner for the header scenarios, which need only the SDK test servers.
+  header-runner:
+    build:
+      context: ./conformance
+      target: runner
+    command: ["headers"]
+    environment:
+      TYK_GW_SECRET: ${TYK_GW_SECRET:?}
+      GATEWAY_URL: http://gateway:8080/
+      CONTROL_URL: http://gateway:9696
+    depends_on:
+      gateway:
         condition: service_healthy
       sdk-ts:
         condition: service_healthy

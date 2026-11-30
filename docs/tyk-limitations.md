@@ -5,7 +5,7 @@ The gateway is Tyk Gateway 5.16.0 (pinned in [`gateway/Dockerfile`](../gateway/D
 | Limitation | Who is affected | What to do |
 | --- | --- | --- |
 | [Servers that ask the client for input on 2025-11-25](#servers-that-ask-the-client-for-input-on-2025-11-25) | Upstreams that send sampling, elicitation or roots requests during a tool call, on MCP `2025-11-25` | Run those upstreams and their clients on MCP `2026-07-28` |
-| [Requests that carry both a key and a token](#requests-that-carry-both-a-key-and-a-token) | Clients that send an API key and a bearer token together | Send exactly one credential, and keep `key` listed before `token` |
+| [Requests that carry both a key and a token](#requests-that-carry-both-a-key-and-a-token) | Clients that send an API key and a bearer token together | Send exactly one credential; on each proxy, list the `OneCredential` hook and keep `key` before `token` |
 | [The `Origin` check and DNS rebinding](#the-origin-check-and-dns-rebinding) | Deployments that browsers can reach | Keep authentication on every MCP proxy; filter `Origin` in front of the gateway if browsers reach it |
 | [Unknown protocol versions that are not dates](#unknown-protocol-versions-that-are-not-dates) | Clients that send a protocol version not written as a date | Nothing; clients send dated versions |
 
@@ -25,12 +25,13 @@ Reported as [TykTechnologies/tyk#9011](https://github.com/TykTechnologies/tyk/is
 
 **What happens in Tyk.** A proxy that accepts either an API key or a token tries each in turn. When the first check records a failure and the second accepts the request, Tyk forwards the MCP request without its body, and the client gets HTTP 500. A key check records a failure only for a key that is present but not recognized; a token check records one for any request without a valid token, including one that sends no token at all. So with the token listed first, every key-only request would fail this way.
 
-**What the gateway does.** It refuses any request that carries both a key and a token before either is checked, logged with the reason `multiple_credentials`, as the policy guide's [callers](../gateway/policy/README.md#callers) section describes. Such a request has no single caller, so this refusal stays when Tyk is fixed. The shipped proxy, [`gateway/apps/governed-mcp.json`](../gateway/apps/governed-mcp.json), lists the `key` scheme before `token`, so key-only and token-only requests are not affected.
+**What the gateway does.** The plug-in's `OneCredential` hook, which runs before authentication, refuses any request that carries both a key and a token before either is checked, logged with the reason `multiple_credentials`, as the policy guide's [callers](../gateway/policy/README.md#callers) section describes. Such a request has no single caller, so this refusal stays when Tyk is fixed. The hook runs only on proxies that list it. The shipped proxy, [`gateway/apps/governed-mcp.json`](../gateway/apps/governed-mcp.json), lists it under `prePlugins` and lists the `key` scheme before `token`, so key-only and token-only requests are not affected.
 
 **What to do.**
 
 - Have each client send exactly one credential: an `X-API-Key` header or an `Authorization: Bearer` token, not both. When moving a client from a key to a token, remove its key header.
-- Keep `key` listed before `token` in the `security` list of every MCP proxy definition you write. Do not swap the order while TykTechnologies/tyk#9011 is open.
+- In every MCP proxy definition you write that accepts both, list the `OneCredential` hook under `prePlugins`, as the shipped proxy does. Without it, a request carrying both credentials reaches Tyk's defect whatever the order.
+- Keep `key` listed before `token` in its `security` list. Do not swap the order while TykTechnologies/tyk#9011 is open.
 
 ## The `Origin` check and DNS rebinding
 
@@ -40,7 +41,7 @@ Reported as item 2 of [TykTechnologies/tyk#9013](https://github.com/TykTechnolog
 
 **Who is affected.** Only gateways that a browser can reach. Every MCP request to the gateway still needs a key or token, and a page served from another origin cannot read them, so this is a gap in one layer of protection rather than an exposure.
 
-**What to do.** Keep authentication on every MCP proxy; do not add one that accepts requests without a credential. If browsers can reach the gateway, put a reverse proxy in front of it that accepts only the `Origin` values you expect.
+**What to do.** Keep authentication on every MCP proxy; do not add one that accepts requests without a credential. If browsers can reach the gateway, put a reverse proxy in front of it that accepts only the `Origin` values you expect, and make that the only way to reach it: do not also publish the gateway's own port where a browser can reach it. The reference [`compose.yaml`](../compose.yaml) publishes it on `127.0.0.1`, which a browser on the same host can still reach.
 
 ## Unknown protocol versions that are not dates
 

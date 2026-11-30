@@ -30,7 +30,7 @@ Reported as [TykTechnologies/tyk#9011](https://github.com/TykTechnologies/tyk/is
 **What to do.**
 
 - Have each client send exactly one credential: an `X-API-Key` header or an `Authorization: Bearer` token, not both. When moving a client from a key to a token, remove its key header.
-- In every MCP proxy definition you write that accepts both, list the `OneCredential` hook under `prePlugins`, as the shipped proxy does. Without it, a request carrying both credentials reaches Tyk's defect whatever the order.
+- In every MCP proxy definition you write that accepts both, list the `OneCredential` hook under `prePlugins`, as the shipped proxy does. Without it, a request carrying both credentials fails whenever Tyk checks the one it rejects first.
 - Keep `key` listed before `token` in its `security` list. Do not swap the order while TykTechnologies/tyk#9011 is open.
 
 ## The `Origin` check and DNS rebinding

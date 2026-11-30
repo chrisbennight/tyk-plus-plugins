@@ -131,6 +131,7 @@ otherwise the listen port. Pass `-conf` when Tyk reads another file.
 | [Code Mode sandbox host](sandbox/README.md) | `sandbox-service`, `sandbox-launcher`, gVisor and WebAssembly isolation, startup self-test, settings, and line protocol |
 | [Examples](examples/README.md) | Five-server reference lab, drift walk-through, Claude Code and Codex setup, and conformance testing against `expected.json` |
 | [MCP conformance check](tests/conformance/README.md) | The official MCP conformance suite run in CI through a gateway built from the checkout, for `2025-11-25` and `2026-07-28`: what it covers, what it does not, pinned versions, and expected failures |
+| [Tyk limitations to plan around](docs/tyk-limitations.md) | MCP behavior that comes from Tyk 5.16 and what to do about it: servers that ask the client for input on `2025-11-25`, requests that carry both a key and a token, the `Origin` check, and unknown protocol versions |
 | [Releases](RELEASING.md) | Local release checks (`release/check-local.sh`), cutting releases, SLSA provenance and SPDX SBOM verification, and OpenVEX handling |
 | [Design and visual identity](docs/design.md) | Symbol geometry, light and dark color tokens, accessibility rules, SVG brand assets, and dashboard screenshots |
 

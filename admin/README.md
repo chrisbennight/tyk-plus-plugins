@@ -34,6 +34,8 @@ Flags point a reviewer at text worth a closer look: instruction-like phrases, in
 
 ## Decisions
 
+Pages read the active policy set on every request. The dashboard keeps the last two sets it compiled, so a page compiles a set again only when the active set has changed.
+
 Every decision applies to exactly what the page showed, against the policy set active when the page loaded. If the set has moved on, nothing changes and the page says so. Each decision makes a new set active and is recorded in the decision log with the reviewer's verified identity.
 
 - **Approve and Reject** decide one change, by fingerprint. A tool definition can be approved only when it is what gateways last saw the upstream declare: approving one the upstream has replaced could only refuse calls, and one no gateway has seen it declare may have been queued before the upstream changed. Either can still be rejected. Any waiting instructions text can be approved: when the upstream sends something other than the approved text, gateways send the approved text instead (or no instructions, with `changedInstructions` set to `strip`), so clients see only reviewed text, and the upstream's text is queued for review in turn.

@@ -72,6 +72,12 @@ services:
       context: ./conformance
       target: reference-server
     network_mode: service:gateway
+    # Ready once it answers HTTP, whatever the status; it has no health route.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/').then(() => process.exit(0), () => process.exit(1))"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
 
   # The test upstreams built with the official MCP TypeScript and Python SDKs.
   # They declare x-mcp-header properties, which the suite's header scenarios
@@ -81,6 +87,12 @@ services:
     build:
       context: .
       target: upstream-ts
+    # Ready once it answers HTTP, whatever the status.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8000/').then(() => process.exit(0), () => process.exit(1))"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
   sdk-py:
     build:
       context: .
@@ -88,6 +100,12 @@ services:
     networks:
       default:
         aliases: [upstream]
+    # Ready once it answers HTTP, whatever the status.
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import urllib.request, urllib.error\ntry:\n    urllib.request.urlopen('http://localhost:8000/', timeout=2)\nexcept urllib.error.HTTPError:\n    pass"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
 
   runner:
     build:
@@ -101,11 +119,11 @@ services:
       gateway:
         condition: service_healthy
       reference-server:
-        condition: service_started
+        condition: service_healthy
       sdk-ts:
-        condition: service_started
+        condition: service_healthy
       sdk-py:
-        condition: service_started
+        condition: service_healthy
 
 # Nothing in this stack reaches outside it while it runs.
 networks:

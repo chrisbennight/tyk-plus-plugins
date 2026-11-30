@@ -116,11 +116,11 @@ function suite(proxy, args) {
   });
 }
 
-// Whether any checks.json under dir records a failed check.
-function hasFailedCheck(dir) {
+// Whether any checks.json under dir records the check with this id as failed.
+function failedCheck(dir, id) {
   if (!existsSync(dir)) return false;
   return readdirSync(dir, { recursive: true }).some((f) => f.endsWith('checks.json')
-    && JSON.parse(readFileSync(join(dir, f))).some((c) => c.status === 'FAILURE'));
+    && JSON.parse(readFileSync(join(dir, f))).some((c) => c.id === id && c.status === 'FAILURE'));
 }
 
 // Runs one revision's requirement set against its own expected failures.
@@ -150,18 +150,19 @@ async function headers() {
   return status;
 }
 
-// The suite must fail when replies break the protocol. Exit 1 alone
-// is not enough, since the suite also exits 1 when it cannot run at all, so the
-// results must hold a failed check.
+// The suite must fail when replies break the protocol. Exit 1 alone is not
+// enough, since the suite also exits 1 when it cannot run at all or fails for
+// another reason, so the results must show the check that validates every
+// message against the specification's schema failing.
 async function breakCheck() {
   console.log('\n=== Break check: replies with a wrong JSON-RPC version must fail the suite ===');
   const status = await suite('conformance', ['--scenario', 'tools-list', '--spec-version', '2026-07-28', '-o', 'results/break']);
-  const failed = hasFailedCheck('results/break');
+  const failed = failedCheck('results/break', 'wire-schema-valid');
   if (status === 1 && failed) {
-    console.log('Break check passed: the suite reported failed checks.');
+    console.log('Break check passed: the suite rejected the wrong JSON-RPC version (wire-schema-valid).');
     return 0;
   }
-  console.error(`Break check failed: suite exited ${status}, failed checks in results: ${failed}.`);
+  console.error(`Break check failed: suite exited ${status}, wire-schema-valid failed: ${failed}.`);
   return 1;
 }
 

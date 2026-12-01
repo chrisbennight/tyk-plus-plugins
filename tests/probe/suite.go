@@ -121,30 +121,37 @@ func policySuite(k keys) {
 	call(c, k.operator, "lookup", args())
 	publishInventory(inventory, upstream, "activated")
 	call(c, k.operator, "lookup", args(), "found")
-	// A default in the approved definition is filled in before the rules
-	// decide and forwarded, with its Mcp-Param header on the newer protocol,
-	// Base64-encoded as MCP requires for text that is not plain ASCII. An
-	// argument the caller sends is kept.
-	withDefault := map[string]any{}
+	// The approved definition annotates region with x-mcp-header and gives
+	// it a default. A call is forwarded with the arguments the client sent:
+	// a region left out stays out, with no header, and a region sent is
+	// forwarded with its Mcp-Param header on the newer protocol,
+	// Base64-encoded as MCP requires for text that is not plain ASCII.
+	// Members the definition does not declare, values of other types and
+	// objects sent as JSON text reach the upstream unchanged, for it to
+	// check.
+	withHeader := map[string]any{}
 	data, _ := json.Marshal(catalog["lookup"])
-	check(json.Unmarshal(data, &withDefault) == nil, "lookup definition %s", data)
-	properties, _ := withDefault["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	check(json.Unmarshal(data, &withHeader) == nil, "lookup definition %s", data)
+	properties, _ := withHeader["inputSchema"].(map[string]any)["properties"].(map[string]any)
 	check(properties != nil, "lookup declares no properties: %s", data)
 	properties["region"] = map[string]any{"type": "string", "default": "eu-wést", "x-mcp-header": "Region"}
-	publishInventory(map[string]any{"lookup": map[string]any{"facts": args("readOnly", true), "definition": withDefault,
+	properties["filter"] = map[string]any{"type": "object", "properties": map[string]any{"team": map[string]any{"type": "string"}}}
+	publishInventory(map[string]any{"lookup": map[string]any{"facts": args("readOnly", true), "definition": withHeader,
 		"arguments": args("count", "long")}}, upstream, "activated")
 	newer := connect(k.operator, newerProtocol)
 	region := func(values ...string) http.Header { return http.Header{"Mcp-Param-Region": values} }
 	for _, each := range []*conn{c, newer} {
-		filledCall(each, k.operator, "lookup", args("count", 1), args("count", 1, "region", "eu-wést"), nil, "=?base64?ZXUtd8Opc3Q=?=")
-		filledCall(each, k.operator, "lookup", args("count", 1, "region", "us"), args("count", 1, "region", "us"), region("us"), "us")
+		forwardedCall(each, k.operator, "lookup", args("count", 1), nil, "")
+		forwardedCall(each, k.operator, "lookup", args("count", 1, "region", "eu-wést"), region("=?base64?ZXUtd8Opc3Q=?="), "=?base64?ZXUtd8Opc3Q=?=")
+		forwardedCall(each, k.operator, "lookup", args("count", 1, "region", "us"), region("us"), "us")
+		unchangedCall(each, k.operator, "lookup", args("count", 1, "filter", `{"team": "a"}`, "extra", args("team", 1)))
 	}
 	// On the newer protocol a client's Mcp-Param headers must match the
 	// body: a matching header passes in either encoding, and a header the
 	// definition does not declare is dropped rather than forwarded. An
 	// upstream that speaks only the older protocol has no such headers.
 	if newer.version == newerProtocol {
-		filledCall(newer, k.operator, "lookup", args("count", 1, "region", "us"), args("count", 1, "region", "us"),
+		forwardedCall(newer, k.operator, "lookup", args("count", 1, "region", "us"),
 			http.Header{"Mcp-Param-Region": {"=?base64?dXM=?="}, "Mcp-Param-Other": {"x"}}, "us")
 		headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), region("eu"))
 		headerRefused(newer, k.operator, "lookup", args("count", 1, "region", "us"), nil)
@@ -158,13 +165,13 @@ func policySuite(k keys) {
 		long := strings.Repeat("u", 8000-len("Mcp-Param-Region: ")+1)
 		headerTooLarge(newer, k.operator, "lookup", args("count", 1, "region", long), region(long), "Mcp-Param-Region")
 		fits := long[1:]
-		filledCall(newer, k.operator, "lookup", args("count", 1, "region", fits), args("count", 1, "region", fits), region(fits), fits)
+		forwardedCall(newer, k.operator, "lookup", args("count", 1, "region", fits), region(fits), fits)
 	}
 	// The older protocol carries no Mcp-Param headers, so the same long
 	// value is forwarded.
 	if c.version != newerProtocol {
 		long := strings.Repeat("u", 8000)
-		filledCall(c, k.operator, "lookup", args("count", 1, "region", long), args("count", 1, "region", long), nil, "")
+		forwardedCall(c, k.operator, "lookup", args("count", 1, "region", long), nil, "")
 	}
 	publishInventory(inventory, upstream, "activated")
 	// A null tool entry is rejected rather than treated as a reviewed tool.

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/argschema"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/drift"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/driftreview"
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
@@ -269,7 +268,6 @@ func driftShow(out io.Writer, review *drift.Review, f driftFlags, fingerprint st
 	for _, note := range definitionReview.CaseNotes {
 		fmt.Fprintf(&b, "Warning: %s; the gateway refuses a call when one object in it holds more than one of them.\n", driftreview.ShownName(note))
 	}
-	writeSchemaWarnings(&b, definitionReview.Warnings)
 	if !isApproved {
 		hints, err := driftreview.RenameHints(review, view, f.proxy, entry)
 		if err != nil {
@@ -296,18 +294,6 @@ func writeStatus(b *strings.Builder, rejected, approved bool) {
 		b.WriteString("The active set already approves it.\n")
 	case rejected:
 		b.WriteString("The active set already rejects it.\n")
-	}
-}
-
-// writeSchemaWarnings lists the parts of a definition's input schema left
-// open and the defaults not filled in, each under its kind's label.
-func writeSchemaWarnings(b *strings.Builder, warnings []argschema.Warning) {
-	if len(warnings) == 0 {
-		return
-	}
-	fmt.Fprintf(b, "Schema warnings (%s):\n", driftreview.WarningSummary(warnings))
-	for _, flag := range driftreview.WarningFlags(warnings) {
-		fmt.Fprintf(b, "  %s: %s\n", flag.Name, flag.Detail)
 	}
 }
 

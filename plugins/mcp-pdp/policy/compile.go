@@ -94,17 +94,14 @@ type tool struct {
 	Tags       []string                   `json:"tags"`
 	Definition *toolDefinition            `json:"definition"`
 	Arguments  map[string]string          `json:"arguments"`
-	// UndeclaredArguments is "forward" when a reviewer opted the tool out of
-	// refusing members its approved definition does not declare. Then only
-	// objects the definition itself closes refuse them.
-	UndeclaredArguments string `json:"undeclaredArguments"`
-	reviewed            cedar.Record
-	// shape is what the approved definition declares, for refusing
-	// undeclared members; nil without an approved definition.
+	// RemovedUndeclared holds the undeclaredArguments setting, which no
+	// longer exists, so that a set still holding it is refused with a
+	// message saying so rather than as an unknown member.
+	RemovedUndeclared jsontext.Value `json:"undeclaredArguments"`
+	reviewed          cedar.Record
+	// shape holds the arguments the approved definition annotates with
+	// x-mcp-header; nil without an approved definition.
 	shape *argschema.Shape
-	// schemaWarnings name the parts of the definition left open and the
-	// defaults not filled in, for the tool's undeclaredArguments setting.
-	schemaWarnings []argschema.Warning
 }
 
 func (t *tool) prepare(name string) error {
@@ -118,13 +115,11 @@ func (t *tool) prepare(name string) error {
 			return fmt.Errorf("unsupported argument type %q", kind)
 		}
 	}
-	switch t.UndeclaredArguments {
-	case "", "refuse", "forward":
-	default:
-		return fmt.Errorf("tool %q: undeclaredArguments must be \"refuse\" or \"forward\", not %q", name, t.UndeclaredArguments)
+	if t.RemovedUndeclared != nil {
+		return fmt.Errorf("tool %q: the undeclaredArguments setting was removed: the gateway no longer refuses arguments a tool does not declare, and leaves checking arguments to the upstream; delete the setting from the tool's entry", name)
 	}
 	if t.Definition != nil {
-		t.shape, t.schemaWarnings = argschema.Compile(t.Definition.InputSchema, t.UndeclaredArguments == "forward")
+		t.shape = argschema.Compile(t.Definition.InputSchema)
 	}
 	values := scalarFacts{}
 	for fact, raw := range t.Facts {
@@ -338,30 +333,6 @@ func Compile(in Inputs, version string) (*Snapshot, error) {
 type ToolRef struct {
 	Proxy, Upstream, Name string
 	Arguments             map[string]string
-}
-
-// ToolWarnings names a tool with an approved definition and the warnings
-// compiled for it.
-type ToolWarnings struct {
-	Proxy, Name string
-	// ForwardsUndeclared is set when a reviewer opted the tool out of
-	// refusing members its definition does not declare.
-	ForwardsUndeclared bool
-	Warnings           []argschema.Warning
-}
-
-// SchemaWarnings lists, in a stable order, every tool with an approved
-// definition whose input schema has warnings, on every proxy, with the
-// warnings compiled when the set loaded.
-func (s *Snapshot) SchemaWarnings() []ToolWarnings {
-	var list []ToolWarnings
-	for _, ref := range s.Tools() {
-		t := s.tools[ref.Proxy].Tools[ref.Name]
-		if len(t.schemaWarnings) > 0 {
-			list = append(list, ToolWarnings{Proxy: ref.Proxy, Name: ref.Name, ForwardsUndeclared: t.UndeclaredArguments == "forward", Warnings: slices.Clone(t.schemaWarnings)})
-		}
-	}
-	return list
 }
 
 // Tools lists the reviewed tools in a stable order.

@@ -66,8 +66,8 @@ func init() {
 	if gateway == "" {
 		gateway, _ = os.Hostname()
 	}
-	// The limits on forwarded Mcp-Param headers apply to the defaults the
-	// policy sets compile, so they are set before the first set loads.
+	// The limits on forwarded Mcp-Param headers are set before the first
+	// set loads, so they apply to every call.
 	argschema.SetHeaderLimits(argschema.HeaderLimits{
 		Line:  positiveSetting("CEDAR_PARAM_HEADER_MAX_LINE_BYTES", argschema.DefaultHeaderLimits.Line),
 		Total: positiveSetting("CEDAR_PARAM_HEADERS_MAX_TOTAL_BYTES", argschema.DefaultHeaderLimits.Total),

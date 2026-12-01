@@ -1,3 +1,10 @@
+// Package argschema reads the arguments a tool's input schema annotates
+// with x-mcp-header, so the gateway can check that the Mcp-Param headers of
+// a call of MCP 2026-07-28 or later match its body, and write the headers
+// forwarded with it.
+//
+// The gateway does not otherwise validate arguments against the schema:
+// the upstream server does, as MCP requires of servers.
 package argschema
 
 import (
@@ -5,7 +12,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/textproto"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -14,6 +23,27 @@ import (
 	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
 )
+
+// Shape holds the arguments a tool's input schema annotates with
+// x-mcp-header.
+type Shape struct {
+	// headers holds the annotated arguments, and headerNames the canonical
+	// names of their Mcp-Param headers, in name order.
+	headers     *headerNode
+	headerNames []string
+}
+
+// Compile reads the x-mcp-header annotations of a tool's inputSchema. A
+// schema that is not a JSON object annotates nothing.
+func Compile(inputSchema []byte) *Shape {
+	var root map[string]any
+	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
+		return &Shape{}
+	}
+	names := map[string]bool{}
+	headers := headerTree(root, names)
+	return &Shape{headers: headers, headerNames: slices.Sorted(maps.Keys(names))}
+}
 
 // Header is an Mcp-Param header carrying an argument annotated with
 // x-mcp-header, as MCP 2026-07-28 defines it.
@@ -58,9 +88,8 @@ var DefaultHeaderLimits = HeaderLimits{Line: 8000, Total: 12 << 10}
 // headerLimits holds the limits in force, nil for the defaults.
 var headerLimits atomic.Pointer[HeaderLimits]
 
-// SetHeaderLimits sets the limits on forwarded headers, for calls and for
-// the defaults compiled afterwards. A limit that is not positive keeps its
-// default. Call it before compiling the schemas it should apply to.
+// SetHeaderLimits sets the limits on forwarded headers. A limit that is not
+// positive keeps its default.
 func SetHeaderLimits(l HeaderLimits) {
 	if l.Line <= 0 {
 		l.Line = DefaultHeaderLimits.Line
@@ -69,17 +98,6 @@ func SetHeaderLimits(l HeaderLimits) {
 		l.Total = DefaultHeaderLimits.Total
 	}
 	headerLimits.Store(&l)
-}
-
-// limitsName says which header limits are in force, for warnings: the
-// dashboard and cedar-policy always compile with the defaults, as they do
-// not know which gateway's limits apply, and a gateway with its own limits
-// compiles with those.
-func limitsName() string {
-	if CurrentHeaderLimits() == DefaultHeaderLimits {
-		return "default"
-	}
-	return "configured"
 }
 
 // CurrentHeaderLimits returns the limits in force.
@@ -113,6 +131,22 @@ func (l HeaderLimits) Exceeded(headers []Header) string {
 			total, l.Total)
 	}
 	return ""
+}
+
+// isToken reports whether name is an HTTP field-name token (RFC 9110,
+// section 5.1), as MCP requires of x-mcp-header.
+func isToken(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		alnum := b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+		if !alnum && !strings.ContainsRune("!#$%&'*+-.^_`|~", rune(b)) {
+			return false
+		}
+	}
+	return true
 }
 
 // headerName returns the canonical name of the header carrying an argument
@@ -354,33 +388,6 @@ func paramHeaders(root *headerNode, arguments []byte) ([]Header, bool) {
 		}
 	}
 	return headers, true
-}
-
-// defaultHeaders checks the headers a default for member name of the
-// object whose annotated members headers holds puts on the call it is
-// filled into. carried is false when an annotated value in it has no header
-// form, so it cannot be filled in. tooLong is set when its headers alone
-// would pass the limits in force: it is still filled in, so rules decide on
-// the value an upstream applying the same default would use, and a call
-// that leaves the member out is refused when it is forwarded.
-func defaultHeaders(headers *headerNode, name string, value jsontext.Value) (carried, tooLong bool) {
-	if headers == nil {
-		return true, false
-	}
-	if _, annotated := headers.headers[name]; !annotated && headers.child(name) == nil {
-		return true, false
-	}
-	quoted, err := jsonv2.Marshal(name)
-	if err != nil {
-		return false, false
-	}
-	doc := make([]byte, 0, len(quoted)+len(value)+3)
-	doc = append(append(append(append(doc, '{'), quoted...), ':'), value...)
-	written, ok := paramHeaders(headers, append(doc, '}'))
-	if !ok {
-		return false, false
-	}
-	return true, CurrentHeaderLimits().Exceeded(written) != ""
 }
 
 // ParamHeaders returns the Mcp-Param headers a client writes for a call's

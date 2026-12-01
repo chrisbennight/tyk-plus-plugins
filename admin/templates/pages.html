@@ -131,7 +131,6 @@
 {{if .LookAlike}}<p class="warning">Contains {{.LookAlike}} look-alike character(s), each followed by ⟨U+XXXX⟩.</p>{{end}}
 {{if .Flags}}<div class="warning"><p>Worth a closer look. These flags are hints only: text without them can still be harmful.</p><ul>{{range .Flags}}<li><strong>{{.Name}}</strong>: {{.Detail}}</li>{{end}}</ul></div>{{end}}
 {{range .Hints}}<p class="notice">This may be a rename of {{.}}, which is approved but no longer declared.</p>{{end}}
-{{if .SchemaWarnings}}<div class="warning"><p>Schema warnings: {{.WarningSummary}}. The gateway fills in this definition's defaults and, unless the tool forwards undeclared arguments (the option below), refuses arguments it does not declare. These warnings name the exceptions. Where arguments are not checked, because the gateway cannot tell which members that part declares, they reach the upstream unchecked. Where a default is not filled in, rules decide without it, and the upstream may still apply it. Where a default refuses calls, it is filled in, but its Mcp-Param headers would pass the default header limits, so a call of MCP 2026-07-28 or later that leaves it out is refused; a gateway that sets its own limits may refuse different defaults.</p><ul>{{range .SchemaWarnings}}<li><strong>{{.Name}}</strong>: {{.Detail}}</li>{{end}}</ul></div>{{end}}
 {{if .Diff}}
 <h2>What changed</h2>
 <div class="diff" role="table" aria-label="Differences from the approved version">
@@ -158,8 +157,6 @@
   <input type="hidden" name="base" value="{{.Base}}">
   <input type="hidden" name="promoted" value="{{.Promoted}}">
   {{if .Full}}<input type="hidden" name="full" value="1">{{end}}
-  {{if not .Instructions}}<input type="hidden" name="undeclared_setting" value="1">
-  <p><label><input type="checkbox" name="forward_undeclared" value="1"{{if .ForwardUndeclared}} checked{{end}}> Forward arguments this definition does not declare, instead of refusing them</label>. Only for a tool whose upstream reads members its schema leaves out; those members are then not checked against this definition.</p>{{end}}
   {{if .Refusal}}<button type="submit" name="action" value="approve" disabled>Approve (cannot be approved)</button>{{else if .TooLarge}}<button type="submit" name="action" value="approve" disabled>Approve (too large to review here)</button>{{else if .Superseded}}<button type="submit" name="action" value="approve" disabled>Approve (superseded)</button>{{else if .NotDeclared}}<button type="submit" name="action" value="approve" disabled>Approve (not declared yet)</button>{{else if or .Full (not .Long)}}<button type="submit" name="action" value="approve">Approve this {{if .Instructions}}text{{else}}definition{{end}}</button>{{else}}<button type="submit" name="action" value="approve" disabled>Approve (open the full text first)</button>{{end}}
   <button type="submit" name="action" value="reject" class="secondary">Reject</button>
 </form>
@@ -179,8 +176,7 @@
     <tr>
       <td>{{.Name}}</td>
       <td>{{if .Callable}}<span class="ok">Allowed by drift review</span>{{else}}<span class="refused">Refused</span>{{end}}</td>
-      <td>{{.Reason}}{{if .Waiting}} <a href="{{$.Base}}/change?proxy={{$.Content.Proxy}}&tool={{.Tool}}&fp={{.Waiting}}">Review it</a>{{end}}{{if .Forwards}} <span class="flag">Forwards undeclared arguments</span>{{end}}{{if .Warnings}}
-        <details><summary>Schema warnings: {{.WarningSummary}}</summary><ul>{{range .Warnings}}<li><strong>{{.Name}}</strong>: {{.Detail}}</li>{{end}}</ul></details>{{end}}</td>
+      <td>{{.Reason}}{{if .Waiting}} <a href="{{$.Base}}/change?proxy={{$.Content.Proxy}}&tool={{.Tool}}&fp={{.Waiting}}">Review it</a>{{end}}</td>
       <td>{{if .Found}}{{when .Seen}}{{else}}never{{end}}</td>
       {{if $.Reviewer}}<td>{{if .Approved}}<form method="post" action="{{$.Base}}/revoke" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -197,7 +193,7 @@
   </tbody>
 </table>
 {{else}}<p>The active set reviews no tools for this proxy.</p>{{end}}
-<p>A tool allowed here still needs Cedar's rules to permit each call. Schema warnings name the parts of an approved definition where the gateway does not refuse undeclared arguments or fill in defaults, and the defaults that refuse calls leaving them out; a tool without them can still leave open maps, objects whose additionalProperties is a schema, objects inside arrays, and, when it forwards undeclared arguments, every object its schema does not close itself.</p>
+<p>A tool allowed here still needs Cedar's rules to permit each call.</p>
 {{if $.Reviewer}}<p>Revoke withdraws a tool's approved definition, so gateways refuse its calls until a definition is approved again. It applies to the approval shown, against the set active when this page loaded.</p>{{end}}
 {{end}}{{template "foot" .}}{{end}}
 

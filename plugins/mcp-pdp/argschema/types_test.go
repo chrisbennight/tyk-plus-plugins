@@ -278,6 +278,69 @@ func TestExternalReferencesResolve(t *testing.T) {
 	}
 }
 
+// A loop of references cannot hide one to another document: a target
+// read while another in the loop is still being read is settled with it.
+func TestExternalReferencesThroughLoops(t *testing.T) {
+	shape, _ := Compile([]byte(`{"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}, "b": {"$ref": "#/$defs/B"}},
+	  "$defs": {"A": {"allOf": [{"$ref": "#/$defs/B"}, {"$ref": "https://example.com/s.json"}]}, "B": {"$ref": "#/$defs/A"}}}`), false)
+	for _, name := range []string{"a", "b"} {
+		if got := shape.Mistyped([]byte(`{"` + name + `": {}}`)); !strings.Contains(got, "another document") {
+			t.Errorf("%s: got %q", name, got)
+		}
+	}
+}
+
+// Settling which targets reach another document takes work in proportion
+// to the references, however long a chain of them is.
+func TestExternalChainIsLinear(t *testing.T) {
+	schema := func(n int) []byte {
+		defs := []string{`"D0": {"$ref": "https://example.com/s.json"}`}
+		for i := 1; i < n; i++ {
+			defs = append(defs, `"D`+strconv.Itoa(i)+`": {"$ref": "#/$defs/D`+strconv.Itoa(i-1)+`"}`)
+		}
+		return []byte(`{"type": "object", "properties": {"v": {"$ref": "#/$defs/D` + strconv.Itoa(n-1) + `"}}, "$defs": {` + strings.Join(defs, ", ") + `}}`)
+	}
+	if shape, _ := Compile(schema(50), false); !strings.Contains(shape.Mistyped([]byte(`{"v": 1}`)), "another document") {
+		t.Fatal("chain not followed")
+	}
+	growth.Linear(t, 500, func(n int) func() {
+		s := schema(n)
+		return func() { Compile(s, false) }
+	})
+}
+
+// What constrains no value is not searched: annotations such as
+// "contentSchema", keywords an older dialect ignores beside "$ref", and a
+// reference to a schema resource embedded in the input schema.
+func TestExternalReferencesThatConstrainNothing(t *testing.T) {
+	for _, schema := range []string{
+		`{"type": "object", "properties": {"v": {"type": "string", "contentMediaType": "application/json", "contentSchema": {"$ref": "https://example.com/s.json"}}}}`,
+		`{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {"v": {"$ref": "#/definitions/S", "not": {"$ref": "https://example.com/s.json"}}},
+		  "definitions": {"S": {"type": "string"}}}`,
+		`{"$id": "https://example.com/tool", "type": "object", "properties": {"v": {"$ref": "https://example.com/inner#/x"}},
+		  "$defs": {"I": {"$id": "https://example.com/inner", "x": {"type": "string"}}}}`,
+	} {
+		shape, _ := Compile([]byte(schema), false)
+		if got := shape.Mistyped([]byte(`{"v": "x"}`)); got != "" {
+			t.Errorf("%s\n got %q", schema, got)
+		}
+	}
+}
+
+// Past the warnings kept, the summary counts members that refuse every
+// value apart from parts left open.
+func TestRefusingWarningsPastTheLimit(t *testing.T) {
+	var props []string
+	for i := range maxWarnings + 3 {
+		props = append(props, `"m`+strconv.Itoa(i)+`": {"$ref": "https://example.com/s.json"}`)
+	}
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {`+strings.Join(props, ", ")+`}}`), false)
+	last := warnings[len(warnings)-1]
+	if last.More != 3 || !strings.Contains(last.Reason, "3 of them members that refuse every value sent") {
+		t.Errorf("got %+v", last)
+	}
+}
+
 // A reference reached first at the depth limit, through nested unions, is
 // still read in full where another member names it directly.
 func TestReferenceTypesIgnoreWhereFirstReached(t *testing.T) {

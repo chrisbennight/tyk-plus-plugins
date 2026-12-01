@@ -172,18 +172,35 @@ func (c *compiler) referenceTypes(ref string) types {
 	return t
 }
 
-// dependsOnExternal reports whether a member's schema holds, anywhere in it
-// or in the schemas it references within the input schema, a "$ref" to
-// another document, which the gateway does not fetch. Values listed by
-// "const", "enum", "default" and "examples" are data, not schemas, and are
-// not searched. Each reference target is searched once.
-func (c *compiler) dependsOnExternal(raw any, base *url.URL) bool {
+// externalScan is what one schema says about other documents, without
+// following references: whether it holds a "$ref" to another document
+// itself, and the reference targets within the input schema it names.
+type externalScan struct {
+	direct bool
+	refs   []string
+}
+
+// externalMember is a member whose schema is searched for references to
+// other documents once every schema it may reach has been read.
+type externalMember struct {
+	object     *object
+	name, path string
+	scan       externalScan
+}
+
+// skipExternal lists keywords whose values are data or annotations, not
+// schemas a value must satisfy, so a reference in them constrains nothing.
+var skipExternal = map[string]bool{"const": true, "enum": true, "default": true, "examples": true, "contentSchema": true}
+
+// scanExternal records into out what a schema says about other documents,
+// as externalScan describes, reading each reference target it names once.
+// In an older dialect the keywords beside "$ref" do not apply and are not
+// read.
+func (c *compiler) scanExternal(raw any, base *url.URL, out *externalScan) {
 	switch v := raw.(type) {
 	case []any:
 		for _, item := range v {
-			if c.dependsOnExternal(item, base) {
-				return true
-			}
+			c.scanExternal(item, base, out)
 		}
 	case map[string]any:
 		if id, ok := v["$id"].(string); ok {
@@ -193,45 +210,89 @@ func (c *compiler) dependsOnExternal(raw any, base *url.URL) bool {
 		}
 		if ref, ok := v["$ref"].(string); ok {
 			if c.external(ref, base) {
-				return true
-			}
-			if tokens, ok := pointer(ref); ok && base == c.base {
+				out.direct = true
+			} else if tokens, ok := pointer(ref); ok && base == c.base {
 				key := fmt.Sprintf("%q", tokens)
-				if found, seen := c.refExternal[key]; seen {
-					if found {
-						return true
-					}
-				} else {
-					// Recorded before searching, so a loop ends here.
-					c.refExternal[key] = false
-					target, ok := c.resolve(tokens)
-					found := ok && c.dependsOnExternal(target, c.base)
-					c.refExternal[key] = found
-					if found {
-						return true
+				out.refs = append(out.refs, key)
+				if _, seen := c.targets[key]; !seen {
+					// Recorded before reading, so a loop ends here.
+					scan := &externalScan{}
+					c.targets[key] = scan
+					if target, ok := c.resolve(tokens); ok {
+						c.scanExternal(target, c.base, scan)
 					}
 				}
 			}
+			if c.refAlone {
+				return
+			}
 		}
 		for keyword, sub := range v {
-			switch keyword {
-			case "const", "enum", "default", "examples":
-				continue
-			}
-			if c.dependsOnExternal(sub, base) {
-				return true
+			if !skipExternal[keyword] {
+				c.scanExternal(sub, base, out)
 			}
 		}
 	}
-	return false
+}
+
+// markExternal gives typeExternal to every member whose schema reaches a
+// reference to another document, directly or through reference targets
+// within the input schema, and tells the reviewer. Which targets reach one
+// is settled for all of them together first, so a loop of references
+// cannot hide one.
+func (c *compiler) markExternal() {
+	// Each target that holds such a reference itself is marked, and the mark
+	// spreads back along the references to it, each target once, so the
+	// work is in proportion to the number of references.
+	namedBy := map[string][]string{}
+	reaches := map[string]bool{}
+	var queue []string
+	for key, scan := range c.targets {
+		for _, ref := range scan.refs {
+			namedBy[ref] = append(namedBy[ref], key)
+		}
+		if scan.direct {
+			reaches[key] = true
+			queue = append(queue, key)
+		}
+	}
+	for len(queue) > 0 {
+		key := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		for _, from := range namedBy[key] {
+			if !reaches[from] {
+				reaches[from] = true
+				queue = append(queue, from)
+			}
+		}
+	}
+	for _, m := range c.members {
+		found := m.scan.direct
+		for _, ref := range m.scan.refs {
+			found = found || reaches[ref]
+		}
+		if !found {
+			continue
+		}
+		if m.object.types == nil {
+			m.object.types = map[string]types{}
+		}
+		m.object.types[m.name] = typeExternal
+		c.typed = true
+		if len(c.warnings) >= maxWarnings {
+			c.droppedRefusing++
+		}
+		c.warn(Open, m.path, "the member depends on a schema in another document, which this gateway does not fetch, so a call that sends it is refused")
+	}
 }
 
 // external reports whether a reference names a schema in another document:
 // resolved against the base URI of the schema holding it, as RFC 3986
-// resolves a relative reference, it names a document other than that
-// schema's own. Without a base, any reference with a part before "#" is
-// external. A reference within the schema that the gateway does not follow,
-// such as to an anchor, is not external, and leaves the types unknown.
+// resolves a relative reference, it names a document that is not the input
+// schema or a schema resource inside it, identified by its "$id". Without
+// a base, any reference with a part before "#" is external. A reference
+// within the schema that the gateway does not follow, such as to an anchor
+// or a nested resource, is not external, and leaves the types unknown.
 func (c *compiler) external(ref string, base *url.URL) bool {
 	document, _, _ := strings.Cut(ref, "#")
 	if document == "" {
@@ -244,11 +305,36 @@ func (c *compiler) external(ref string, base *url.URL) bool {
 	if err != nil {
 		return true
 	}
-	resolved := base.ResolveReference(target)
-	resolved.Fragment, resolved.RawFragment = "", ""
-	own := *base
-	own.Fragment, own.RawFragment = "", ""
-	return resolved.String() != own.String()
+	return !c.documents[withoutFragment(base.ResolveReference(target))]
+}
+
+// collectDocuments records the URI of every schema resource in the input
+// schema, from each "$id" resolved against the one enclosing it.
+func (c *compiler) collectDocuments(raw any, base *url.URL) {
+	switch v := raw.(type) {
+	case []any:
+		for _, item := range v {
+			c.collectDocuments(item, base)
+		}
+	case map[string]any:
+		if id, ok := v["$id"].(string); ok {
+			if base = resolveID(base, id); base != nil {
+				c.documents[withoutFragment(base)] = true
+			}
+		}
+		for keyword, sub := range v {
+			if !skipExternal[keyword] {
+				c.collectDocuments(sub, base)
+			}
+		}
+	}
+}
+
+// withoutFragment returns a URI as text without its fragment.
+func withoutFragment(u *url.URL) string {
+	plain := *u
+	plain.Fragment, plain.RawFragment = "", ""
+	return plain.String()
 }
 
 // resolveID returns the base URI a schema's "$id" sets, resolved against

@@ -156,18 +156,24 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Kind: Open, Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, refTypes: map[string]types{}, refAlone: refAlone(root), refExternal: map[string]bool{}}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, refTypes: map[string]types{}, refAlone: refAlone(root), documents: map[string]bool{}, targets: map[string]*externalScan{}}
 	if id, ok := root["$id"].(string); ok {
 		c.base = resolveID(nil, id)
 	}
+	c.collectDocuments(root, nil)
 	headerNames := map[string]bool{}
 	headers := headerTree(root, headerNames)
 	shape := &Shape{root: c.walk(root, "", "", headers, true), headers: headers, headerNames: slices.Sorted(maps.Keys(headerNames))}
+	c.markExternal()
 	c.shortenLinks()
 	shape.filling = c.checkDefaults(inputSchema)
 	shape.typed, shape.reading = c.typed, c.reading
 	if n := c.dropped[Open]; n > 0 {
-		c.warnings = append(c.warnings, Warning{Kind: Open, Reason: fmt.Sprintf("%d more parts of the schema are left open", n), More: n})
+		reason := fmt.Sprintf("%d more parts of the schema are left open", n)
+		if m := c.droppedRefusing; m > 0 {
+			reason = fmt.Sprintf("%d more parts of the schema are left open or refuse calls, %d of them members that refuse every value sent", n, m)
+		}
+		c.warnings = append(c.warnings, Warning{Kind: Open, Reason: reason, More: n})
 	}
 	if n := c.dropped[Unfilled]; n > 0 {
 		reason := fmt.Sprintf("%d more defaults are not filled in", n)
@@ -237,10 +243,17 @@ type compiler struct {
 	// Schema 2019-09, in which keywords beside "$ref" are ignored.
 	refAlone bool
 	// base is the input schema's own URI, from its "$id", against which
-	// references resolve, or nil; refExternal holds, by reference target as
-	// refs keys them, whether the target depends on another document.
-	base        *url.URL
-	refExternal map[string]bool
+	// references resolve, or nil; documents holds the URI of every schema
+	// resource in the input schema. targets holds, by reference target as
+	// refs keys them, what each target says about other documents, and
+	// members the members to search once every target is read;
+	// droppedRefusing counts the warnings past maxWarnings about members
+	// that refuse every value.
+	base            *url.URL
+	documents       map[string]bool
+	targets         map[string]*externalScan
+	members         []externalMember
+	droppedRefusing int
 	// typed and reading are set as Shape's are.
 	typed, reading bool
 }
@@ -371,12 +384,12 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 		// A tool opted out of refusing undeclared arguments is neither type
 		// checked nor has strings read: its upstream reads its own way.
 		if !c.forward {
-			t := c.schemaTypes(sub, 0)
-			if c.dependsOnExternal(sub, c.base) {
-				t = typeExternal
-				c.warn(Open, schemaPath(path, name), "the member depends on a schema in another document, which this gateway does not fetch, so a call that sends it is refused")
-			}
-			if t != 0 {
+			// References to other documents are settled by markExternal,
+			// once every schema they may pass through is read.
+			member := externalMember{object: o, name: name, path: schemaPath(path, name)}
+			c.scanExternal(sub, c.base, &member.scan)
+			c.members = append(c.members, member)
+			if t := c.schemaTypes(sub, 0); t != 0 {
 				if o.types == nil {
 					o.types = map[string]types{}
 				}

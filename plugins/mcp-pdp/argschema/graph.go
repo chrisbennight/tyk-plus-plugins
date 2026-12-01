@@ -24,10 +24,10 @@ type graph struct {
 	// root is the input schema's vertex.
 	root *vertex
 	// resources maps the URI of each schema resource in the input schema,
-	// without a fragment, to its vertex; anchors maps a resource's URI and a
+	// without a fragment, to its vertex; anchors maps a resource's vertex and a
 	// plain-name fragment, joined by "#", to the vertex it names.
 	resources map[string]*vertex
-	anchors   map[string]*vertex
+	anchors   map[anchorKey]*vertex
 	// dynamic holds, for each "$dynamicAnchor" name, a vertex with an edge
 	// to every schema with that anchor, and recursive one with an edge to
 	// every schema with "$recursiveAnchor": true. A dynamic reference may end
@@ -145,7 +145,7 @@ var (
 		"additionalItems": {3, 2019}, "items[]": {3, 2019}, "prefixItems": {2020, 2020},
 		"contains": {6, 2020}, "propertyNames": {6, 2020}, "if": {7, 2020}, "then": {7, 2020}, "else": {7, 2020},
 		"dependencies": {3, 7}, "dependentSchemas": {2019, 2020}, "unevaluatedItems": {2019, 2020},
-		"unevaluatedProperties": {2019, 2020}, "contentSchema": {2019, 2020},
+		"unevaluatedProperties": {2019, 2020}, "contentSchema": {2019, 2020}, "$defs": {2019, 2020},
 		"allOf": {4, 2020}, "anyOf": {4, 2020}, "oneOf": {4, 2020}, "not": {4, 2020},
 	}
 )
@@ -165,7 +165,7 @@ var placeholderBase, _ = url.Parse("https://input-schema.invalid/schema.json")
 // newGraph reads every schema of the input schema, then resolves each one's
 // references, so a reference may name a schema resource placed after it.
 func newGraph(root map[string]any) *graph {
-	g := &graph{vertices: map[uintptr]*vertex{}, resources: map[string]*vertex{}, anchors: map[string]*vertex{}, dynamic: map[string]*vertex{}, recursive: &vertex{}}
+	g := &graph{vertices: map[uintptr]*vertex{}, resources: map[string]*vertex{}, anchors: map[anchorKey]*vertex{}, dynamic: map[string]*vertex{}, recursive: &vertex{}}
 	g.root = g.index(root, nil, placeholderBase, dialectOf(root, draft2020))
 	g.linkAll()
 	return g
@@ -194,6 +194,7 @@ func (g *graph) index(schema map[string]any, enclosing *vertex, base *url.URL, d
 		d = dialectOf(schema, d)
 	}
 	starts := enclosing == nil
+	idAnchor := ""
 	// In drafts 3 to 7 an identifier beside "$ref" is ignored with the rest.
 	if id, ok := schema[d.id].(string); ok && !(d.refAlone && hasRef) {
 		if parsed, err := url.Parse(id); err == nil {
@@ -205,7 +206,7 @@ func (g *graph) index(schema map[string]any, enclosing *vertex, base *url.URL, d
 			}
 			if fragment := resolved.Fragment; fragment != "" && !strings.HasPrefix(fragment, "/") {
 				// Drafts 6 and 7 name a plain-name fragment with "$id".
-				g.anchor(base, fragment, v)
+				idAnchor = fragment
 			}
 		}
 	}
@@ -215,12 +216,15 @@ func (g *graph) index(schema map[string]any, enclosing *vertex, base *url.URL, d
 			g.resources[document] = v
 		}
 	}
+	if idAnchor != "" {
+		g.anchor(idAnchor, v)
+	}
 	// "$anchor" is defined from 2019-09 on.
 	if name, ok := schema["$anchor"].(string); ok && !d.refAlone {
-		g.anchor(base, name, v)
+		g.anchor(name, v)
 	}
 	if name, ok := schema["$dynamicAnchor"].(string); ok && d.dynamicRef {
-		g.anchor(base, name, v)
+		g.anchor(name, v)
 		g.dynamicAnchor(name).edges = append(g.dynamicAnchor(name).edges, v)
 	}
 	if recursive, _ := schema["$recursiveAnchor"].(bool); recursive && d.recursiveRef {
@@ -234,11 +238,19 @@ func (g *graph) index(schema map[string]any, enclosing *vertex, base *url.URL, d
 	return v
 }
 
-// anchor records a plain-name fragment, keeping the first of two the same.
-func (g *graph) anchor(base *url.URL, name string, v *vertex) {
-	full := withoutFragment(base) + "#" + name
-	if g.anchors[full] == nil {
-		g.anchors[full] = v
+// anchorKey names an anchor by the vertex of its schema resource and its
+// name, so no key copies the resource's URI.
+type anchorKey struct {
+	resource *vertex
+	name     string
+}
+
+// anchor records a plain-name fragment in the schema resource of v, keeping
+// the first of two the same.
+func (g *graph) anchor(name string, v *vertex) {
+	key := anchorKey{v.resource, name}
+	if g.anchors[key] == nil {
+		g.anchors[key] = v
 	}
 }
 
@@ -370,7 +382,7 @@ func (g *graph) resolve(ref string, base *url.URL) (*vertex, bool) {
 	case strings.HasPrefix(fragment, "/"):
 		return g.at(resource, pointerTokens(fragment)), false
 	}
-	return g.anchors[document+"#"+fragment], false
+	return g.anchors[anchorKey{resource, fragment}], false
 }
 
 // rootPointer returns the tokens of the JSON Pointer a reference names

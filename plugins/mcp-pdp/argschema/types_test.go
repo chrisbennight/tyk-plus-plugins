@@ -693,3 +693,35 @@ func TestKeywordsByDialect(t *testing.T) {
 		t.Errorf("draft 3 allOf narrowed the types: %q", got)
 	}
 }
+
+// Anchors are kept by their schema resource, not by its URI, so many
+// anchors in a resource with a long identifier take memory in proportion to
+// the schema.
+func TestAnchorsAreLinear(t *testing.T) {
+	schema := func(n int) []byte {
+		var defs []string
+		for i := range n {
+			defs = append(defs, `"D`+strconv.Itoa(i)+`": {"$anchor": "a`+strconv.Itoa(i)+`", "type": "string"}`)
+		}
+		return []byte(`{"$id": "https://example.com/` + strings.Repeat("x", 8*n) + `", "type": "object", "properties": {"v": {"$ref": "#a0"}}, "$defs": {` + strings.Join(defs, ", ") + `}}`)
+	}
+	growth.Linear(t, 2000, func(n int) func() {
+		s := schema(n)
+		return func() { Compile(s, false) }
+	})
+}
+
+// Draft 4 does not define "$defs", so an identifier only under it does not
+// bundle a schema resource, and a reference to it is to another document.
+func TestDefsByDialect(t *testing.T) {
+	for dialect, refused := range map[string]bool{
+		`"$schema": "http://json-schema.org/draft-04/schema#",`: true,
+		``: false,
+	} {
+		shape, _ := Compile([]byte(`{`+dialect+` "type": "object", "properties": {"v": {"$ref": "https://example.com/x.json"}},
+		  "$defs": {"X": {"id": "https://example.com/x.json", "$id": "https://example.com/x.json", "type": "string"}}}`), false)
+		if got := strings.Contains(shape.Mistyped([]byte(`{"v": "x"}`)), "another document"); got != refused {
+			t.Errorf("%s refused %v, want %v", dialect, got, refused)
+		}
+	}
+}

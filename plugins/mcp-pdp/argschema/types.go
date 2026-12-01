@@ -72,6 +72,9 @@ type member struct {
 	object     *object
 	name, path string
 	vertex     *vertex
+	// quiet is set for a member of a copy of the input schema, whose
+	// warnings would repeat those of the member it copies.
+	quiet bool
 }
 
 // refuseMember marks a member as refusing every value sent for it, as t
@@ -82,6 +85,9 @@ func (c *compiler) refuseMember(m member, t types, reason string) {
 	}
 	m.object.types[m.name] = t
 	c.typed = true
+	if m.quiet {
+		return
+	}
 	if len(c.warnings) >= maxWarnings {
 		c.droppedRefusing++
 	}

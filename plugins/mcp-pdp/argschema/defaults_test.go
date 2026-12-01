@@ -484,3 +484,20 @@ func TestRequiredBesideReferenceToAMember(t *testing.T) {
 		t.Error("the reference back compiled again the object still being built")
 	}
 }
+
+// "required" beside a reference to the whole input schema applies to the
+// object it names there, not to the input schema's own object, whose
+// defaults are still filled.
+func TestRequiredBesideRootReference(t *testing.T) {
+	const schema = `{"type": "object", "properties": {"a": {"default": 1}, "child": {"$ref": "#", "required": ["a"]}}}`
+	for call, want := range map[string]string{`{}`: `{"a":1}`, `{"child": {}}`: `{"child":{},"a":1}`, `{"child": {"child": {}}}`: `{"child":{"child":{}},"a":1}`} {
+		got, _, warnings := fill(t, schema, call)
+		if got != want || len(warnings) != 0 {
+			t.Errorf("%s: got %s, warnings %v", call, got, warnings)
+		}
+	}
+	shape, _ := Compile([]byte(schema), false)
+	if got := shape.Undeclared([]byte(`{"child": {"extra": 1}}`)); !strings.Contains(got, `in "child": "extra"`) {
+		t.Errorf("got %q", got)
+	}
+}

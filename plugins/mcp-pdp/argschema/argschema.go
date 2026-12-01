@@ -242,8 +242,10 @@ type compiler struct {
 	compiled map[uintptr]compiled
 	building map[uintptr]*object
 	rootRefs []*object
-	// cuts counts the places the depth limit left open.
-	cuts int
+	// cuts counts the places the depth limit left open, and quiet is
+	// above zero while a copy of the input schema is compiled, whose
+	// warnings would repeat its own.
+	cuts, quiet int
 	// graph is the input schema read as a graph, from which the types of
 	// members and their dependence on other documents are read; members
 	// holds the members to search for such dependence once the whole
@@ -294,6 +296,9 @@ func (c *compiler) shortenLinks() {
 // and the rest counted, so a definition cannot make its review page hold an
 // unbounded list.
 func (c *compiler) warn(kind Kind, path, format string, args ...any) {
+	if c.quiet > 0 {
+		return
+	}
 	if len(c.warnings) >= maxWarnings {
 		c.dropped[kind]++
 		return
@@ -432,7 +437,7 @@ func (c *compiler) compile(schema map[string]any, path, at string, headers *head
 		if !c.forward {
 			// References to other documents are settled by markExternal,
 			// once the whole schema is compiled.
-			m := member{object: o, name: name, path: subPath, vertex: c.graph.vertexOf(sub)}
+			m := member{object: o, name: name, path: subPath, vertex: c.graph.vertexOf(sub), quiet: c.quiet > 0}
 			c.members = append(c.members, m)
 			switch t := c.graph.types(m.vertex); t {
 			case 0:
@@ -540,6 +545,13 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	}
 	// Each token is quoted, so no two pointers share a key.
 	key := fmt.Sprintf("%q", tokens)
+	required := len(requiredNames(schema)) > 0
+	if len(tokens) == 0 && required {
+		// "required" beside a reference applies to the object it names, so
+		// such references to the input schema share their own copy of it
+		// rather than the input schema's object.
+		key += " required"
+	}
 	if o, seen := c.refs[key]; seen {
 		return o
 	}
@@ -550,7 +562,18 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	if len(tokens) == 0 {
 		// "#" names the input schema itself, as generators write a
 		// recursive root; its object is linked once it is compiled.
-		c.rootRefs = append(c.rootRefs, o)
+		if !required {
+			c.rootRefs = append(c.rootRefs, o)
+			return o
+		}
+		// The copy's warnings and refusals would repeat the input
+		// schema's, so it records none of its own.
+		saved := c.depth
+		c.depth = 0
+		c.quiet++
+		o.link = c.compile(c.root, cut(ref), "", nil, true)
+		c.quiet--
+		c.depth = saved
 		return o
 	}
 	target, ok := c.resolve(tokens)

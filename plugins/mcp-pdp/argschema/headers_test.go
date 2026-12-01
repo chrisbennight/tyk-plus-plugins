@@ -19,7 +19,7 @@ const headerSchema = `{"type": "object", "properties": {
 // Only annotations reached through "properties" keys alone declare headers,
 // as MCP requires.
 func TestHeaderNames(t *testing.T) {
-	shape, _ := Compile([]byte(headerSchema), false)
+	shape := Compile([]byte(headerSchema))
 	if got := shape.HeaderNames(); !slices.Equal(got, []string{"Mcp-Param-B", "Mcp-Param-N", "Mcp-Param-Region", "Mcp-Param-Zone"}) {
 		t.Errorf("got %v", got)
 	}
@@ -28,7 +28,7 @@ func TestHeaderNames(t *testing.T) {
 // A call's Mcp-Param headers must be those a client writes for its body, as
 // MCP 2026-07-28 requires a server to check, read strictly.
 func TestCheckHeaders(t *testing.T) {
-	shape, _ := Compile([]byte(headerSchema), false)
+	shape := Compile([]byte(headerSchema))
 	const all = `{"region": "us", "n": 42, "b": true, "o": {"z": "a"}}`
 	full := map[string][]string{"Region": {"us"}, "N": {"42"}, "B": {"true"}, "Zone": {"a"}}
 	with := func(name string, values ...string) map[string][]string {
@@ -87,26 +87,26 @@ func TestCheckHeaders(t *testing.T) {
 
 // The headers forwarded are written from the call, in its order.
 func TestParamHeaders(t *testing.T) {
-	shape, _ := Compile([]byte(headerSchema), false)
+	shape := Compile([]byte(headerSchema))
 	headers, ok := shape.ParamHeaders(json.RawMessage(`{"o": {"z": " a"}, "region": "us", "n": null, "r": {"x": "y"}}`))
 	if !ok || len(headers) != 2 || headers[0] != (Header{Name: "Mcp-Param-Zone", Value: "=?base64?IGE=?=", param: paramValue{'"', " a"}}) ||
 		headers[1].Name != "Mcp-Param-Region" || headers[1].Value != "us" {
 		t.Errorf("got %+v, %v", headers, ok)
 	}
 	// A schema without annotations declares no headers.
-	plain, _ := Compile([]byte(`{"type": "object", "properties": {"a": {}}}`), false)
+	plain := Compile([]byte(`{"type": "object", "properties": {"a": {}}}`))
 	if headers, ok := plain.ParamHeaders(json.RawMessage(`{"a": 1}`)); !ok || headers != nil {
 		t.Errorf("got %v, %v", headers, ok)
 	}
 }
 
-// Annotations count wherever "properties" keys alone reach them, even in
-// objects whose undeclared members the gateway does not refuse, so a
-// matching header is checked and kept there too.
-func TestAnnotationsInOpenObjects(t *testing.T) {
-	shape, _ := Compile([]byte(`{"type": "object", "patternProperties": {"^x": {}}, "allOf": [{}], "properties": {
+// Annotations count wherever "properties" keys alone reach them, whatever
+// else the objects on the way declare, so a matching header is checked and
+// kept there too.
+func TestAnnotationsInComposedObjects(t *testing.T) {
+	shape := Compile([]byte(`{"type": "object", "patternProperties": {"^x": {}}, "allOf": [{}], "properties": {
 	  "region": {"type": "string", "x-mcp-header": "Region"},
-	  "o": {"type": "object", "anyOf": [{}], "properties": {"z": {"type": "string", "x-mcp-header": "Zone"}}}}}`), false)
+	  "o": {"type": "object", "anyOf": [{}], "properties": {"z": {"type": "string", "x-mcp-header": "Zone"}}}}}`))
 	if got := shape.HeaderNames(); !slices.Equal(got, []string{"Mcp-Param-Region", "Mcp-Param-Zone"}) {
 		t.Errorf("names %v", got)
 	}
@@ -121,13 +121,11 @@ func TestAnnotationsInOpenObjects(t *testing.T) {
 }
 
 // Two annotated arguments sharing a header name cannot both be carried, so
-// a call holding both, including through a filled-in default, has no
-// headers to forward.
+// a call holding both has no headers to forward.
 func TestSharedHeaderName(t *testing.T) {
-	shape, _ := Compile([]byte(`{"type": "object", "properties": {
-	  "a": {"type": "string", "x-mcp-header": "Region"}, "b": {"type": "string", "x-mcp-header": "region", "default": "eu"}}}`), false)
-	filled, _, _ := shape.Fill(json.RawMessage(`{"a": "us"}`))
-	if _, ok := shape.ParamHeaders(filled); ok {
+	shape := Compile([]byte(`{"type": "object", "properties": {
+	  "a": {"type": "string", "x-mcp-header": "Region"}, "b": {"type": "string", "x-mcp-header": "region", "default": "eu"}}}`))
+	if _, ok := shape.ParamHeaders(json.RawMessage(`{"a": "us", "b": "eu"}`)); ok {
 		t.Error("two values for one header were accepted")
 	}
 	if headers, ok := shape.ParamHeaders(json.RawMessage(`{"a": "us", "b": null}`)); !ok || len(headers) != 1 {
@@ -211,7 +209,7 @@ func TestSetHeaderLimits(t *testing.T) {
 // The limits count the value as it is sent: a value that must be
 // Base64-encoded is about a third longer than its text.
 func TestHeaderLimitsCountEncodedValues(t *testing.T) {
-	shape, _ := Compile([]byte(headerSchema), false)
+	shape := Compile([]byte(headerSchema))
 	text := strings.Repeat("é", 2500) // 5,000 bytes of UTF-8, about 6,700 encoded
 	args, _ := json.Marshal(map[string]any{"region": text})
 	headers, ok := shape.ParamHeaders(args)

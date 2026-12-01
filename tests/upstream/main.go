@@ -22,8 +22,7 @@ import (
 
 type arguments struct {
 	Count *int `json:"count,omitempty"`
-	// Region is only ever sent, or filled in by the gateway from an
-	// approved default, in the test of defaults.
+	// Region is only ever sent in the test of Mcp-Param headers.
 	Region string `json:"region,omitempty"`
 }
 
@@ -58,8 +57,8 @@ func main() {
 	var lastCall atomic.Value
 	lastCall.Store("")
 	// regionHeader records the Mcp-Param-Region headers of the last
-	// tools/call request, joined, so tests can confirm the gateway sends the
-	// header of a default it filled in.
+	// tools/call request, joined, so tests can confirm the header the
+	// gateway sends.
 	var regionHeader atomic.Value
 	regionHeader.Store("")
 	// paramHeaders records the names of every Mcp-Param header of the last

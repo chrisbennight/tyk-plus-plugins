@@ -68,9 +68,9 @@ func driftSuite(k keys, version string) {
 	queued := checkPendingChange("governed", "change", catalog["change"])
 	check(sameJSON(listed["lookup"], catalog["lookup"]), "%s: lookup listed as %v", version, listed["lookup"])
 	call(c, k.support, "lookup", args("count", 1), "found")
-	// A member the approved definition does not declare is refused before
-	// the upstream, with a result the model can act on.
-	undeclaredCall(c, k.support, "lookup", args("count", 1, "extra", 2), `Arguments the tool does not declare: "extra". Arguments it accepts: "count", "region".`)
+	// A member the approved definition does not declare reaches the
+	// upstream as sent, for the upstream to check.
+	unchangedCall(c, k.support, "lookup", args("count", 1, "extra", 2))
 	changed := call(c, k.operator, "change", args("count", 2))
 	unknown := call(c, k.operator, "unknown", args("count", 2))
 	check(sameRefusal(changed, unknown), "%s: changed %v, unknown %v", version, changed, unknown)

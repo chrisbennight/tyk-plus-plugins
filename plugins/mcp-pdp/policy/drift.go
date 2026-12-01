@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-
-	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/argschema"
 )
 
 // driftSettings is a proxy's optional drift configuration in
@@ -118,25 +116,6 @@ func (v DriftView) Approved(name string) (fingerprint string, definition json.Ra
 		return "", nil, false
 	}
 	return t.Definition.fingerprint, t.Definition.raw, true
-}
-
-// ForwardsUndeclared reports whether a reviewer opted the tool out of
-// refusing members its approved definition does not declare.
-func (v DriftView) ForwardsUndeclared(name string) bool {
-	t := v.tools[name]
-	return t != nil && t.UndeclaredArguments == "forward"
-}
-
-// SchemaWarnings returns the warnings compiled for a tool's approved
-// definition when the set loaded, for its undeclaredArguments setting: the
-// parts of its input schema left open and the defaults not filled in. A tool
-// without an approved definition has none.
-func (v DriftView) SchemaWarnings(name string) []argschema.Warning {
-	t := v.tools[name]
-	if t == nil {
-		return nil
-	}
-	return slices.Clone(t.schemaWarnings)
 }
 
 // Upstream is the upstream URL the proxy's tools were reviewed for. Another

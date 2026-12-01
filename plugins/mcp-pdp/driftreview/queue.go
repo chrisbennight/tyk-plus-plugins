@@ -183,10 +183,6 @@ type Decision struct {
 	Text       string
 	// Approve is set to approve, and unset to reject.
 	Approve bool
-	// ForwardUndeclared, when set on an approval, sets whether the tool is
-	// opted out of refusing members its definition does not declare. Unset,
-	// the tool keeps its current setting.
-	ForwardUndeclared *bool
 }
 
 // Describe names a decision's subject for a terminal, with hidden
@@ -346,13 +342,6 @@ func apply(proxy map[string]jsontext.Value, instructions map[string]string, acti
 			return err
 		}
 		tools[d.Tool]["definition"] = definition
-		if d.ForwardUndeclared != nil {
-			if *d.ForwardUndeclared {
-				tools[d.Tool]["undeclaredArguments"] = jsontext.Value(`"forward"`)
-			} else {
-				delete(tools[d.Tool], "undeclaredArguments")
-			}
-		}
 	} else if approved, _, _ := view.Approved(d.Tool); approved == d.Fingerprint {
 		return errors.New("this is the approved definition")
 	}

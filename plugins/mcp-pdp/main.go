@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/textproto"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -102,13 +100,9 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	// builtIn is set when the plug-in answers the call itself.
 	builtIn := false
-	// forwarded is the call as the upstream receives it when permitted,
-	// filled the defaults filled into it, and paramHeaders its Mcp-Param
-	// headers when governed is set.
+	// forwarded is the call as the upstream receives it when permitted, and
+	// paramHeaders its Mcp-Param headers when governed is set.
 	var forwarded []byte
-	var filled []argschema.Filled
-	// read lists the members read from JSON strings as the values they hold.
-	var read []argschema.Read
 	var paramHeaders []argschema.Header
 	governed := false
 	// tooLarge tells the caller which Mcp-Param header is too long to send.
@@ -158,44 +152,25 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		reason = "invalid_call"
 		proxy := oas.GetTykExtension().Info.ID
 		if validBody && call.Method == "tools/call" && call.Name == name {
-			// JSON strings sent where the tool's approved definition does
-			// not allow a string are read first, as the client meant them,
-			// and then its defaults are filled in, so the decision, the
-			// checks of types and undeclared members and the upstream all
-			// read the same call. A call reading or filling would make too
-			// large stays an invalid call. The Mcp-Param headers the client
-			// sent are checked against the arguments it sent, before
-			// strings are read or defaults filled: a client sending an
-			// object as JSON text sends no header for a member inside it.
-			clientArguments := call.Arguments
-			sent, reads, fillErr := state.ReadStrings(proxy, name, clientArguments)
-			arguments, fills := sent, []argschema.Filled(nil)
-			if fillErr == nil {
-				arguments, fills, fillErr = state.FillDefaults(proxy, name, sent)
-			}
-			body := req.body
+			// The call is decided and forwarded with the arguments the
+			// client sent: they are not checked against the tool's approved
+			// definition, and no defaults are filled in, as the upstream
+			// checks them. The upstream receives every level of the call,
+			// so names an upstream could read differently are refused at
+			// every level.
 			var encodeErr error
-			if fillErr == nil && (len(fills) > 0 || len(reads) > 0) {
-				body, encodeErr = toolcall.WithArguments(req.body, arguments)
-			}
-			// The upstream receives every level of the call, so names an
-			// upstream could read differently are refused at every level.
-			if fillErr == nil && encodeErr == nil {
-				forwarded, encodeErr = toolcall.Encode(body)
-			}
+			forwarded, encodeErr = toolcall.Encode(req.body)
 			switch {
-			case fillErr != nil:
 			case errors.Is(encodeErr, toolcall.ErrAmbiguous):
 				reason = "ambiguous_call"
 			case encodeErr != nil:
 			default:
-				call.Arguments, filled, read = arguments, fills, reads
 				reason = driftReason(state, proxy, name)
 				if reason == "" {
-					reason, rules = state.DecideFilled(who, proxy, oas.GetTykExtension().Upstream.URL, name, call.Arguments)
+					reason, rules = state.Decide(who, proxy, oas.GetTykExtension().Upstream.URL, name, call.Arguments)
 				}
 				if reason == "permitted" && headerCall {
-					reason, paramHeaders, governed, tooLarge = paramHeadersFor(r, state, proxy, name, clientArguments, call.Arguments, isNested)
+					reason, paramHeaders, governed, tooLarge = paramHeadersFor(r, state, proxy, name, call.Arguments, isNested)
 				}
 			}
 		}
@@ -203,12 +178,6 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	attrs := []any{"identity", method, "issuer", who.Issuer, "subject", who.Subject, "tool", name, "allowed", reason == "permitted", "reason", reason, "policy_version", version, "policy_label", label, "rules", rules}
 	if isNested {
 		attrs = append(attrs, "code_mode_run", nested.Run)
-	}
-	if len(filled) > 0 {
-		attrs = append(attrs, "filled", filledPaths(filled))
-	}
-	if len(read) > 0 {
-		attrs = append(attrs, "read_from_strings", readPaths(read))
 	}
 	slog.Info("Cedar authorization", attrs...)
 	if reason == "header_mismatch" {
@@ -225,22 +194,6 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		// called.
 		writeResult(w, req.id, map[string]any{"isError": true, "content": []map[string]any{
 			{"type": "text", "text": tooLarge}}})
-		return
-	}
-	if reason == "mistyped_argument" {
-		// An input validation error too (SEP-1303): the model is told which
-		// members have a type the tool does not allow, and can correct the
-		// call. The upstream is not called.
-		writeResult(w, req.id, map[string]any{"isError": true, "content": []map[string]any{
-			{"type": "text", "text": state.MistypedArguments(oas.GetTykExtension().Info.ID, name, call.Arguments)}}})
-		return
-	}
-	if reason == "undeclared_argument" {
-		// MCP treats input validation errors as tool execution errors
-		// (SEP-1303), so the model is told which members to drop and can
-		// correct the call. The upstream is not called.
-		writeResult(w, req.id, map[string]any{"isError": true, "content": []map[string]any{
-			{"type": "text", "text": state.UndeclaredArguments(oas.GetTykExtension().Info.ID, name, call.Arguments)}}})
 		return
 	}
 	if reason == "permitted" && builtIn {
@@ -280,37 +233,37 @@ const headerVersion = "2026-07-28"
 
 // paramHeadersFor checks the Mcp-Param headers of a permitted call of MCP
 // 2026-07-28 or later against the arguments the client sent, and returns
-// the headers the upstream receives with the arguments forwarded. It
-// returns "header_mismatch" when they differ, as a server reading the body
-// must refuse such a call, or when no header can carry an annotated value,
-// and "header_too_large" when the headers forwarded would exceed the limits
-// the gateway sends, with a message for the caller to correct the call.
-// The size is checked first, so a header too long to forward is reported
-// as such even when the client sent it, rather than as a mismatch a client
+// the headers the upstream receives with them. It returns
+// "header_mismatch" when they differ, as a server reading the body must
+// refuse such a call, or when no header can carry an annotated value, and
+// "header_too_large" when the headers forwarded would exceed the limits the
+// gateway sends, with a message for the caller to correct the call. The
+// size is checked first, so a header too long to forward is reported as
+// such even when the client sent it, rather than as a mismatch a client
 // would answer by listing tools again. They are checked only once rules
 // permit the call, so a caller they refuse learns nothing about the tool's
 // headers. Code Mode's nested calls are written by the plug-in, which sends
 // no such headers, so only the headers forwarded with them are written.
 // governed is false for a tool without an approved definition, whose
 // headers are forwarded as the client sent them.
-func paramHeadersFor(r *http.Request, state *policy.Snapshot, proxy, name string, sent, forwarded json.RawMessage, nested bool) (reason string, headers []argschema.Header, governed bool, tooLarge string) {
-	headers, ok, governed := state.ParamHeaders(proxy, name, forwarded)
+func paramHeadersFor(r *http.Request, state *policy.Snapshot, proxy, name string, arguments json.RawMessage, nested bool) (reason string, headers []argschema.Header, governed bool, tooLarge string) {
+	headers, ok, governed := state.ParamHeaders(proxy, name, arguments)
 	if !ok {
 		return "header_mismatch", nil, false, ""
 	}
 	if message := argschema.CurrentHeaderLimits().Exceeded(headers); governed && message != "" {
 		return "header_too_large", nil, false, message
 	}
-	if !nested && !state.CheckParamHeaders(proxy, name, sent, r.Header.Values) {
+	if !nested && !state.CheckParamHeaders(proxy, name, arguments, r.Header.Values) {
 		return "header_mismatch", nil, false, ""
 	}
 	return "permitted", headers, governed, ""
 }
 
 // setParamHeaders replaces the Mcp-Param headers forwarded upstream with
-// those written from the call the plug-in forwards, including any defaults
-// it filled in, so the upstream reads the same values as the body. Headers
-// the tool's definition does not declare are dropped: nothing checked them.
+// those written from the call the plug-in forwards, so the upstream reads
+// the same values as the body. Headers the tool's definition does not
+// declare are dropped: nothing checked them.
 func setParamHeaders(r *http.Request, headers []argschema.Header) {
 	for name := range r.Header {
 		if strings.HasPrefix(textproto.CanonicalMIMEHeaderKey(name), "Mcp-Param-") {
@@ -320,48 +273,6 @@ func setParamHeaders(r *http.Request, headers []argschema.Header) {
 	for _, h := range headers {
 		r.Header.Set(h.Name, h.Value)
 	}
-}
-
-// maxLoggedFills bounds the filled-in members named in one log entry.
-const maxLoggedFills = 20
-
-// filledPaths names the filled-in members for the log, at most
-// maxLoggedFills of them.
-func filledPaths(filled []argschema.Filled) []string {
-	paths := make([]string, len(filled))
-	for i, f := range filled {
-		paths[i] = f.Path
-	}
-	return loggedPaths(paths)
-}
-
-// readPaths names the members read from JSON strings for the log, as
-// filledPaths names those filled in.
-func readPaths(read []argschema.Read) []string {
-	var paths []string
-	more := 0
-	for _, r := range read {
-		if r.More > 0 {
-			more += r.More
-			continue
-		}
-		paths = append(paths, r.Path)
-	}
-	logged := loggedPaths(paths)
-	if more > 0 {
-		logged = append(logged, fmt.Sprintf("and %d more", more))
-	}
-	return logged
-}
-
-// loggedPaths keeps at most maxLoggedFills paths, noting how many more there
-// were.
-func loggedPaths(all []string) []string {
-	paths := slices.Clone(all[:min(len(all), maxLoggedFills)])
-	if len(all) > maxLoggedFills {
-		paths = append(paths, fmt.Sprintf("and %d more", len(all)-maxLoggedFills))
-	}
-	return paths
 }
 
 // request is one reading of a request body. The body is read once, with the

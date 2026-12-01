@@ -248,22 +248,18 @@ func candidates(review *drift.Review, snapshot *policy.Snapshot, view policy.Dri
 				skip("it is not what gateways last saw the upstream declare")
 				continue
 			}
-			var warnings []driftreview.Flag
 			if approve {
 				// Only an approval needs the review, and it reads the whole
-				// definition. Bulk approval shows the parts of the schema left
-				// open and the defaults not filled in, as the change page
-				// does, so they are not approved unseen. A rejection adds
-				// nothing to the policy, so it needs no such confirmation.
+				// definition. A rejection adds nothing to the policy, so it
+				// needs no such check.
 				definitionReview := driftreview.ReviewDefinition(it.Tool, entry.Definition)
 				if why := refusalText(definitionReview.Refusal); why != "" {
 					skip("it cannot be approved: " + why)
 					continue
 				}
-				warnings = driftreview.WarningFlags(definitionReview.Warnings)
 			}
 			d.Definition = entry.Definition
-			c.Flags = append(driftreview.Flags(entry.Definition, "", driftreview.OtherTools(names, it.Tool)), warnings...)
+			c.Flags = driftreview.Flags(entry.Definition, "", driftreview.OtherTools(names, it.Tool))
 		}
 		if approve && max(len(d.Definition), len(d.Text)) > longDefinition {
 			// Long text must be opened in full on its change page before

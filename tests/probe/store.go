@@ -195,21 +195,24 @@ func call(c *conn, cred credential, name string, arguments map[string]any, expec
 	return r
 }
 
-// undeclaredCall makes a tool call that carries a member the tool's approved
-// definition does not declare, and checks that the gateway answers it with a
-// tool result marked isError naming the members, without calling the
-// upstream, so the model can correct the call.
-func undeclaredCall(c *conn, cred credential, name string, arguments map[string]any, message string) {
+// unchangedCall makes a tool call and checks that it reaches the upstream
+// once with exactly the arguments sent, whatever the tool's approved
+// definition declares: the gateway does not check arguments against it, and
+// fills in no defaults, so the upstream checks them itself. The upstream's
+// answer is not checked.
+func unchangedCall(c *conn, cred credential, name string, arguments map[string]any) {
 	before, _ := observed()
 	r := c.rpc(cred, "tools/call", map[string]any{"name": name, "arguments": arguments})
 	after, _ := observed()
-	var result struct {
-		IsError bool             `json:"isError"`
-		Content []map[string]any `json:"content"`
+	check(r.Status == http.StatusOK, "%s: expected the upstream's answer, got %v", name, r)
+	check(after == before+1, "%s: expected one dispatch, requests %d -> %d", name, before, after)
+	var received struct {
+		Params struct {
+			Arguments any `json:"arguments"`
+		} `json:"params"`
 	}
-	check(r.Status == http.StatusOK && r.Error == nil && json.Unmarshal(r.Result, &result) == nil, "%s: expected a tool result, got %v", name, r)
-	check(result.IsError && reflect.DeepEqual(result.Content, []map[string]any{{"type": "text", "text": message}}), "%s: result %v %v", name, result.IsError, result.Content)
-	check(after == before, "%s: an undeclared argument reached the upstream (requests %d -> %d)", name, before, after)
+	check(json.Unmarshal([]byte(lastCall()), &received) == nil, "%s: upstream received %s", name, lastCall())
+	check(sameJSON(received.Params.Arguments, arguments), "%s: upstream received %v, sent %v", name, received.Params.Arguments, arguments)
 }
 
 // headerTooLarge makes a tool call on the newer protocol with the Mcp-Param
@@ -293,11 +296,11 @@ func encodedCall(c *conn, cred credential, name, arguments, expected string) {
 	check(got == string(want), "%s: upstream received\n%s\nwant\n%s", sent, got, want)
 }
 
-// filledCall makes a tool call, with the headers sent on the newer
-// protocol, and checks that it reaches the upstream once with received, the
-// arguments after the gateway fills in approved defaults, and, on the newer
-// protocol, with header as its only Mcp-Param header, Mcp-Param-Region.
-func filledCall(c *conn, cred credential, name string, arguments, received map[string]any, sent http.Header, header string) {
+// forwardedCall makes a tool call, with the headers sent on the newer
+// protocol, and checks that it reaches the upstream once with the arguments
+// sent, and, on the newer protocol, with header as its only Mcp-Param
+// header, Mcp-Param-Region.
+func forwardedCall(c *conn, cred credential, name string, arguments map[string]any, sent http.Header, header string) {
 	if c.version != newerProtocol {
 		sent = nil
 	}
@@ -306,7 +309,7 @@ func filledCall(c *conn, cred credential, name string, arguments, received map[s
 	after, args := observed()
 	check(r.Status == http.StatusOK && r.Error == nil, "%s: expected success, got %v", name, r)
 	check(after == before+1, "%s: expected one dispatch, requests %d -> %d", name, before, after)
-	check(sameJSON(args, received), "%s: upstream saw %v, want %v", name, args, received)
+	check(sameJSON(args, arguments), "%s: upstream saw %v, sent %v", name, args, arguments)
 	if c.version != newerProtocol {
 		header = ""
 	}

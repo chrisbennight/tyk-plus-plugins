@@ -18,7 +18,7 @@ const handler = createMcpHandler(() => {
     server.registerTool('loose', { inputSchema: z.looseObject({ text: z.string() }) }, async args => echo(args));
     // Defaults, one of them carried in an Mcp-Param header. The schema
     // advertises defaults other than the ones the SDK applies itself, so the
-    // echo shows whether the gateway filled them in.
+    // echo shows that the gateway did not fill them in.
     server.registerTool(
         'fill',
         {
@@ -29,7 +29,8 @@ const handler = createMcpHandler(() => {
         },
         async args => echo(args)
     );
-    // An annotated argument whose default the gateway's rules refuse.
+    // An annotated argument whose default the gateway's rules refuse when a
+    // call sends it, but do not see when a call leaves it out.
     server.registerTool(
         'locate',
         {
@@ -38,29 +39,6 @@ const handler = createMcpHandler(() => {
                 region: z.string().default('us').meta({ 'x-mcp-header': 'Region' })
             })
         },
-        async args => echo(args)
-    );
-    // Arguments some clients send as JSON strings: an object, and a union of
-    // objects, whose schema has no type of its own. The SDK would refuse such
-    // a string, so the echo shows that the gateway read it. paths allows a string as well as a list, so a string
-    // reaches the SDK as sent, and stays a string.
-    server.registerTool(
-        'find',
-        {
-            inputSchema: z.object({
-                filter: z.object({ path: z.string() }),
-                target: z.union([z.object({ page_id: z.string() }), z.object({ database_id: z.string() })]).optional(),
-                paths: z.union([z.string(), z.array(z.string())]).optional()
-            })
-        },
-        async args => echo(args)
-    );
-    // An object holding integers, which a client may send as strings inside
-    // it. The SDK would refuse a string, so the echo shows that the gateway
-    // read it.
-    server.registerTool(
-        'item',
-        { inputSchema: z.object({ target: z.object({ item_id: z.int(), limit: z.int() }) }) },
         async args => echo(args)
     );
     return server;

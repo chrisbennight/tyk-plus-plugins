@@ -423,8 +423,6 @@ func (s *server) change(w http.ResponseWriter, r *http.Request, sess *session) {
 		data["Approved"] = approvedFingerprint == fingerprint
 		data["Rejected"] = view.Rejected(tool, fingerprint)
 		data["ToolShown"] = driftreview.ShownName(tool)
-		data["SchemaWarnings"], data["WarningSummary"] = driftreview.WarningFlags(definitionReview.Warnings), driftreview.WarningSummary(definitionReview.Warnings)
-		data["ForwardUndeclared"] = view.ForwardsUndeclared(tool)
 	}
 	data["Diff"] = highlight(driftreview.ParseDiff(diff))
 	data["Long"] = length > longDefinition
@@ -540,12 +538,6 @@ type toolRow struct {
 	Callable     bool
 	Seen         time.Time
 	Found        bool
-	// Forwards is set when the approved tool forwards undeclared arguments.
-	Forwards bool
-	// Warnings, and WarningSummary counting them by kind, are the schema
-	// warnings compiled for the approved definition and its setting.
-	Warnings       []driftreview.Flag
-	WarningSummary string
 }
 
 func (s *server) tools(w http.ResponseWriter, r *http.Request, sess *session) {
@@ -571,8 +563,6 @@ func (s *server) tools(w http.ResponseWriter, r *http.Request, sess *session) {
 		if t.Approved != "" {
 			found, _ := driftreview.PermitChecks(contents["checks.json"], proxy, t.Tool, view.Upstream())
 			row.PermitChecks = len(found)
-			warnings := view.SchemaWarnings(t.Tool)
-			row.Forwards, row.Warnings, row.WarningSummary = view.ForwardsUndeclared(t.Tool), driftreview.WarningFlags(warnings), driftreview.WarningSummary(warnings)
 		}
 		rows = append(rows, row)
 	}
@@ -596,12 +586,6 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, sess *session) {
 	}
 	defer review.Close()
 	d := driftreview.Decision{Proxy: proxy, Tool: tool, Instructions: instructions, Fingerprint: fingerprint, Approve: action == "approve"}
-	// The change page carries the opt-out for tool approvals; an unticked
-	// box is not sent, so a marker says the form carried the setting.
-	if d.Approve && !instructions && r.PostFormValue("undeclared_setting") == "1" {
-		forward := r.PostFormValue("forward_undeclared") == "1"
-		d.ForwardUndeclared = &forward
-	}
 	back := s.auth.link("/queue?proxy=" + url.QueryEscape(proxy))
 	var snapshot *policy.Snapshot
 	var view policy.DriftView

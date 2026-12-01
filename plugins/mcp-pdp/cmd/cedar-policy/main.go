@@ -23,10 +23,8 @@ const usage = `Usage:
   cedar-policy activate -store DIR SET
       Validate an existing set again and make it active, for example to roll
       back to the set the active pointer records as previous.
-  cedar-policy show -store DIR [-warnings]
-      Print the active pointer. With -warnings, also list every approved
-      tool, on every proxy, whose input schema has parts the gateway leaves
-      open or defaults it does not fill in.
+  cedar-policy show -store DIR
+      Print the active pointer.
   cedar-policy bench (-store DIR | -synthetic) [options]
       Measure how long the active set, or a generated one, takes to compile
       and to decide tool calls. Run "cedar-policy bench -h" for options.
@@ -73,7 +71,6 @@ func main() {
 	flags.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	store := flags.String("store", "", "policy store directory")
 	label := flags.String("label", "", "human-readable label for the set")
-	warnings := flags.Bool("warnings", false, "with show, also list the approved tools whose input schemas have warnings")
 	if err := flags.Parse(os.Args[2:]); err != nil {
 		fail(err)
 	}
@@ -96,7 +93,7 @@ func main() {
 		fmt.Println(flags.Arg(0))
 	case "show":
 		requireArgs(flags, 0)
-		if err := showActive(*store, *warnings, os.Stdout); err != nil {
+		if err := showActive(*store, os.Stdout); err != nil {
 			fail(err)
 		}
 	default:

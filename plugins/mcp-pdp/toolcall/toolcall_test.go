@@ -238,22 +238,3 @@ func TestFoldNameMatchesEqualFold(t *testing.T) {
 		}
 	}
 }
-
-// Filled-in arguments replace a call's own, or are added when it sends none,
-// and every other member is kept.
-func TestWithArguments(t *testing.T) {
-	for _, c := range []struct{ body, want string }{
-		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"a":1},"_meta":{"k":2}}}`,
-			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"a":1,"b":2},"_meta":{"k":2}}}`},
-		{`{"params":{"name":"t"},"jsonrpc":"2.0","id":1,"method":"tools/call"}`,
-			`{"params":{"name":"t","arguments":{"a":1,"b":2}},"jsonrpc":"2.0","id":1,"method":"tools/call"}`},
-	} {
-		got, err := WithArguments([]byte(c.body), []byte(`{"a":1,"b":2}`))
-		if err != nil || string(got) != c.want {
-			t.Errorf("%s: got %s, %v", c.body, got, err)
-		}
-	}
-	if _, err := WithArguments([]byte(`{"method":"tools/call"}`), []byte(`{}`)); err == nil {
-		t.Error("a call without params was accepted")
-	}
-}

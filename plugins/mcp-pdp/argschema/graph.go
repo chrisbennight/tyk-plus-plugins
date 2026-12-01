@@ -380,10 +380,11 @@ func (g *graph) resolve(ref string, holder *vertex) (*vertex, bool) {
 		// either; one that is only a fragment stays within the schema.
 		return nil, !strings.HasPrefix(ref, "#")
 	}
-	// A reference that is only a fragment stays in the holder's resource,
-	// so its base URI is not written out again for each such reference.
+	// A reference with no part before its fragment, such as "#/x" or "",
+	// stays in the holder's resource, so its base URI is not written out
+	// again for each such reference.
 	resource, fragment := holder.resource, parsed.Fragment
-	if !strings.HasPrefix(ref, "#") {
+	if !sameDocument(parsed) {
 		resolved := holder.base.ResolveReference(parsed)
 		if resource = g.resources[withoutFragment(resolved)]; resource == nil {
 			return nil, true
@@ -408,7 +409,7 @@ func (g *graph) rootPointer(ref string) ([]string, bool) {
 		return nil, false
 	}
 	fragment := parsed.Fragment
-	if !strings.HasPrefix(ref, "#") {
+	if !sameDocument(parsed) {
 		resolved := g.root.base.ResolveReference(parsed)
 		if g.resources[withoutFragment(resolved)] != g.root {
 			return nil, false
@@ -703,6 +704,13 @@ func (g *graph) readTypes(v *vertex, of func(*vertex) types) types {
 		return typeNone
 	}
 	return allowed
+}
+
+// sameDocument reports whether a reference names the document holding it:
+// it has no scheme, authority, path or query, as "" and "#/x" do (RFC 3986,
+// section 4.4).
+func sameDocument(ref *url.URL) bool {
+	return ref.Scheme == "" && ref.Opaque == "" && ref.Host == "" && ref.User == nil && ref.Path == "" && !ref.ForceQuery && ref.RawQuery == ""
 }
 
 // withoutFragment returns a URI as text without its fragment.

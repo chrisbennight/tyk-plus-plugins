@@ -546,3 +546,28 @@ func TestRootReferenceKeepsWarnings(t *testing.T) {
 		t.Errorf("warnings %v", warnings)
 	}
 }
+
+// An empty reference names the document holding it, as "#" does, in a
+// schema without an identifier too.
+func TestEmptyReferenceIsTheRoot(t *testing.T) {
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {"name": {"type": "string"}, "next": {"$ref": ""}}}`), false)
+	if len(warnings) != 0 {
+		t.Errorf("warnings %v", warnings)
+	}
+	if got := shape.Mistyped([]byte(`{"next": {"name": "x"}}`)); got != "" {
+		t.Errorf("mistyped: %q", got)
+	}
+	if got := shape.Undeclared([]byte(`{"next": {"extra": 1}}`)); !strings.Contains(got, `in "next": "extra"`) {
+		t.Errorf("undeclared: %q", got)
+	}
+}
+
+// A reference to the whole schema, reached before a reference whose target
+// is left open, does not hide that target's warning.
+func TestRootReferenceKeepsReferenceWarnings(t *testing.T) {
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {"a": {"$ref": "#"}, "b": {"$ref": "#/$defs/P"}},
+	  "$defs": {"P": {"type": "object", "patternProperties": {"^x": {}}}}}`), false)
+	if len(warnings) != 1 || !strings.Contains(warnings[0].String(), `"patternProperties"`) {
+		t.Errorf("warnings %v", warnings)
+	}
+}

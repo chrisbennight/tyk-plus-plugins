@@ -160,6 +160,15 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	headerNames := map[string]bool{}
 	headers := headerTree(root, headerNames)
 	shape := &Shape{root: c.walk(root, "", "", headers, true), headers: headers, headerNames: slices.Sorted(maps.Keys(headerNames))}
+	if c.rootRef != nil {
+		// The object for references to "#" is compiled after the input
+		// schema, so every place it reaches has already been compiled and
+		// warned about where it is; its own warnings and refusals would
+		// repeat those, so it records none.
+		c.quiet++
+		c.rootRef.link = c.compile(root, "#", "", nil, true)
+		c.quiet--
+	}
 	c.markExternal()
 	c.shortenLinks()
 	shape.filling = c.checkDefaults(inputSchema)
@@ -235,6 +244,8 @@ type compiler struct {
 	// compiled holds the object each schema reached away from the input
 	// schema's own path compiled to; see walk.
 	compiled map[uintptr]compiled
+	// rootRef is the object of references to the whole input schema, "#".
+	rootRef *object
 	// cuts counts the places the depth limit left open, and quiet is
 	// above zero while a copy of the input schema is compiled, whose
 	// warnings would repeat its own.
@@ -319,11 +330,7 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 	}
 	depth, cuts := c.depth, c.cuts
 	o := c.compile(schema, path, at, headers, root)
-	// A quiet copy records no warnings, so what it compiles is not shared:
-	// the main walk compiles those places itself and warns about them.
-	if c.quiet == 0 {
-		c.compiled[key] = compiled{object: o, depth: depth, cut: c.cuts != cuts}
-	}
+	c.compiled[key] = compiled{object: o, depth: depth, cut: c.cuts != cuts}
 	return o
 }
 
@@ -536,14 +543,9 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 		// "#" names the input schema itself, as generators write a
 		// recursive root. Like any reference target, it gets its own
 		// object, so "required" beside a reference to it never reaches the
-		// input schema's object; its warnings and refusals would repeat
-		// the input schema's, so it records none of its own.
-		saved := c.depth
-		c.depth = 0
-		c.quiet++
-		o.link = c.compile(c.root, cut(ref), "", nil, true)
-		c.quiet--
-		c.depth = saved
+		// input schema's object. It is compiled once the input schema is;
+		// see Compile.
+		c.rootRef = o
 		return o
 	}
 	target, ok := c.resolve(tokens)

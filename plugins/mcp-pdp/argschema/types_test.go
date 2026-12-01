@@ -673,3 +673,23 @@ func TestTypesDoNotDependOnOrder(t *testing.T) {
 		t.Error("a long chain of references left the types unknown")
 	}
 }
+
+// Keywords a dialect does not define constrain nothing in it: "prefixItems"
+// in draft 7, "allOf" in draft 3.
+func TestKeywordsByDialect(t *testing.T) {
+	for schema, refused := range map[string]bool{
+		`{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {"v": {"type": "array", "prefixItems": [{"$ref": "https://example.com/s.json"}]}}}`: false,
+		`{"type": "object", "properties": {"v": {"type": "array", "prefixItems": [{"$ref": "https://example.com/s.json"}]}}}`:                                                       true,
+		`{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {"v": {"type": "array", "items": [{"$ref": "https://example.com/s.json"}]}}}`:       true,
+		`{"type": "object", "properties": {"v": {"type": "array", "items": [{"$ref": "https://example.com/s.json"}]}}}`:                                                             false,
+	} {
+		shape, _ := Compile([]byte(schema), false)
+		if got := strings.Contains(shape.Mistyped([]byte(`{"v": []}`)), "another document"); got != refused {
+			t.Errorf("%s\n refused %v, want %v", schema, got, refused)
+		}
+	}
+	shape, _ := Compile([]byte(`{"$schema": "http://json-schema.org/draft-03/schema#", "type": "object", "properties": {"v": {"type": "string", "allOf": [{"type": "integer"}]}}}`), false)
+	if got := shape.Mistyped([]byte(`{"v": "x"}`)); got != "" {
+		t.Errorf("draft 3 allOf narrowed the types: %q", got)
+	}
+}

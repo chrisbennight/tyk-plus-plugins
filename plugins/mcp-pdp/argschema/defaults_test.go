@@ -466,3 +466,21 @@ func TestTheRefusingSummaryNamesItsLimits(t *testing.T) {
 		t.Errorf("summary %+v", last)
 	}
 }
+
+// "required" beside a reference to another member's schema does not stop
+// that member's own defaults being filled, and a schema referring back to
+// itself while it is compiled shares the object being built.
+func TestRequiredBesideReferenceToAMember(t *testing.T) {
+	got, _, warnings := fill(t, `{"type": "object", "properties": {
+	  "own": {"type": "object", "properties": {"a": {"default": 1}}},
+	  "strict": {"$ref": "#/properties/own", "required": ["a"]}}}`, `{"own": {}, "strict": {}}`)
+	if got != `{"own":{"a":1},"strict":{}}` || len(warnings) != 0 {
+		t.Errorf("got %s, warnings %v", got, warnings)
+	}
+	shape, _ := Compile([]byte(`{"type": "object", "properties": {
+	  "own": {"type": "object", "properties": {"a": {"default": 1}, "self": {"$ref": "#/properties/own"}}}}}`), false)
+	own := shape.root.properties["own"]
+	if own.properties["self"].target() == own {
+		t.Error("the reference back to the member shares the member's own object")
+	}
+}

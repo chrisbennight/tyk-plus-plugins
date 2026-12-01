@@ -90,11 +90,15 @@ type dialect struct {
 	// "$dynamicAnchor", and recursiveRef in 2019-09, which defines
 	// "$recursiveRef" and "$recursiveAnchor".
 	dynamicRef, recursiveRef bool
+	// version is the draft's number (3, 4, 6 or 7) or year (2019 or
+	// 2020), or 0 for a dialect the gateway does not know, in which every
+	// keyword any draft defines is read.
+	version int
 }
 
 // draft2020 is JSON Schema 2020-12, which MCP reads a schema without
 // "$schema" as.
-var draft2020 = dialect{constKnown: true, id: "$id", dynamicRef: true}
+var draft2020 = dialect{constKnown: true, id: "$id", dynamicRef: true, version: 2020}
 
 // dialectOf returns the dialect a schema names in "$schema", or enclosing
 // when it names none. A dialect the gateway does not know is read as one in
@@ -111,13 +115,15 @@ func dialectOf(schema map[string]any, enclosing dialect) dialect {
 	case "json-schema.org/draft/2020-12/schema":
 		return draft2020
 	case "json-schema.org/draft/2019-09/schema":
-		return dialect{constKnown: true, id: "$id", recursiveRef: true}
-	case "json-schema.org/draft-07/schema", "json-schema.org/draft-06/schema":
-		return dialect{refAlone: true, constKnown: true, id: "$id"}
+		return dialect{constKnown: true, id: "$id", recursiveRef: true, version: 2019}
+	case "json-schema.org/draft-07/schema":
+		return dialect{refAlone: true, constKnown: true, id: "$id", version: 7}
+	case "json-schema.org/draft-06/schema":
+		return dialect{refAlone: true, constKnown: true, id: "$id", version: 6}
 	case "json-schema.org/draft-04/schema":
-		return dialect{refAlone: true, id: "id"}
+		return dialect{refAlone: true, id: "id", version: 4}
 	case "json-schema.org/draft-03/schema":
-		return dialect{refAlone: true, id: "id", draft3: true}
+		return dialect{refAlone: true, id: "id", draft3: true, version: 3}
 	}
 	return dialect{refAlone: true, id: "$id"}
 }
@@ -133,7 +139,22 @@ var (
 	schemaMaps  = []string{"$defs", "definitions", "properties", "patternProperties", "dependentSchemas", "dependencies"}
 	draft3Only  = []string{"extends", "disallow", "type"}
 	noEdge      = map[string]bool{"$defs": true, "definitions": true, "contentSchema": true}
+	// defined gives the first and last versions defining a keyword that
+	// some drafts lack; "items" holding a list is "items[]".
+	defined = map[string][2]int{
+		"additionalItems": {3, 2019}, "items[]": {3, 2019}, "prefixItems": {2020, 2020},
+		"contains": {6, 2020}, "propertyNames": {6, 2020}, "if": {7, 2020}, "then": {7, 2020}, "else": {7, 2020},
+		"dependencies": {3, 7}, "dependentSchemas": {2019, 2020}, "unevaluatedItems": {2019, 2020},
+		"unevaluatedProperties": {2019, 2020}, "contentSchema": {2019, 2020},
+		"allOf": {4, 2020}, "anyOf": {4, 2020}, "oneOf": {4, 2020}, "not": {4, 2020},
+	}
 )
+
+// defines reports whether a dialect defines a keyword.
+func (d dialect) defines(keyword string) bool {
+	span, ok := defined[keyword]
+	return !ok || d.version == 0 || span[0] <= d.version && d.version <= span[1]
+}
 
 // placeholderBase stands for the input schema's URI when it has no "$id".
 // A relative reference to another document resolves against it to a
@@ -235,7 +256,7 @@ func (g *graph) dynamicAnchor(name string) *vertex {
 // schemas giving the same identifier the same one is always taken.
 func subschemas(schema map[string]any, d dialect, f func(keyword string, child map[string]any)) {
 	for _, keyword := range oneSchema {
-		if child, ok := schema[keyword].(map[string]any); ok {
+		if child, ok := schema[keyword].(map[string]any); ok && d.defines(keyword) {
 			f(keyword, child)
 		}
 	}
@@ -251,6 +272,9 @@ func subschemas(schema map[string]any, d dialect, f func(keyword string, child m
 	}
 	for _, keyword := range lists {
 		list, _ := schema[keyword].([]any)
+		if !d.defines(keyword) || keyword == "items" && !d.defines("items[]") {
+			continue
+		}
 		for _, item := range list {
 			if child, ok := item.(map[string]any); ok {
 				f(keyword, child)
@@ -258,6 +282,9 @@ func subschemas(schema map[string]any, d dialect, f func(keyword string, child m
 		}
 	}
 	for _, keyword := range schemaMaps {
+		if !d.defines(keyword) {
+			continue
+		}
 		named, _ := schema[keyword].(map[string]any)
 		for _, name := range slices.Sorted(maps.Keys(named)) {
 			if child, ok := named[name].(map[string]any); ok {
@@ -463,6 +490,9 @@ func (g *graph) typeEdges(v *vertex) []*vertex {
 		}
 	}
 	for _, keyword := range []string{"allOf", "anyOf", "oneOf"} {
+		if !v.dialect.defines(keyword) {
+			continue
+		}
 		list, _ := v.schema[keyword].([]any)
 		for _, item := range list {
 			if child, ok := item.(map[string]any); ok {
@@ -608,14 +638,14 @@ func (g *graph) readTypes(v *vertex, of func(*vertex) types) types {
 		}
 		return of(g.vertices[identity(child)])
 	}
-	if branches, ok := schema["allOf"].([]any); ok {
+	if branches, ok := schema["allOf"].([]any); ok && v.dialect.defines("allOf") {
 		for _, item := range branches {
 			narrow(branch(item))
 		}
 	}
 	for _, keyword := range []string{"anyOf", "oneOf"} {
 		branches, ok := schema[keyword].([]any)
-		if !ok || len(branches) == 0 {
+		if !ok || len(branches) == 0 || !v.dialect.defines(keyword) {
 			continue
 		}
 		var union types

@@ -156,7 +156,7 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Kind: Open, Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, graph: newGraph(root), compiled: map[uintptr]compiled{}}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, graph: newGraph(root), compiled: map[uintptr]compiled{}, building: map[uintptr]*object{}}
 	headerNames := map[string]bool{}
 	headers := headerTree(root, headerNames)
 	shape := &Shape{root: c.walk(root, "", "", headers, true), headers: headers, headerNames: slices.Sorted(maps.Keys(headerNames))}
@@ -240,6 +240,7 @@ type compiler struct {
 	// references to the input schema itself, linked to its object once it
 	// is compiled.
 	compiled map[uintptr]compiled
+	building map[uintptr]*object
 	rootRefs []*object
 	// cuts counts the places the depth limit left open.
 	cuts int
@@ -315,6 +316,11 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 		return c.compile(schema, path, at, headers, root)
 	}
 	key := identity(schema)
+	if o, ok := c.building[key]; ok {
+		// A schema holding a reference back to itself shares the object
+		// being built for it.
+		return o
+	}
 	if done, ok := c.compiled[key]; ok && (!done.cut || done.depth <= c.depth) {
 		return done.object
 	}
@@ -352,10 +358,11 @@ func (c *compiler) compile(schema map[string]any, path, at string, headers *head
 			}
 		}
 	}
-	if _, ok := schema["$id"]; ok && !root {
-		// A nested $id starts another schema resource, against which the
-		// references inside it resolve.
-		c.warn(Open, path, "%q starts another schema resource, so the object is left open", "$id")
+	if v := c.graph.vertexOf(schema); !root && v.resource == v {
+		// A nested identifier ("$id", or "id" in drafts 3 and 4) starts
+		// another schema resource, against which the references inside it
+		// resolve.
+		c.warn(Open, path, "%q starts another schema resource, so the object is left open", v.dialect.id)
 		return nil
 	}
 	if raw, ok := schema["$ref"]; ok {
@@ -387,6 +394,8 @@ func (c *compiler) compile(schema map[string]any, path, at string, headers *head
 		return nil
 	}
 	o := &object{properties: map[string]*object{}, accepted: slices.Sorted(maps.Keys(properties))}
+	c.building[identity(schema)] = o
+	defer delete(c.building, identity(schema))
 	switch additional := schema["additionalProperties"]; additional {
 	case false:
 		o.closed = true
@@ -541,9 +550,12 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	}
 	// The target's warnings name its place in the schema, once, rather than
 	// whichever argument reached it first.
+	// The target's own object is the references' alone: "required" beside
+	// any of them applies to it, so it is not the object of the member whose
+	// schema the target is. The objects below it are shared as usual.
 	saved := c.depth
 	c.depth = 0
-	o.link = c.walk(target, cut(ref), tokensPointer(tokens), nil, false)
+	o.link = c.compile(target, cut(ref), tokensPointer(tokens), nil, false)
 	c.depth = saved
 	return o
 }

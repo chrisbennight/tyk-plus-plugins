@@ -492,7 +492,7 @@ func TestRootAndAbsoluteReferencesClose(t *testing.T) {
 
 // References to places nested within other members' schemas, as generators
 // write them for reused types (such as "#/properties/a/properties/b"), share
-// the objects compiled for those places, so compiling takes work in
+// the objects compiled below those places, so compiling takes work in
 // proportion to the schema, not to the references times the shared part.
 func TestNestedReferencesShareObjects(t *testing.T) {
 	schema := func(n int) []byte {
@@ -517,11 +517,23 @@ func TestNestedReferencesShareObjects(t *testing.T) {
 	for range 3 {
 		place = place.properties["n"]
 	}
-	if shape.root.properties["p3"].target() != place {
-		t.Error("the reference compiled its target again rather than sharing the object compiled for that place")
+	// The target's own object belongs to the references, since "required"
+	// beside one applies to it; everything below it is shared.
+	if got := shape.root.properties["p3"].target(); got == place || got.properties["n"] != place.properties["n"] {
+		t.Error("the reference compiled the places below its target again rather than sharing them")
 	}
 	growth.Linear(t, 2000, func(n int) func() {
 		s := schema(n)
 		return func() { Compile(s, false) }
 	})
+}
+
+// In drafts 3 and 4 "id" starts a schema resource, which the
+// undeclared-argument check leaves open as it does one started by "$id".
+func TestLegacyIDStartsAResource(t *testing.T) {
+	_, warnings := Compile([]byte(`{"$schema": "http://json-schema.org/draft-04/schema#", "type": "object", "properties": {
+	  "o": {"id": "https://example.com/o.json", "type": "object", "properties": {"k": {}}}}}`), false)
+	if len(warnings) != 1 || !strings.Contains(warnings[0].String(), `o: "id" starts another schema resource`) {
+		t.Errorf("warnings %v", warnings)
+	}
 }

@@ -172,10 +172,11 @@ func sdkEchoWith(c *conn, cred credential, name string, arguments, extras map[st
 
 // sdkServerRefused checks that a call is permitted by the gateway and
 // refused by the server itself, as a tool result marked isError or a
-// JSON-RPC error of its own, not the gateway's denial. A tool result must
+// JSON-RPC error of its own, not one the gateway writes. A tool result must
 // carry the SDK's own input validation message, which both SDKs word as a
-// "validation error", so a refusal written by the gateway cannot pass for
-// the server's.
+// "validation error", and a JSON-RPC error must be the invalid-params error
+// (-32602) servers answer with, which the gateway never sends, so a refusal
+// written by the gateway cannot pass for the server's.
 func sdkServerRefused(c *conn, cred credential, name string, arguments map[string]any) {
 	r := c.rpc(cred, "tools/call", map[string]any{"name": name, "arguments": arguments})
 	var result struct {
@@ -184,7 +185,7 @@ func sdkServerRefused(c *conn, cred credential, name string, arguments map[strin
 			Text string `json:"text"`
 		} `json:"content"`
 	}
-	byServer := r.Error != nil && r.Error.Code != -32002
+	byServer := r.Status == http.StatusOK && r.Error != nil && r.Error.Code == -32602
 	if r.Error == nil {
 		byServer = json.Unmarshal(r.Result, &result) == nil && result.IsError && len(result.Content) > 0 &&
 			strings.Contains(strings.ToLower(result.Content[0].Text), "validation error")

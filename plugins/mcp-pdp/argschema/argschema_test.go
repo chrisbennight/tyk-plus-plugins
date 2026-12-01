@@ -50,7 +50,8 @@ func TestUndeclared(t *testing.T) {
 		// ECMA-262 expressions, which Go's regexp does not match the same way.
 		`{"env": {"X_A": 1}}`: "",
 		`{"env": {"Y": 1}}`:   "",
-		// Values that are not objects are left to the upstream to check.
+		// Values that are not objects have nothing undeclared; Mistyped
+		// refuses those whose type the schema does not allow.
 		`{"options": 3}`: "",
 		`[1]`:            "",
 		``:               "",
@@ -87,7 +88,8 @@ func TestComposedSchemasStayOpen(t *testing.T) {
 		{`{"type": "object", "properties": {"o": {"oneOf": [{}]}}}`, `{"o": {"c": 1}}`, `o: "oneOf"`},
 		{`{"type": "object", "properties": {"o": {"type": "object", "properties": {"a": {}}, "unevaluatedProperties": false}}}`, `{"o": {"c": 1}}`, `o: "unevaluatedProperties"`},
 		{`{"type": "object", "properties": {"o": {"if": {}, "then": {}}}}`, `{"o": {"c": 1}}`, `o: "if"`},
-		{`{"type": "object", "properties": {"o": {"$ref": "other.json#/A"}}}`, `{"o": {"c": 1}}`, `not within this schema`},
+		{`{"type": "object", "properties": {"o": {"$ref": "other.json#/A"}}}`, `{"o": {"c": 1}}`, `in another document`},
+		{`{"type": "object", "properties": {"o": {"$ref": "#anchor"}}}`, `{"o": {"c": 1}}`, `not within this schema`},
 		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/Missing"}}}`, `{"o": {"c": 1}}`, `does not name a schema this gateway can follow`},
 		{`{"type": "object", "properties": {"o": {"$ref": "#/$defs/A", "properties": {"b": {}}}}, "$defs": {"A": {"properties": {"a": {}}}}}`, `{"o": {"c": 1}}`, `"$ref" beside "properties"`},
 		{`{"type": "object", "properties": {"o": {"properties": {}, "patternProperties": {"^a": {}}}}}`, `{"o": {"c": 1}}`, `regular expressions`},

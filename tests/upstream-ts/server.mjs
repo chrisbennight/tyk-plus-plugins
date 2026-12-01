@@ -40,6 +40,29 @@ const handler = createMcpHandler(() => {
         },
         async args => echo(args)
     );
+    // Arguments some clients send as JSON strings: an object, and a union of
+    // objects, whose schema has no type of its own. The SDK would refuse such
+    // a string, so the echo shows that the gateway read it. paths allows a string as well as a list, so a string
+    // reaches the SDK as sent, and stays a string.
+    server.registerTool(
+        'find',
+        {
+            inputSchema: z.object({
+                filter: z.object({ path: z.string() }),
+                target: z.union([z.object({ page_id: z.string() }), z.object({ database_id: z.string() })]).optional(),
+                paths: z.union([z.string(), z.array(z.string())]).optional()
+            })
+        },
+        async args => echo(args)
+    );
+    // An object holding integers, which a client may send as strings inside
+    // it. The SDK would refuse a string, so the echo shows that the gateway
+    // read it.
+    server.registerTool(
+        'item',
+        { inputSchema: z.object({ target: z.object({ item_id: z.int(), limit: z.int() }) }) },
+        async args => echo(args)
+    );
     return server;
 });
 

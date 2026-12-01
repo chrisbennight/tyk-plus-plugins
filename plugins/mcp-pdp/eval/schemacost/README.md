@@ -17,7 +17,7 @@ From `plugins/mcp-pdp`:
 
 ```sh
 go test ./eval/schemacost/                         # checks each shape is read as intended
-go test -run '^$' -bench 'Compile|Fill|Undeclared|Fingerprint|Review|Decide' \
+go test -run '^$' -bench 'Compile|Fill|Undeclared|Mistyped|ReadStrings|Fingerprint|Review|Decide' \
   -benchtime=300ms -count=6 ./eval/schemacost/
 go test -run '^$' -bench Load -benchtime=3x -count=3 ./eval/schemacost/
 ```

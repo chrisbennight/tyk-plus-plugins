@@ -597,3 +597,79 @@ func TestNestedTextIsBounded(t *testing.T) {
 		return func() { shape.ReadStrings(args) }
 	})
 }
+
+// A dynamic reference is dynamic only in 2020-12 and only when the schema it
+// names carries the same dynamic anchor; then any schema with that anchor
+// may stand in for it, and a reference to another document in one makes the
+// argument refuse values.
+func TestDynamicReferences(t *testing.T) {
+	const other = `"Other": {"$id": "https://example.com/other.json", "$dynamicAnchor": "node", "$ref": "https://example.com/s.json"}`
+	for schema, refused := range map[string]bool{
+		// Bookended: the target carries "$dynamicAnchor": "node".
+		`{"type": "object", "properties": {"v": {"$dynamicRef": "#node"}}, "$defs": {"N": {"$dynamicAnchor": "node", "type": "object"}, ` + other + `}}`: true,
+		// The target has only a plain anchor, so the reference is static.
+		`{"type": "object", "properties": {"v": {"$dynamicRef": "#node"}}, "$defs": {"N": {"$anchor": "node", "type": "object"}, ` + other + `}}`: false,
+		// Draft 7 does not define "$dynamicRef".
+		`{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {"v": {"type": "object", "$dynamicRef": "https://example.com/s.json"}}}`: false,
+		// An escaped name is compared decoded.
+		`{"type": "object", "properties": {"v": {"$dynamicRef": "#n%6Fde"}}, "$defs": {"N": {"$dynamicAnchor": "node", "type": "object"}, ` + other + `}}`: true,
+	} {
+		shape, _ := Compile([]byte(schema), false)
+		if got := strings.Contains(shape.Mistyped([]byte(`{"v": {}}`)), "another document"); got != refused {
+			t.Errorf("%s\n refused %v, want %v", schema, got, refused)
+		}
+	}
+}
+
+// Many dynamic references and many schemas with their anchor share one
+// edge each, so the work stays in proportion to the schema.
+func TestDynamicReferencesAreLinear(t *testing.T) {
+	schema := func(n int) []byte {
+		var props, defs []string
+		for i := range n {
+			props = append(props, `"p`+strconv.Itoa(i)+`": {"$dynamicRef": "#node"}`)
+			defs = append(defs, `"D`+strconv.Itoa(i)+`": {"$id": "https://example.com/d`+strconv.Itoa(i)+`.json", "$dynamicAnchor": "node", "type": "object"}`)
+		}
+		return []byte(`{"$id": "https://example.com/tool.json", "type": "object", "properties": {` + strings.Join(props, ", ") + `}, "$defs": {"N": {"$dynamicAnchor": "node", "type": "object"}, ` + strings.Join(defs, ", ") + `}}`)
+	}
+	growth.Linear(t, 500, func(n int) func() {
+		s := schema(n)
+		return func() { Compile(s, false) }
+	})
+}
+
+// Draft 3 places schemas in "extends", so a reference to another document
+// there makes the argument refuse values; later drafts do not.
+func TestDraft3Extends(t *testing.T) {
+	for dialect, refused := range map[string]bool{
+		`"$schema": "http://json-schema.org/draft-03/schema#",`: true,
+		`"$schema": "http://json-schema.org/draft-04/schema#",`: false,
+	} {
+		shape, _ := Compile([]byte(`{`+dialect+` "type": "object", "properties": {"v": {"type": "object", "extends": {"$ref": "https://example.com/s.json"}}}}`), false)
+		if got := strings.Contains(shape.Mistyped([]byte(`{"v": {}}`)), "another document"); got != refused {
+			t.Errorf("%s refused %v, want %v", dialect, got, refused)
+		}
+	}
+}
+
+// Types are read the same way whichever argument reaches a schema first,
+// through a loop of references or a chain of any length.
+func TestTypesDoNotDependOnOrder(t *testing.T) {
+	const defs = `"$defs": {"A": {"type": "object", "allOf": [{"$ref": "#/$defs/B"}]}, "B": {"$ref": "#/$defs/A"}}`
+	for _, order := range []string{`"a": {"$ref": "#/$defs/A"}, "b": {"$ref": "#/$defs/B"}`, `"z": {"$ref": "#/$defs/A"}, "b": {"$ref": "#/$defs/B"}`} {
+		shape, _ := Compile([]byte(`{"type": "object", "properties": {`+order+`}, `+defs+`}`), false)
+		if got := shape.Mistyped([]byte(`{"b": 1}`)); got != "" {
+			t.Errorf("%s: b got %q", order, got)
+		}
+	}
+	chain := func(n int) []byte {
+		defs := []string{`"D0": {"type": "integer"}`}
+		for i := 1; i < n; i++ {
+			defs = append(defs, `"D`+strconv.Itoa(i)+`": {"$ref": "#/$defs/D`+strconv.Itoa(i-1)+`"}`)
+		}
+		return []byte(`{"type": "object", "properties": {"v": {"$ref": "#/$defs/D` + strconv.Itoa(n-1) + `"}}, "$defs": {` + strings.Join(defs, ", ") + `}}`)
+	}
+	if shape, _ := Compile(chain(5000), false); shape.Mistyped([]byte(`{"v": true}`)) == "" {
+		t.Error("a long chain of references left the types unknown")
+	}
+}

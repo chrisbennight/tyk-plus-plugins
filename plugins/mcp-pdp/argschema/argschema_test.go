@@ -2,6 +2,8 @@ package argschema
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -462,5 +464,64 @@ func TestManyReferencesIntoOneLoop(t *testing.T) {
 	growth.Linear(t, n/4, func(n int) func() {
 		schema := build(n)
 		return func() { Compile(schema, false) }
+	})
+}
+
+// A reference to the input schema itself, as Zod writes a recursive root,
+// and one through the schema's own absolute URI close the objects they name
+// as "#/..." references do. One to an anchor or another schema resource is
+// left open, and the warning says so.
+func TestRootAndAbsoluteReferencesClose(t *testing.T) {
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {"name": {"type": "string"}, "friend": {"$ref": "#"}}, "required": ["name"], "additionalProperties": false}`), false)
+	if len(warnings) != 0 {
+		t.Errorf("warnings %v", warnings)
+	}
+	if got := shape.Undeclared([]byte(`{"name": "a", "friend": {"name": "b", "friend": {"extra": 1}}}`)); !strings.Contains(got, `in "friend"."friend": "extra"`) {
+		t.Errorf("recursive root: got %q", got)
+	}
+	shape, warnings = Compile([]byte(`{"$id": "https://example.com/tool.json", "type": "object", "properties": {
+	  "a": {"$ref": "https://example.com/tool.json#/$defs/A"}, "b": {"$ref": "#b"}},
+	  "$defs": {"A": {"type": "object", "properties": {"k": {}}}, "B": {"$anchor": "b", "type": "object", "properties": {"k": {}}}}}`), false)
+	if got := shape.Undeclared([]byte(`{"a": {"extra": 1}}`)); !strings.Contains(got, `in "a": "extra"`) {
+		t.Errorf("absolute: got %q", got)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "names an anchor or another schema resource") {
+		t.Errorf("warnings %v", warnings)
+	}
+}
+
+// References to places nested within other members' schemas, as generators
+// write them for reused types (such as "#/properties/a/properties/b"), share
+// the objects compiled for those places, so compiling takes work in
+// proportion to the schema, not to the references times the shared part.
+func TestNestedReferencesShareObjects(t *testing.T) {
+	schema := func(n int) []byte {
+		k := min(int(math.Sqrt(float64(n))), maxDepth-4)
+		var members []string
+		for i := range n {
+			members = append(members, `"m`+strconv.Itoa(i)+`": {"type": "string"}`)
+		}
+		nested := `{"type": "object", "properties": {` + strings.Join(members, ", ") + `}}`
+		var props []string
+		for i := range k {
+			nested = `{"type": "object", "properties": {"n": ` + nested + `}}`
+			props = append(props, `"p`+strconv.Itoa(i)+`": {"$ref": "#/properties/root`+strings.Repeat("/properties/n", i)+`"}`)
+		}
+		return []byte(`{"type": "object", "properties": {"root": ` + nested + `, ` + strings.Join(props, ", ") + `}}`)
+	}
+	shape, _ := Compile(schema(100), false)
+	if got := shape.Undeclared([]byte(`{"p3": {"n": {"zz": 1}}}`)); !strings.Contains(got, `"zz"`) {
+		t.Fatalf("got %q", got)
+	}
+	place := shape.root.properties["root"]
+	for range 3 {
+		place = place.properties["n"]
+	}
+	if shape.root.properties["p3"].target() != place {
+		t.Error("the reference compiled its target again rather than sharing the object compiled for that place")
+	}
+	growth.Linear(t, 2000, func(n int) func() {
+		s := schema(n)
+		return func() { Compile(s, false) }
 	})
 }

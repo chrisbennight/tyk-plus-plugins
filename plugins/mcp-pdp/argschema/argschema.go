@@ -19,9 +19,10 @@
 // merge. So do objects with "patternProperties", whose ECMA-262 patterns Go's
 // regexp does not match the same way, and objects inside another schema
 // resource started by a nested "$id". A "$ref" to a JSON Pointer within the
-// same schema is followed, so that nested models placed under "$defs", as
-// Pydantic writes them, are closed too. Each reference target is compiled
-// once and shared, however many properties refer to it.
+// same schema, or to the whole schema as "#", is followed, so that nested
+// models placed under "$defs", as Pydantic writes them, and recursive roots,
+// as Zod writes them, are closed too. Each place in the schema is compiled
+// once and shared, however many references and properties reach it.
 package argschema
 
 import (
@@ -29,7 +30,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -156,10 +156,13 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Kind: Open, Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, graph: newGraph(root)}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, graph: newGraph(root), compiled: map[uintptr]compiled{}}
 	headerNames := map[string]bool{}
 	headers := headerTree(root, headerNames)
 	shape := &Shape{root: c.walk(root, "", "", headers, true), headers: headers, headerNames: slices.Sorted(maps.Keys(headerNames))}
+	for _, o := range c.rootRefs {
+		o.link = shape.root
+	}
 	c.markExternal()
 	c.shortenLinks()
 	shape.filling = c.checkDefaults(inputSchema)
@@ -232,6 +235,14 @@ type compiler struct {
 	// in the object the reference names, wherever that object is used: the
 	// object is shared by every reference to it.
 	requiredBeside []requiredReference
+	// compiled holds the object each schema reached away from the input
+	// schema's own path compiled to; see walk. rootRefs are the objects of
+	// references to the input schema itself, linked to its object once it
+	// is compiled.
+	compiled map[uintptr]compiled
+	rootRefs []*object
+	// cuts counts the places the depth limit left open.
+	cuts int
 	// graph is the input schema read as a graph, from which the types of
 	// members and their dependence on other documents are read; members
 	// holds the members to search for such dependence once the whole
@@ -295,6 +306,34 @@ func (c *compiler) warn(kind Kind, path, format string, args ...any) {
 // alone, and root is set for the input schema itself. It returns nil for a
 // schema whose members the gateway leaves open.
 func (c *compiler) walk(schema map[string]any, path, at string, headers *headerNode, root bool) *object {
+	// A schema reached again, through a reference to a place inside another
+	// target or through two targets holding it, shares the object compiled
+	// for it, unless that compile stopped at the depth limit with fewer
+	// levels left than this one has. Objects on the input schema's own path
+	// that carry header annotations are compiled where they are.
+	if root || headers != nil {
+		return c.compile(schema, path, at, headers, root)
+	}
+	key := identity(schema)
+	if done, ok := c.compiled[key]; ok && (!done.cut || done.depth <= c.depth) {
+		return done.object
+	}
+	depth, cuts := c.depth, c.cuts
+	o := c.compile(schema, path, at, headers, root)
+	c.compiled[key] = compiled{object: o, depth: depth, cut: c.cuts != cuts}
+	return o
+}
+
+// compiled is the object a schema compiled to, the depth it was compiled
+// at, and whether the depth limit left part of it open.
+type compiled struct {
+	object *object
+	depth  int
+	cut    bool
+}
+
+// compile reads one schema as walk describes.
+func (c *compiler) compile(schema map[string]any, path, at string, headers *headerNode, root bool) *object {
 	// Composition keywords apply beside a reference too, so they are checked
 	// first: the object they build is not the reference's target alone.
 	for _, keyword := range composed {
@@ -327,6 +366,7 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 		return o
 	}
 	if c.depth >= maxDepth {
+		c.cuts++
 		c.warn(Open, path, "the schema nests more than %d levels deep, so the objects below are left open", maxDepth)
 		return nil
 	}
@@ -430,7 +470,7 @@ func (c *compiler) referencedDefault(schema map[string]any) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	tokens, ok := pointer(ref)
+	tokens, ok := c.graph.rootPointer(ref)
 	if !ok {
 		return "", false
 	}
@@ -465,14 +505,18 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 			return nil
 		}
 	}
-	tokens, ok := pointer(ref)
+	tokens, ok := c.graph.rootPointer(ref)
 	if !ok {
-		if c.graph.external(ref) && !c.forward && path != "" {
+		external, local := c.graph.external(ref)
+		switch {
+		case external && !c.forward && path != "":
 			// Every member depending on it refuses calls that send it, and
 			// says so itself.
-			return nil
+		case local:
+			c.warn(Open, path, "the reference %s names an anchor or another schema resource, which this gateway follows only to check types, so the object is left open", quote(ref))
+		default:
+			c.warn(Open, path, "the reference %s is not within this schema, so the object is left open", quote(ref))
 		}
-		c.warn(Open, path, "the reference %s is not within this schema, so the object is left open", quote(ref))
 		return nil
 	}
 	// Each token is quoted, so no two pointers share a key.
@@ -484,6 +528,12 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	// refuses nothing.
 	o := &object{properties: map[string]*object{}}
 	c.refs[key], c.names[o] = o, cut(ref)
+	if len(tokens) == 0 {
+		// "#" names the input schema itself, as generators write a
+		// recursive root; its object is linked once it is compiled.
+		c.rootRefs = append(c.rootRefs, o)
+		return o
+	}
 	target, ok := c.resolve(tokens)
 	if !ok {
 		c.warn(Open, cut(ref), "the reference does not name a schema this gateway can follow, so the object is left open")
@@ -496,23 +546,6 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	o.link = c.walk(target, cut(ref), tokensPointer(tokens), nil, false)
 	c.depth = saved
 	return o
-}
-
-// pointer reads a reference within this schema: a URI fragment holding a
-// JSON Pointer (RFC 6901), percent-decoded, as its tokens.
-func pointer(ref string) ([]string, bool) {
-	if !strings.HasPrefix(ref, "#/") {
-		return nil, false
-	}
-	fragment, err := url.PathUnescape(ref[1:])
-	if err != nil {
-		return nil, false
-	}
-	tokens := strings.Split(fragment[1:], "/")
-	for i, token := range tokens {
-		tokens[i] = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
-	}
-	return tokens, true
 }
 
 // resolve follows a pointer's tokens from the schema's root, through objects

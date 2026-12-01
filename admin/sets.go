@@ -9,8 +9,10 @@ import (
 )
 
 // cachedSets is how many compiled policy sets the dashboard keeps: the
-// active set, and the set a page was made from when an approval is checked
-// against it after the active set has moved on.
+// active set, and the one before it, so pages still being read when a
+// decision or a roll back changes the active set do not compile it again.
+// Approvals and revocations load their set only once it is checked to be
+// the active one.
 const cachedSets = 2
 
 // setCache keeps the policy sets the dashboard has compiled, by set name.

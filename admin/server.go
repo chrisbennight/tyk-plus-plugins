@@ -587,10 +587,18 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request, sess *session) {
 	defer review.Close()
 	d := driftreview.Decision{Proxy: proxy, Tool: tool, Instructions: instructions, Fingerprint: fingerprint, Approve: action == "approve"}
 	back := s.auth.link("/queue?proxy=" + url.QueryEscape(proxy))
+	// A form made against a set that is no longer active is refused before
+	// its set is loaded, so it cannot push the active set out of the cache.
+	// The activation is checked again below, after the slower reads.
+	if !s.sameActivation(r) {
+		http.Redirect(w, r, back+"&done=stale", http.StatusSeeOther)
+		return
+	}
 	var snapshot *policy.Snapshot
 	var view policy.DriftView
 	if d.Approve {
-		// Approvals are checked against the set the page was made from.
+		// Approvals are checked against the set the page was made from,
+		// which is the active set.
 		if snapshot, _, err = s.sets.load(base); err != nil {
 			http.Redirect(w, r, back+"&done=stale", http.StatusSeeOther)
 			return

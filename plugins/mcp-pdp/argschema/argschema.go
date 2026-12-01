@@ -156,13 +156,10 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Kind: Open, Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, graph: newGraph(root), compiled: map[uintptr]compiled{}, building: map[uintptr]*object{}}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, graph: newGraph(root), compiled: map[uintptr]compiled{}}
 	headerNames := map[string]bool{}
 	headers := headerTree(root, headerNames)
 	shape := &Shape{root: c.walk(root, "", "", headers, true), headers: headers, headerNames: slices.Sorted(maps.Keys(headerNames))}
-	for _, o := range c.rootRefs {
-		o.link = shape.root
-	}
 	c.markExternal()
 	c.shortenLinks()
 	shape.filling = c.checkDefaults(inputSchema)
@@ -236,12 +233,8 @@ type compiler struct {
 	// object is shared by every reference to it.
 	requiredBeside []requiredReference
 	// compiled holds the object each schema reached away from the input
-	// schema's own path compiled to; see walk. rootRefs are the objects of
-	// references to the input schema itself, linked to its object once it
-	// is compiled.
+	// schema's own path compiled to; see walk.
 	compiled map[uintptr]compiled
-	building map[uintptr]*object
-	rootRefs []*object
 	// cuts counts the places the depth limit left open, and quiet is
 	// above zero while a copy of the input schema is compiled, whose
 	// warnings would repeat its own.
@@ -321,11 +314,6 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 		return c.compile(schema, path, at, headers, root)
 	}
 	key := identity(schema)
-	if o, ok := c.building[key]; ok {
-		// A schema holding a reference back to itself shares the object
-		// being built for it.
-		return o
-	}
 	if done, ok := c.compiled[key]; ok && (!done.cut || done.depth <= c.depth) {
 		return done.object
 	}
@@ -399,18 +387,6 @@ func (c *compiler) compile(schema map[string]any, path, at string, headers *head
 		return nil
 	}
 	o := &object{properties: map[string]*object{}, accepted: slices.Sorted(maps.Keys(properties))}
-	// A reference target compiled inside its own compile restores the
-	// outer compile's entry when it is done.
-	key := identity(schema)
-	outer, nested := c.building[key]
-	c.building[key] = o
-	defer func() {
-		if nested {
-			c.building[key] = outer
-		} else {
-			delete(c.building, key)
-		}
-	}()
 	switch additional := schema["additionalProperties"]; additional {
 	case false:
 		o.closed = true
@@ -545,13 +521,6 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	}
 	// Each token is quoted, so no two pointers share a key.
 	key := fmt.Sprintf("%q", tokens)
-	required := len(requiredNames(schema)) > 0
-	if len(tokens) == 0 && required {
-		// "required" beside a reference applies to the object it names, so
-		// such references to the input schema share their own copy of it
-		// rather than the input schema's object.
-		key += " required"
-	}
 	if o, seen := c.refs[key]; seen {
 		return o
 	}
@@ -561,13 +530,10 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	c.refs[key], c.names[o] = o, cut(ref)
 	if len(tokens) == 0 {
 		// "#" names the input schema itself, as generators write a
-		// recursive root; its object is linked once it is compiled.
-		if !required {
-			c.rootRefs = append(c.rootRefs, o)
-			return o
-		}
-		// The copy's warnings and refusals would repeat the input
-		// schema's, so it records none of its own.
+		// recursive root. Like any reference target, it gets its own
+		// object, so "required" beside a reference to it never reaches the
+		// input schema's object; its warnings and refusals would repeat
+		// the input schema's, so it records none of its own.
 		saved := c.depth
 		c.depth = 0
 		c.quiet++

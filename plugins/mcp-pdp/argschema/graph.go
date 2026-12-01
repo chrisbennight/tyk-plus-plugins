@@ -196,7 +196,13 @@ func (g *graph) index(schema map[string]any, enclosing *vertex, base *url.URL, d
 	starts := enclosing == nil
 	idAnchor := ""
 	// In drafts 3 to 7 an identifier beside "$ref" is ignored with the rest.
-	if id, ok := schema[d.id].(string); ok && !(d.refAlone && hasRef) {
+	if id, ok := schema[d.id].(string); ok && !(d.refAlone && hasRef) && strings.HasPrefix(id, "#") && !starts {
+		// Drafts 6 and 7 name a plain-name fragment with "$id", which stays
+		// in the enclosing resource, so its URI is not written out again.
+		if parsed, err := url.Parse(id); err == nil && parsed.Fragment != "" && !strings.HasPrefix(parsed.Fragment, "/") {
+			idAnchor = parsed.Fragment
+		}
+	} else if ok && !(d.refAlone && hasRef) {
 		if parsed, err := url.Parse(id); err == nil {
 			resolved := base.ResolveReference(parsed)
 			document := withoutFragment(resolved)
@@ -310,7 +316,7 @@ func subschemas(schema map[string]any, d dialect, f func(keyword string, child m
 // to 7 a schema holding "$ref" is its target alone.
 func (g *graph) link(v *vertex) {
 	follow := func(ref string) *vertex {
-		target, external := g.resolve(ref, v.base)
+		target, external := g.resolve(ref, v)
 		v.direct = v.direct || external
 		if target != nil {
 			v.edges = append(v.edges, target)
@@ -362,20 +368,23 @@ func (v *vertex) schemaValue(keyword string) any {
 // schema resource inside it. A reference within the input schema that names
 // no object, such as a pointer to a missing member or an unknown anchor,
 // returns nil and is not external.
-func (g *graph) resolve(ref string, base *url.URL) (*vertex, bool) {
+func (g *graph) resolve(ref string, holder *vertex) (*vertex, bool) {
 	parsed, err := url.Parse(ref)
 	if err != nil {
 		// A reference that is not a URI names nothing the upstream can fetch
 		// either; one that is only a fragment stays within the schema.
 		return nil, !strings.HasPrefix(ref, "#")
 	}
-	resolved := base.ResolveReference(parsed)
-	document := withoutFragment(resolved)
-	resource := g.resources[document]
-	if resource == nil {
-		return nil, true
+	// A reference that is only a fragment stays in the holder's resource,
+	// so its base URI is not written out again for each such reference.
+	resource, fragment := holder.resource, parsed.Fragment
+	if !strings.HasPrefix(ref, "#") {
+		resolved := holder.base.ResolveReference(parsed)
+		if resource = g.resources[withoutFragment(resolved)]; resource == nil {
+			return nil, true
+		}
+		fragment = resolved.Fragment
 	}
-	fragment := resolved.Fragment
 	switch {
 	case fragment == "":
 		return resource, false
@@ -393,11 +402,15 @@ func (g *graph) rootPointer(ref string) ([]string, bool) {
 	if err != nil {
 		return nil, false
 	}
-	resolved := g.root.base.ResolveReference(parsed)
-	if g.resources[withoutFragment(resolved)] != g.root {
-		return nil, false
+	fragment := parsed.Fragment
+	if !strings.HasPrefix(ref, "#") {
+		resolved := g.root.base.ResolveReference(parsed)
+		if g.resources[withoutFragment(resolved)] != g.root {
+			return nil, false
+		}
+		fragment = resolved.Fragment
 	}
-	switch fragment := resolved.Fragment; {
+	switch {
 	case fragment == "":
 		return []string{}, true
 	case strings.HasPrefix(fragment, "/"):
@@ -451,7 +464,7 @@ func (g *graph) vertexOf(schema map[string]any) *vertex {
 // resource names a schema in another document, and local whether it names
 // one within the input schema.
 func (g *graph) external(ref string) (external, local bool) {
-	target, external := g.resolve(ref, g.root.base)
+	target, external := g.resolve(ref, g.root)
 	// Resolving may read an object no reference named yet.
 	g.linkAll()
 	return external, target != nil

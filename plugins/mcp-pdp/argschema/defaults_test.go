@@ -468,8 +468,8 @@ func TestTheRefusingSummaryNamesItsLimits(t *testing.T) {
 }
 
 // "required" beside a reference to another member's schema does not stop
-// that member's own defaults being filled, and a reference back to a schema
-// still being compiled shares the objects being built below its target.
+// that member's own defaults being filled, and a reference back to an
+// enclosing schema is checked.
 func TestRequiredBesideReferenceToAMember(t *testing.T) {
 	got, _, warnings := fill(t, `{"type": "object", "properties": {
 	  "own": {"type": "object", "properties": {"a": {"default": 1}}},
@@ -479,9 +479,8 @@ func TestRequiredBesideReferenceToAMember(t *testing.T) {
 	}
 	shape, _ := Compile([]byte(`{"type": "object", "properties": {
 	  "own": {"type": "object", "properties": {"x": {"type": "object", "properties": {"back": {"$ref": "#/properties/own"}}}}}}}`), false)
-	x := shape.root.properties["own"].properties["x"]
-	if x.properties["back"].target().properties["x"] != x {
-		t.Error("the reference back compiled again the object still being built")
+	if got := shape.Undeclared([]byte(`{"own": {"x": {"back": {"x": {"extra": 1}}}}}`)); !strings.Contains(got, `"extra"`) {
+		t.Errorf("the reference back to an enclosing schema is not checked: %q", got)
 	}
 }
 
@@ -489,6 +488,10 @@ func TestRequiredBesideReferenceToAMember(t *testing.T) {
 // object it names there, not to the input schema's own object, whose
 // defaults are still filled.
 func TestRequiredBesideRootReference(t *testing.T) {
+	got, _, _ := fill(t, `{"type": "object", "properties": {"a": {"default": 1}, "child": {"$ref": "#/$defs/R", "required": ["a"]}}, "$defs": {"R": {"$ref": "#"}}}`, `{}`)
+	if got != `{"a":1}` {
+		t.Errorf("through another reference: got %s", got)
+	}
 	const schema = `{"type": "object", "properties": {"a": {"default": 1}, "child": {"$ref": "#", "required": ["a"]}}}`
 	for call, want := range map[string]string{`{}`: `{"a":1}`, `{"child": {}}`: `{"child":{},"a":1}`, `{"child": {"child": {}}}`: `{"child":{"child":{}},"a":1}`} {
 		got, _, warnings := fill(t, schema, call)

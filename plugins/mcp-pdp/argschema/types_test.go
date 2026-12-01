@@ -725,3 +725,20 @@ func TestDefsByDialect(t *testing.T) {
 		}
 	}
 }
+
+// References that are only a fragment resolve within their resource without
+// writing out its URI, so many of them under a long identifier take work in
+// proportion to the schema.
+func TestFragmentReferencesAreLinear(t *testing.T) {
+	schema := func(n int) []byte {
+		var props []string
+		for i := range n {
+			props = append(props, `"p`+strconv.Itoa(i)+`": {"$ref": "#/$defs/D"}`)
+		}
+		return []byte(`{"$id": "https://example.com/` + strings.Repeat("x", 8*n) + `", "type": "object", "properties": {` + strings.Join(props, ", ") + `}, "$defs": {"D": {"type": "string"}}}`)
+	}
+	growth.Linear(t, 2000, func(n int) func() {
+		s := schema(n)
+		return func() { Compile(s, false) }
+	})
+}

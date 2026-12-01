@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -57,8 +57,7 @@ func (t types) readsString() bool {
 // "type", "const" and "enum", follows "$ref" within the schema, narrows by
 // each branch of "allOf", and widens to every branch of "anyOf" or "oneOf"
 // when the types of all of them are known. Other keywords can only narrow
-// what a schema allows, so leaving them out keeps the result a superset. A
-// schema that depends on another document anywhere allows typeExternal.
+// what a schema allows, so leaving them out keeps the result a superset.
 func (c *compiler) schemaTypes(raw any, depth int) types {
 	schema, ok := raw.(map[string]any)
 	if !ok || depth > maxDepth {
@@ -95,21 +94,17 @@ func (c *compiler) schemaTypes(raw any, depth int) types {
 		narrow(t)
 	}
 	if ref, ok := schema["$ref"].(string); ok {
-		if t := c.referenceTypes(ref, depth); t == typeExternal || c.refAlone {
+		t := c.referenceTypes(ref)
+		if c.refAlone {
 			// In an older dialect the other keywords do not apply, so the
 			// target alone decides.
 			return t
-		} else {
-			narrow(t)
 		}
+		narrow(t)
 	}
 	if branches, ok := schema["allOf"].([]any); ok {
 		for _, branch := range branches {
-			t := c.schemaTypes(branch, depth+1)
-			if t == typeExternal {
-				return t
-			}
-			narrow(t)
+			narrow(c.schemaTypes(branch, depth+1))
 		}
 	}
 	for _, keyword := range []string{"anyOf", "oneOf"} {
@@ -121,9 +116,6 @@ func (c *compiler) schemaTypes(raw any, depth int) types {
 		unknown := false
 		for _, branch := range branches {
 			t := c.schemaTypes(branch, depth+1)
-			if t == typeExternal {
-				return t
-			}
 			unknown = unknown || t == 0
 			union |= t
 		}
@@ -150,16 +142,18 @@ func refAlone(root map[string]any) bool {
 	if !ok {
 		return false
 	}
-	return !strings.Contains(dialect, "/draft/2020-12/") && !strings.Contains(dialect, "/draft/2019-09/")
+	switch strings.TrimSuffix(dialect, "#") {
+	case "https://json-schema.org/draft/2020-12/schema", "https://json-schema.org/draft/2019-09/schema":
+		return false
+	}
+	return true
 }
 
 // referenceTypes returns the types a reference's target allows. Each target
-// is read once; a reference reached again while its target is being read
-// loops, and allows types the gateway does not know.
-func (c *compiler) referenceTypes(ref string, depth int) types {
-	if c.external(ref) {
-		return typeExternal
-	}
+// is read once, with its own depth count, so the result does not depend on
+// where the target was first reached; a reference reached again while its
+// target is being read loops, and allows types the gateway does not know.
+func (c *compiler) referenceTypes(ref string) types {
 	tokens, ok := pointer(ref)
 	if !ok {
 		return 0
@@ -173,26 +167,104 @@ func (c *compiler) referenceTypes(ref string, depth int) types {
 	if !ok {
 		return 0
 	}
-	t := c.schemaTypes(target, depth+1)
+	t := c.schemaTypes(target, 0)
 	c.refTypes[key] = t
 	return t
 }
 
+// dependsOnExternal reports whether a member's schema holds, anywhere in it
+// or in the schemas it references within the input schema, a "$ref" to
+// another document, which the gateway does not fetch. Values listed by
+// "const", "enum", "default" and "examples" are data, not schemas, and are
+// not searched. Each reference target is searched once.
+func (c *compiler) dependsOnExternal(raw any, base *url.URL) bool {
+	switch v := raw.(type) {
+	case []any:
+		for _, item := range v {
+			if c.dependsOnExternal(item, base) {
+				return true
+			}
+		}
+	case map[string]any:
+		if id, ok := v["$id"].(string); ok {
+			// A nested schema resource resolves references against its own
+			// identifier.
+			base = resolveID(base, id)
+		}
+		if ref, ok := v["$ref"].(string); ok {
+			if c.external(ref, base) {
+				return true
+			}
+			if tokens, ok := pointer(ref); ok && base == c.base {
+				key := fmt.Sprintf("%q", tokens)
+				if found, seen := c.refExternal[key]; seen {
+					if found {
+						return true
+					}
+				} else {
+					// Recorded before searching, so a loop ends here.
+					c.refExternal[key] = false
+					target, ok := c.resolve(tokens)
+					found := ok && c.dependsOnExternal(target, c.base)
+					c.refExternal[key] = found
+					if found {
+						return true
+					}
+				}
+			}
+		}
+		for keyword, sub := range v {
+			switch keyword {
+			case "const", "enum", "default", "examples":
+				continue
+			}
+			if c.dependsOnExternal(sub, base) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // external reports whether a reference names a schema in another document:
-// it has a part before "#" that is not the input schema's own "$id". A
-// reference within the schema that the gateway does not follow, such as to
-// an anchor, is not external, and leaves the types unknown.
-func (c *compiler) external(ref string) bool {
+// resolved against the base URI of the schema holding it, as RFC 3986
+// resolves a relative reference, it names a document other than that
+// schema's own. Without a base, any reference with a part before "#" is
+// external. A reference within the schema that the gateway does not follow,
+// such as to an anchor, is not external, and leaves the types unknown.
+func (c *compiler) external(ref string, base *url.URL) bool {
 	document, _, _ := strings.Cut(ref, "#")
 	if document == "" {
 		return false
 	}
-	if id, ok := c.root["$id"].(string); ok {
-		if own, _, _ := strings.Cut(id, "#"); own == document {
-			return false
-		}
+	if base == nil {
+		return true
 	}
-	return true
+	target, err := url.Parse(ref)
+	if err != nil {
+		return true
+	}
+	resolved := base.ResolveReference(target)
+	resolved.Fragment, resolved.RawFragment = "", ""
+	own := *base
+	own.Fragment, own.RawFragment = "", ""
+	return resolved.String() != own.String()
+}
+
+// resolveID returns the base URI a schema's "$id" sets, resolved against
+// the enclosing base, or nil when it cannot be read as a URI.
+func resolveID(base *url.URL, id string) *url.URL {
+	parsed, err := url.Parse(id)
+	if err != nil {
+		return nil
+	}
+	if base != nil {
+		parsed = base.ResolveReference(parsed)
+	}
+	if !parsed.IsAbs() {
+		return nil
+	}
+	return parsed
 }
 
 // typeKeyword reads "type", a name or a list of names, and returns 0 when
@@ -222,7 +294,7 @@ func typeKeyword(raw any) types {
 // valueType returns the type of a value the schema holds, as "const" or
 // "enum" lists it.
 func valueType(v any) types {
-	switch n := v.(type) {
+	switch v.(type) {
 	case nil:
 		return typeNull
 	case bool:
@@ -230,10 +302,10 @@ func valueType(v any) types {
 	case string:
 		return typeString
 	case float64:
-		if n == math.Trunc(n) {
-			return typeInteger
-		}
-		return typeNumber
+		// The schema's numbers were decoded as float64, which can round a
+		// value with a fraction, such as 1.0000000000000001, to an integer,
+		// so every number allows both.
+		return typeNumber | typeInteger
 	case map[string]any:
 		return typeObject
 	case []any:
@@ -247,6 +319,19 @@ func valueType(v any) types {
 type Read struct {
 	// Path names the member, as a Warning names an object.
 	Path string
+	// More is set only on an entry that ends a list past maxReadPaths: it
+	// counts the members read that the list leaves out, so a call reading
+	// many members keeps only a few paths in memory.
+	More int
+}
+
+// maxReadPaths bounds the members a list of reads names.
+const maxReadPaths = 20
+
+// reads collects the members read, naming at most maxReadPaths of them.
+type reads struct {
+	list []Read
+	more int
 }
 
 // ReadStrings returns the arguments with each string sent for a member whose
@@ -270,15 +355,18 @@ func (s *Shape) ReadStrings(arguments json.RawMessage) (json.RawMessage, []Read,
 	}
 	var out bytes.Buffer
 	enc := jsontext.NewEncoder(&out)
-	var read []Read
+	var read reads
 	ok, err := readObject(s.root, arguments, "", enc, &out, &read)
 	if err != nil {
 		return arguments, nil, err
 	}
-	if !ok || len(read) == 0 {
+	if !ok || len(read.list) == 0 {
 		return arguments, nil, nil
 	}
-	return json.RawMessage(bytes.TrimRight(out.Bytes(), "\n")), read, nil
+	if read.more > 0 {
+		read.list = append(read.list, Read{More: read.more})
+	}
+	return json.RawMessage(bytes.TrimRight(out.Bytes(), "\n")), read.list, nil
 }
 
 // holdsText reports whether the object in sends a string for some member
@@ -322,7 +410,7 @@ func (o *object) holdsText(in []byte) bool {
 // readObject writes the object in, as ReadStrings reads it, to enc, and
 // reports false when in is not one valid JSON object, which is left as it
 // is. out is enc's buffer, whose size is bounded by maxFilledBytes.
-func readObject(root *object, in []byte, path string, enc *jsontext.Encoder, out *bytes.Buffer, read *[]Read) (bool, error) {
+func readObject(root *object, in []byte, path string, enc *jsontext.Encoder, out *bytes.Buffer, read *reads) (bool, error) {
 	type frame struct {
 		object *object
 		path   string
@@ -368,8 +456,15 @@ func readObject(root *object, in []byte, path string, enc *jsontext.Encoder, out
 		}
 		if t := top.object.types[name]; t.readsString() && value.Kind() == '"' {
 			if text, ok := jsonText(value, t); ok {
-				memberPath := schemaPath(top.path, name)
-				*read = append(*read, Read{Path: memberPath})
+				// Past the list's limit, members are only counted, and no
+				// path is built for them or the members read inside them.
+				memberPath := ""
+				if len(read.list) < maxReadPaths {
+					memberPath = schemaPath(top.path, name)
+					read.list = append(read.list, Read{Path: memberPath})
+				} else {
+					read.more++
+				}
 				if child != nil && text.Kind() == '{' {
 					ok, err := readObject(child, text, memberPath, enc, out, read)
 					if err != nil || !ok {

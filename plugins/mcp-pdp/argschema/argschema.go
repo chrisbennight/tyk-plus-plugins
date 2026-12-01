@@ -156,7 +156,10 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Kind: Open, Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, refTypes: map[string]types{}, refAlone: refAlone(root)}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, refTypes: map[string]types{}, refAlone: refAlone(root), refExternal: map[string]bool{}}
+	if id, ok := root["$id"].(string); ok {
+		c.base = resolveID(nil, id)
+	}
 	headerNames := map[string]bool{}
 	headers := headerTree(root, headerNames)
 	shape := &Shape{root: c.walk(root, "", "", headers, true), headers: headers, headerNames: slices.Sorted(maps.Keys(headerNames))}
@@ -233,6 +236,11 @@ type compiler struct {
 	// refAlone is set when the schema names a dialect older than JSON
 	// Schema 2019-09, in which keywords beside "$ref" are ignored.
 	refAlone bool
+	// base is the input schema's own URI, from its "$id", against which
+	// references resolve, or nil; refExternal holds, by reference target as
+	// refs keys them, whether the target depends on another document.
+	base        *url.URL
+	refExternal map[string]bool
 	// typed and reading are set as Shape's are.
 	typed, reading bool
 }
@@ -362,16 +370,19 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 		}
 		// A tool opted out of refusing undeclared arguments is neither type
 		// checked nor has strings read: its upstream reads its own way.
-		if t := c.schemaTypes(sub, 0); t != 0 && !c.forward {
-			if o.types == nil {
-				o.types = map[string]types{}
-			}
-			o.types[name] = t
-			c.typed = true
-			c.reading = c.reading || t.readsString()
-			if _, direct := sub["$ref"]; t == typeExternal && !direct {
-				// A direct reference is reported where it is followed.
+		if !c.forward {
+			t := c.schemaTypes(sub, 0)
+			if c.dependsOnExternal(sub, c.base) {
+				t = typeExternal
 				c.warn(Open, schemaPath(path, name), "the member depends on a schema in another document, which this gateway does not fetch, so a call that sends it is refused")
+			}
+			if t != 0 {
+				if o.types == nil {
+					o.types = map[string]types{}
+				}
+				o.types[name] = t
+				c.typed = true
+				c.reading = c.reading || t.readsString()
 			}
 		}
 		subPath, subAt := schemaPath(path, name), at+"/properties/"+escapeToken(name)
@@ -454,11 +465,12 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	}
 	tokens, ok := pointer(ref)
 	if !ok {
-		if c.external(ref) && !c.forward && path != "" {
-			c.warn(Open, path, "the reference %s is in another document, which this gateway does not fetch, so a call that sends it is refused", quote(ref))
-		} else {
-			c.warn(Open, path, "the reference %s is not within this schema, so the object is left open", quote(ref))
+		if c.external(ref, c.base) && !c.forward && path != "" {
+			// Every member depending on it refuses calls that send it, and
+			// says so itself.
+			return nil
 		}
+		c.warn(Open, path, "the reference %s is not within this schema, so the object is left open", quote(ref))
 		return nil
 	}
 	// Each token is quoted, so no two pointers share a key.

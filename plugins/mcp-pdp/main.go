@@ -164,9 +164,11 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 			// checks of types and undeclared members and the upstream all
 			// read the same call. A call reading or filling would make too
 			// large stays an invalid call. The Mcp-Param headers the client
-			// sent are checked against its arguments as read, before
-			// defaults are filled.
-			sent, reads, fillErr := state.ReadStrings(proxy, name, call.Arguments)
+			// sent are checked against the arguments it sent, before
+			// strings are read or defaults filled: a client sending an
+			// object as JSON text sends no header for a member inside it.
+			clientArguments := call.Arguments
+			sent, reads, fillErr := state.ReadStrings(proxy, name, clientArguments)
 			arguments, fills := sent, []argschema.Filled(nil)
 			if fillErr == nil {
 				arguments, fills, fillErr = state.FillDefaults(proxy, name, sent)
@@ -193,7 +195,7 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 					reason, rules = state.DecideFilled(who, proxy, oas.GetTykExtension().Upstream.URL, name, call.Arguments)
 				}
 				if reason == "permitted" && headerCall {
-					reason, paramHeaders, governed, tooLarge = paramHeadersFor(r, state, proxy, name, sent, call.Arguments, isNested)
+					reason, paramHeaders, governed, tooLarge = paramHeadersFor(r, state, proxy, name, clientArguments, call.Arguments, isNested)
 				}
 			}
 		}
@@ -336,11 +338,20 @@ func filledPaths(filled []argschema.Filled) []string {
 // readPaths names the members read from JSON strings for the log, as
 // filledPaths names those filled in.
 func readPaths(read []argschema.Read) []string {
-	paths := make([]string, len(read))
-	for i, r := range read {
-		paths[i] = r.Path
+	var paths []string
+	more := 0
+	for _, r := range read {
+		if r.More > 0 {
+			more += r.More
+			continue
+		}
+		paths = append(paths, r.Path)
 	}
-	return loggedPaths(paths)
+	logged := loggedPaths(paths)
+	if more > 0 {
+		logged = append(logged, fmt.Sprintf("and %d more", more))
+	}
+	return logged
 }
 
 // loggedPaths keeps at most maxLoggedFills paths, noting how many more there

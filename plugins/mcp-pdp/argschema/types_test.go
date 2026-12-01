@@ -1,6 +1,7 @@
 package argschema
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -78,8 +79,8 @@ func TestMistyped(t *testing.T) {
 		// "enum", "const" and "allOf" narrow the types; "nullable" widens them.
 		`{"mode": 1}`: `Argument "mode" must be a string, but the call sent an integer.`,
 		`{"limit": 10.0, "both": {}, "nullable": null}`: "",
-		`{"limit": "10"}`: `Argument "limit" must be an integer, but the call sent a string. A string is accepted here only when it holds the JSON text of one such value, with no repeated member names.`,
-		`{"both": "x"}`:   `Argument "both" must be an object, but the call sent a string. A string is accepted here only when it holds the JSON text of one such value, with no repeated member names.`,
+		`{"limit": "ten"}`: `Argument "limit" must be a number, but the call sent a string. A string is accepted here only when it holds the JSON text of one such value, with no repeated member names.`,
+		`{"both": "x"}`:    `Argument "both" must be an object, but the call sent a string. A string is accepted here only when it holds the JSON text of one such value, with no repeated member names.`,
 		`{"free": 1, "metadata": {"anything": [1]}}`: "",
 		`{"metadata": 1}`: `Argument "metadata" must be an object, but the call sent an integer.`,
 		`{"filter": {"depth": 2.5}, "count": [1], "query": 2}`: `Argument "filter"."depth" must be an integer, but the call sent a number with a fractional part. ` +
@@ -207,10 +208,10 @@ func TestUnknownTypesAreNotChecked(t *testing.T) {
 	}
 }
 
-// A member whose types depend on a schema in another document, which the
-// gateway does not fetch, refuses every value, as MCP asks of a schema with
-// a reference it cannot resolve; leaving it out is still allowed. The
-// reviewer is told, wherever the reference sits.
+// A member whose schema depends anywhere on a schema in another document,
+// which the gateway does not fetch, refuses every value, as MCP asks of a
+// schema with a reference it cannot resolve; leaving it out is still
+// allowed. The reviewer is told for each such member.
 func TestExternalReferencesRefuse(t *testing.T) {
 	shape, warnings := Compile([]byte(`{"type": "object", "properties": {
 	  "remote": {"$ref": "https://example.com/s.json"},
@@ -232,10 +233,12 @@ func TestExternalReferencesRefuse(t *testing.T) {
 			}
 		}
 	}
-	if got := shape.Mistyped([]byte(`{"nested": {"inner": 1}}`)); !strings.Contains(got, `"nested"."inner" depends on`) {
+	// A reference anywhere in an argument's schema refuses the whole
+	// argument, even a value leaving out the member that holds it.
+	if got := shape.Mistyped([]byte(`{"nested": {}}`)); !strings.Contains(got, `Argument "nested" depends on`) {
 		t.Errorf("nested: got %q", got)
 	}
-	if got := shape.Mistyped([]byte(`{"query": "q", "nested": {}}`)); got != "" {
+	if got := shape.Mistyped([]byte(`{"query": "q"}`)); got != "" {
 		t.Errorf("left out: got %q", got)
 	}
 	var refused []string
@@ -244,13 +247,45 @@ func TestExternalReferencesRefuse(t *testing.T) {
 			refused = append(refused, w.Path)
 		}
 	}
-	if want := "both #/$defs/Remote nested.inner relative remote union"; strings.Join(refused, " ") != want {
+	if want := "both chained nested nested.inner relative remote union"; strings.Join(refused, " ") != want {
 		t.Errorf("warnings name %q, want %q", refused, want)
 	}
 	// A tool opted out checks nothing, and is told the object is left open.
 	shape, warnings = Compile([]byte(`{"type": "object", "properties": {"remote": {"$ref": "https://example.com/s.json"}}}`), true)
 	if got := shape.Mistyped([]byte(`{"remote": 1}`)); got != "" || len(warnings) != 1 || !strings.Contains(warnings[0].Reason, "left open") {
 		t.Errorf("opted out: %q %v", got, warnings)
+	}
+}
+
+// A reference resolves against the schema's own "$id" as RFC 3986 resolves
+// it, so one naming the schema's own document is not external, and a
+// reference in any keyword, such as "then", "items" or "not", counts.
+func TestExternalReferencesResolve(t *testing.T) {
+	shape, _ := Compile([]byte(`{"$id": "https://example.com/tools/tool.json", "type": "object", "properties": {
+	  "own": {"$ref": "tool.json#/$defs/F"},
+	  "sibling": {"$ref": "other.json#/$defs/F"},
+	  "branch": {"type": "object", "if": {"required": ["a"]}, "then": {"$ref": "https://example.com/s.json"}},
+	  "list": {"type": "array", "items": {"$ref": "../s.json"}},
+	  "data": {"type": "object", "default": {"$ref": "https://example.com/s.json"}}},
+	  "$defs": {"F": {"type": "object"}}}`), false)
+	for args, want := range map[string]bool{
+		`{"own": {}}`: false, `{"data": {}}`: false,
+		`{"sibling": {}}`: true, `{"branch": {}}`: true, `{"list": []}`: true,
+	} {
+		if got := strings.Contains(shape.Mistyped([]byte(args)), "another document"); got != want {
+			t.Errorf("%s: refused %v, want %v", args, got, want)
+		}
+	}
+}
+
+// A reference reached first at the depth limit, through nested unions, is
+// still read in full where another member names it directly.
+func TestReferenceTypesIgnoreWhereFirstReached(t *testing.T) {
+	deep := strings.Repeat(`{"anyOf": [`, maxDepth) + `{"$ref": "#/$defs/N"}` + strings.Repeat(`]}`, maxDepth)
+	shape, _ := Compile([]byte(`{"type": "object", "properties": {"a": `+deep+`, "b": {"$ref": "#/$defs/N"}},
+	  "$defs": {"N": {"type": "integer"}}}`), false)
+	if got := shape.Mistyped([]byte(`{"b": "x"}`)); !strings.Contains(got, `"b" must be an integer`) {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -262,11 +297,13 @@ func TestRefSiblingsByDialect(t *testing.T) {
 	  "definitions": {"V": {"type": ["string", "null"]}}}`
 	for dialect, want := range map[string]string{
 		``: `Argument "v" must be a string, but the call sent null.`,
-		`"$schema": "https://json-schema.org/draft/2020-12/schema",`: `Argument "v" must be a string, but the call sent null.`,
-		`"$schema": "https://json-schema.org/draft/2019-09/schema",`: `Argument "v" must be a string, but the call sent null.`,
-		`"$schema": "http://json-schema.org/draft-07/schema#",`:      "",
-		`"$schema": "http://json-schema.org/draft-04/schema#",`:      "",
-		`"$schema": "https://example.com/own-dialect",`:              "",
+		`"$schema": "https://json-schema.org/draft/2020-12/schema",`:  `Argument "v" must be a string, but the call sent null.`,
+		`"$schema": "https://json-schema.org/draft/2019-09/schema",`:  `Argument "v" must be a string, but the call sent null.`,
+		`"$schema": "http://json-schema.org/draft-07/schema#",`:       "",
+		`"$schema": "http://json-schema.org/draft-04/schema#",`:       "",
+		`"$schema": "https://example.com/own-dialect",`:               "",
+		`"$schema": "https://example.com/draft/2020-12/custom",`:      "",
+		`"$schema": "https://json-schema.org/draft/2020-12/schema#",`: `Argument "v" must be a string, but the call sent null.`,
 	} {
 		shape, _ := Compile([]byte(`{`+dialect+body), false)
 		if got := shape.Mistyped([]byte(`{"v": null}`)); got != want {
@@ -316,11 +353,20 @@ func TestTypeChecksAreBounded(t *testing.T) {
 	growth.Linear(t, depth/4, func(depth int) func() {
 		args := nested(depth)
 		return func() {
-			if _, read, err := shape.ReadStrings(args); err != nil || len(read) != depth {
-				t.Fatalf("read %d of %d: %v", len(read), depth, err)
+			if _, read, err := shape.ReadStrings(args); err != nil || readCount(read) != depth || len(read) > maxReadPaths+1 {
+				t.Fatalf("read %d of %d in %d entries: %v", readCount(read), depth, len(read), err)
 			}
 		}
 	})
+}
+
+// readCount returns how many members a list of reads stands for.
+func readCount(read []Read) int {
+	n := 0
+	for _, r := range read {
+		n += max(r.More, 1)
+	}
+	return n
 }
 
 // Reading text held in text reads each string once: a call whose one
@@ -332,12 +378,12 @@ func TestNestedTextIsBounded(t *testing.T) {
 	call := func(n int) []byte {
 		var members []string
 		for i := range n {
-			members = append(members, `"k`+strings.Repeat("x", i%7)+string(rune('a'+i%26))+`": "{\"a\": [1, 2]}"`)
+			members = append(members, `"k`+strconv.Itoa(i)+`": "{\"a\": [1, 2]}"`)
 		}
-		quoted, _ := jsontext.AppendQuote(nil, `{"o": "{\"b\": 1}", `+strings.Join(members[:1], ", ")+`}`)
-		return []byte(`{"m": ` + string(quoted) + `, "pad": "` + strings.Repeat("y", 64*n) + `"}`)
+		quoted, _ := jsontext.AppendQuote(nil, `{"o": "{\"b\": 1}", `+strings.Join(members, ", ")+`}`)
+		return []byte(`{"m": ` + string(quoted) + `}`)
 	}
-	if got, read, err := shape.ReadStrings(call(3)); err != nil || len(read) != 2 || !strings.Contains(string(got), `"o":{"b":1}`) {
+	if got, read, err := shape.ReadStrings(call(3)); err != nil || len(read) != 2 || !strings.Contains(string(got), `"o":{"b":1}`) || !strings.Contains(string(got), `"k2":"{\"a\": [1, 2]}"`) {
 		t.Fatalf("got %s %v %v", got, read, err)
 	}
 	growth.Linear(t, 2000, func(n int) func() {

@@ -394,8 +394,18 @@ func (c *compiler) compile(schema map[string]any, path, at string, headers *head
 		return nil
 	}
 	o := &object{properties: map[string]*object{}, accepted: slices.Sorted(maps.Keys(properties))}
-	c.building[identity(schema)] = o
-	defer delete(c.building, identity(schema))
+	// A reference target compiled inside its own compile restores the
+	// outer compile's entry when it is done.
+	key := identity(schema)
+	outer, nested := c.building[key]
+	c.building[key] = o
+	defer func() {
+		if nested {
+			c.building[key] = outer
+		} else {
+			delete(c.building, key)
+		}
+	}()
 	switch additional := schema["additionalProperties"]; additional {
 	case false:
 		o.closed = true

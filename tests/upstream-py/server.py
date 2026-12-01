@@ -8,7 +8,7 @@ import json
 from typing import Annotated
 
 import uvicorn
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -46,6 +46,53 @@ def locate(
 ) -> str:
     """An annotated argument whose default the gateway's rules refuse."""
     return echo(count=count, region=region)
+
+
+class Filter(BaseModel):
+    path: str
+
+
+class Page(BaseModel):
+    page_id: str
+
+
+class Database(BaseModel):
+    database_id: str
+
+
+@mcp.tool()
+def find(
+    filter: Filter,
+    target: Page | Database | None = None,
+    paths: str | list[str] | None = None,
+) -> str:
+    """Arguments some clients send as JSON strings: a model, which the schema
+    places under $defs, and an optional union of models.
+
+    The SDK would parse an object sent as a string itself, keeping the last
+    copy of a repeated member, so the echo shows whether the gateway read it
+    first. paths allows a string as well as a list, so the gateway forwards
+    a string as sent, and the SDK still parses one holding a JSON list.
+    """
+    received: dict[str, object] = {"filter": filter.model_dump()}
+    if target is not None:
+        received["target"] = target.model_dump()
+    if paths is not None:
+        received["paths"] = paths
+    return echo(**received)
+
+
+class Item(BaseModel):
+    item_id: int
+    limit: int
+
+
+@mcp.tool()
+def item(target: Item) -> str:
+    """A model holding integers, which a client may send as strings inside
+    it; the schema places the model under $defs.
+    """
+    return echo(target=target.model_dump())
 
 
 if __name__ == "__main__":

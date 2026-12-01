@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/textproto"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -106,6 +107,8 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	// headers when governed is set.
 	var forwarded []byte
 	var filled []argschema.Filled
+	// read lists the members read from JSON strings as the values they hold.
+	var read []argschema.Read
 	var paramHeaders []argschema.Header
 	governed := false
 	// tooLarge tells the caller which Mcp-Param header is too long to send.
@@ -155,15 +158,22 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		reason = "invalid_call"
 		proxy := oas.GetTykExtension().Info.ID
 		if validBody && call.Method == "tools/call" && call.Name == name {
-			sent := call.Arguments
-			// The defaults of the tool's approved definition are filled in
-			// first, so the decision, the check for undeclared members and
-			// the upstream all read the same call. A call filling would make
-			// too large stays an invalid call.
-			arguments, fills, fillErr := state.FillDefaults(proxy, name, call.Arguments)
+			// JSON strings sent where the tool's approved definition does
+			// not allow a string are read first, as the client meant them,
+			// and then its defaults are filled in, so the decision, the
+			// checks of types and undeclared members and the upstream all
+			// read the same call. A call reading or filling would make too
+			// large stays an invalid call. The Mcp-Param headers the client
+			// sent are checked against its arguments as read, before
+			// defaults are filled.
+			sent, reads, fillErr := state.ReadStrings(proxy, name, call.Arguments)
+			arguments, fills := sent, []argschema.Filled(nil)
+			if fillErr == nil {
+				arguments, fills, fillErr = state.FillDefaults(proxy, name, sent)
+			}
 			body := req.body
 			var encodeErr error
-			if fillErr == nil && len(fills) > 0 {
+			if fillErr == nil && (len(fills) > 0 || len(reads) > 0) {
 				body, encodeErr = toolcall.WithArguments(req.body, arguments)
 			}
 			// The upstream receives every level of the call, so names an
@@ -177,7 +187,7 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 				reason = "ambiguous_call"
 			case encodeErr != nil:
 			default:
-				call.Arguments, filled = arguments, fills
+				call.Arguments, filled, read = arguments, fills, reads
 				reason = driftReason(state, proxy, name)
 				if reason == "" {
 					reason, rules = state.DecideFilled(who, proxy, oas.GetTykExtension().Upstream.URL, name, call.Arguments)
@@ -195,6 +205,9 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 	if len(filled) > 0 {
 		attrs = append(attrs, "filled", filledPaths(filled))
 	}
+	if len(read) > 0 {
+		attrs = append(attrs, "read_from_strings", readPaths(read))
+	}
 	slog.Info("Cedar authorization", attrs...)
 	if reason == "header_mismatch" {
 		// MCP 2026-07-28 answers a header that does not match the body with
@@ -210,6 +223,14 @@ func Authorize(w http.ResponseWriter, r *http.Request) {
 		// called.
 		writeResult(w, req.id, map[string]any{"isError": true, "content": []map[string]any{
 			{"type": "text", "text": tooLarge}}})
+		return
+	}
+	if reason == "mistyped_argument" {
+		// An input validation error too (SEP-1303): the model is told which
+		// members have a type the tool does not allow, and can correct the
+		// call. The upstream is not called.
+		writeResult(w, req.id, map[string]any{"isError": true, "content": []map[string]any{
+			{"type": "text", "text": state.MistypedArguments(oas.GetTykExtension().Info.ID, name, call.Arguments)}}})
 		return
 	}
 	if reason == "undeclared_argument" {
@@ -305,12 +326,29 @@ const maxLoggedFills = 20
 // filledPaths names the filled-in members for the log, at most
 // maxLoggedFills of them.
 func filledPaths(filled []argschema.Filled) []string {
-	paths := make([]string, 0, min(len(filled), maxLoggedFills)+1)
-	for _, f := range filled[:min(len(filled), maxLoggedFills)] {
-		paths = append(paths, f.Path)
+	paths := make([]string, len(filled))
+	for i, f := range filled {
+		paths[i] = f.Path
 	}
-	if len(filled) > maxLoggedFills {
-		paths = append(paths, fmt.Sprintf("and %d more", len(filled)-maxLoggedFills))
+	return loggedPaths(paths)
+}
+
+// readPaths names the members read from JSON strings for the log, as
+// filledPaths names those filled in.
+func readPaths(read []argschema.Read) []string {
+	paths := make([]string, len(read))
+	for i, r := range read {
+		paths[i] = r.Path
+	}
+	return loggedPaths(paths)
+}
+
+// loggedPaths keeps at most maxLoggedFills paths, noting how many more there
+// were.
+func loggedPaths(all []string) []string {
+	paths := slices.Clone(all[:min(len(all), maxLoggedFills)])
+	if len(all) > maxLoggedFills {
+		paths = append(paths, fmt.Sprintf("and %d more", len(all)-maxLoggedFills))
 	}
 	return paths
 }

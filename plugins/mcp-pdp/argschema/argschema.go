@@ -1,6 +1,8 @@
 // Package argschema reads a tool's input schema to find the arguments the
 // tool declares, so the gateway can refuse a call carrying members the tool
-// does not declare.
+// does not declare, check the JSON type of each member whose schema declares
+// one, and read JSON strings sent where the schema does not allow a string;
+// see types.go.
 //
 // An object schema that declares properties is treated as closed, at every
 // level reachable from the root through a chain of "properties" keys, even
@@ -55,6 +57,10 @@ type Shape struct {
 	// order.
 	headers     *headerNode
 	headerNames []string
+	// typed is set when some member the gateway checks has types it
+	// checks, and reading when some member reads a string as JSON text; see
+	// Mistyped and ReadStrings.
+	typed, reading bool
 }
 
 // object is one object of a tool's arguments that declares properties.
@@ -72,6 +78,10 @@ type object struct {
 	// defaults lists, in name order, the defaults filled in when the call
 	// leaves out the member.
 	defaults []defaultValue
+	// types holds the JSON types each declared member's schema allows, for
+	// the members whose types the gateway knows. It is empty for a tool
+	// opted out of refusing undeclared arguments.
+	types map[string]types
 }
 
 // target returns the object a reference's object stands for.
@@ -146,12 +156,13 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Kind: Open, Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}}
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, refTypes: map[string]types{}, refAlone: refAlone(root)}
 	headerNames := map[string]bool{}
 	headers := headerTree(root, headerNames)
 	shape := &Shape{root: c.walk(root, "", "", headers, true), headers: headers, headerNames: slices.Sorted(maps.Keys(headerNames))}
 	c.shortenLinks()
 	shape.filling = c.checkDefaults(inputSchema)
+	shape.typed, shape.reading = c.typed, c.reading
 	if n := c.dropped[Open]; n > 0 {
 		c.warnings = append(c.warnings, Warning{Kind: Open, Reason: fmt.Sprintf("%d more parts of the schema are left open", n), More: n})
 	}
@@ -216,6 +227,14 @@ type compiler struct {
 	// in the object the reference names, wherever that object is used: the
 	// object is shared by every reference to it.
 	requiredBeside []requiredReference
+	// refTypes holds the types each reference target allows, keyed as refs
+	// is, so each target's types are read once.
+	refTypes map[string]types
+	// refAlone is set when the schema names a dialect older than JSON
+	// Schema 2019-09, in which keywords beside "$ref" are ignored.
+	refAlone bool
+	// typed and reading are set as Shape's are.
+	typed, reading bool
 }
 
 // shortenLinks points every reference's object straight at the object it
@@ -341,6 +360,20 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 			o.properties[name] = nil
 			continue
 		}
+		// A tool opted out of refusing undeclared arguments is neither type
+		// checked nor has strings read: its upstream reads its own way.
+		if t := c.schemaTypes(sub, 0); t != 0 && !c.forward {
+			if o.types == nil {
+				o.types = map[string]types{}
+			}
+			o.types[name] = t
+			c.typed = true
+			c.reading = c.reading || t.readsString()
+			if _, direct := sub["$ref"]; t == typeExternal && !direct {
+				// A direct reference is reported where it is followed.
+				c.warn(Open, schemaPath(path, name), "the member depends on a schema in another document, which this gateway does not fetch, so a call that sends it is refused")
+			}
+		}
 		subPath, subAt := schemaPath(path, name), at+"/properties/"+escapeToken(name)
 		o.properties[name] = c.walk(sub, subPath, subAt, headers.child(name), false)
 		if required[name] {
@@ -421,7 +454,11 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	}
 	tokens, ok := pointer(ref)
 	if !ok {
-		c.warn(Open, path, "the reference %s is not within this schema, so the object is left open", quote(ref))
+		if c.external(ref) && !c.forward && path != "" {
+			c.warn(Open, path, "the reference %s is in another document, which this gateway does not fetch, so a call that sends it is refused", quote(ref))
+		} else {
+			c.warn(Open, path, "the reference %s is not within this schema, so the object is left open", quote(ref))
+		}
 		return nil
 	}
 	// Each token is quoted, so no two pointers share a key.

@@ -43,7 +43,7 @@ func sdkSuite() {
 		// Only the TypeScript server has strict, so a job wired to the other
 		// server fails here rather than reporting its coverage.
 		check((catalog["strict"] != nil) == typescript, "%s: %s lists %v", version, os.Getenv("UPSTREAM_TARGET"), catalog)
-		names := []string{"plain", "fill", "locate"}
+		names := []string{"plain", "fill", "locate", "find", "item"}
 		if typescript {
 			names = append(names, "strict", "loose")
 		}
@@ -110,6 +110,38 @@ func sdkSuite() {
 			headerRefusedBy(c, operator, "locate", args("count", 1, "region", "eu"), nil)
 		}
 		sdkEcho(c, operator, "locate", args("count", 1, "region", "eu"), region, args("count", 1, "region", "eu"))
+		// A value sent as JSON text, as some clients send it, reaches the
+		// server as the value, an object through a reference and through a
+		// union of objects alike, and an integer at the top level or inside
+		// an object, as Claude Desktop's bridge sent one; text holding a
+		// repeated member or an undeclared one is refused before the server,
+		// which would otherwise read it its own way. Text that holds no value
+		// of an allowed type, and a value of another type, are refused too.
+		filter := args("path", "a.txt")
+		sdkEcho(c, operator, "find", args("filter", `{"path": "a.txt"}`), nil, args("filter", filter))
+		sdkEcho(c, operator, "find", args("filter", filter, "target", `{"database_id": "d"}`), nil,
+			args("filter", filter, "target", args("database_id", "d")))
+		sdkEcho(c, operator, "item", args("target", args("item_id", "33554433", "limit", 5)), nil,
+			args("target", args("item_id", 33554433, "limit", 5)))
+		sdkEcho(c, operator, "locate", args("count", "1", "region", "eu"), region, args("count", 1, "region", "eu"))
+		sdkRefusedWith(c, operator, "item", args("target", args("item_id", "0x10", "limit", 5)),
+			`Argument "target"."item_id" must be an integer, but the call sent a string. A string is accepted here only when it holds the JSON text of one such value, with no repeated member names.`)
+		sdkRefusedWith(c, operator, "find", args("filter", `{"path": "a.txt", "path": "credentials.txt"}`),
+			`Argument "filter" must be an object, but the call sent a string. A string is accepted here only when it holds the JSON text of one such value, with no repeated member names.`)
+		sdkRefusedWith(c, operator, "find", args("filter", `{"path": "a.txt", "extra": 1}`),
+			`Arguments the tool does not declare in "filter": "extra". Arguments it accepts in "filter": "path".`)
+		sdkRefusedWith(c, operator, "plain", args("text", 1), `Argument "text" must be a string, but the call sent an integer.`)
+		// Where the schema allows a string as well as a list, the gateway
+		// forwards a string as sent, and rules see it as text. The Python SDK
+		// still parses one holding a JSON list, so the server acts on a list
+		// the rules never saw: the limit the policy guide describes under
+		// argument types. The TypeScript SDK keeps the string.
+		listText := `["a.txt", "credentials.txt"]`
+		var paths any = listText
+		if !typescript {
+			paths = []any{"a.txt", "credentials.txt"}
+		}
+		sdkEcho(c, operator, "find", args("filter", filter, "paths", listText), nil, args("filter", filter, "paths", paths))
 		if typescript {
 			// A schema refusing undeclared members is refused before the
 			// server, even for a tool opted out; one passing them through is
@@ -170,6 +202,12 @@ func sdkEchoWith(c *conn, cred credential, name string, arguments, extras map[st
 // sdkRefused checks that a call carrying an undeclared member gets the
 // gateway's own tool result naming it, not the server's.
 func sdkRefused(c *conn, cred credential, name string, arguments map[string]any) {
+	sdkRefusedWith(c, cred, name, arguments, `Arguments the tool does not declare: "extra". Arguments it accepts: "text".`)
+}
+
+// sdkRefusedWith checks that a call gets the gateway's own tool result with
+// the text given, not the server's.
+func sdkRefusedWith(c *conn, cred credential, name string, arguments map[string]any, want string) {
 	r := c.rpc(cred, "tools/call", map[string]any{"name": name, "arguments": arguments})
 	var result struct {
 		IsError bool `json:"isError"`
@@ -179,7 +217,6 @@ func sdkRefused(c *conn, cred credential, name string, arguments map[string]any)
 	}
 	check(r.Status == http.StatusOK && json.Unmarshal(r.Result, &result) == nil && result.IsError && len(result.Content) == 1,
 		"%s %v: expected the gateway's refusal, got %v", name, arguments, r)
-	want := `Arguments the tool does not declare: "extra". Arguments it accepts: "text".`
 	check(result.Content[0].Text == want, "%s: refusal %q, want %q", name, result.Content[0].Text, want)
 }
 

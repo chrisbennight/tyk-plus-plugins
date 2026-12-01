@@ -151,31 +151,69 @@ func ambiguousNames(args map[string]json.RawMessage, declared map[string]string)
 	return false
 }
 
-// Decide decides a call to an upstream tool, with the defaults of the tool's
-// approved definition filled in first, as FillDefaults does, so the rules
-// read the call the upstream receives. A call Cedar permits is refused with
-// "undeclared_argument" when it carries members the tool's approved
-// definition does not declare, in an object the gateway closes; see
-// UndeclaredArguments. A call that filling would make too large is refused
-// with "invalid_call".
+// Decide decides a call to an upstream tool, with JSON strings read as
+// ReadStrings reads them and then the defaults of the tool's approved
+// definition filled in, as FillDefaults does, so the rules read the call the
+// upstream receives. A call Cedar permits is refused with
+// "mistyped_argument" when a member's JSON type is one its schema does not
+// allow, see MistypedArguments, and then with "undeclared_argument" when it
+// carries members the tool's approved definition does not declare, in an
+// object the gateway closes; see UndeclaredArguments. A call that reading
+// or filling would make too large is refused with "invalid_call".
 func (s *Snapshot) Decide(who Caller, proxy, upstream, name string, args json.RawMessage) (string, []string) {
-	args, _, err := s.FillDefaults(proxy, name, args)
+	args, _, err := s.ReadStrings(proxy, name, args)
+	if err != nil {
+		return "invalid_call", nil
+	}
+	args, _, err = s.FillDefaults(proxy, name, args)
 	if err != nil {
 		return "invalid_call", nil
 	}
 	return s.DecideFilled(who, proxy, upstream, name, args)
 }
 
-// DecideFilled decides a call as Decide does, on arguments FillDefaults has
-// already filled in. Filling is not repeated: a second fill would reach
-// into objects the first one added, so the call decided would differ from
-// the one forwarded.
+// DecideFilled decides a call as Decide does, on arguments ReadStrings has
+// read and FillDefaults has filled in. Neither is repeated: a second fill
+// would reach into objects the first one added, so the call decided would
+// differ from the one forwarded. Types and undeclared members are checked
+// only once the rules permit the call, so a caller they refuse learns
+// nothing about the tool's schema.
 func (s *Snapshot) DecideFilled(who Caller, proxy, upstream, name string, args json.RawMessage) (string, []string) {
 	reason, ids := s.decideRules(who, proxy, upstream, name, args)
-	if reason == "permitted" && s.UndeclaredArguments(proxy, name, args) != "" {
+	if reason != "permitted" {
+		return reason, ids
+	}
+	if s.MistypedArguments(proxy, name, args) != "" {
+		return "mistyped_argument", ids
+	}
+	if s.UndeclaredArguments(proxy, name, args) != "" {
 		return "undeclared_argument", ids
 	}
 	return reason, ids
+}
+
+// ReadStrings returns a call's arguments with each JSON string sent where
+// the tool's approved definition does not allow a string replaced by the
+// value its text holds, and the members read; see
+// argschema.Shape.ReadStrings. A tool without an approved definition, or
+// one opted out with undeclaredArguments, has nothing read.
+func (s *Snapshot) ReadStrings(proxy, name string, args json.RawMessage) (json.RawMessage, []argschema.Read, error) {
+	t := s.tools[proxy].Tools[name]
+	if t == nil || t.shape == nil {
+		return args, nil, nil
+	}
+	return t.shape.ReadStrings(args)
+}
+
+// MistypedArguments returns the message refusing a call's members whose JSON
+// type the tool's approved definition does not allow, or "" when there are
+// none or the tool has no approved definition.
+func (s *Snapshot) MistypedArguments(proxy, name string, args json.RawMessage) string {
+	t := s.tools[proxy].Tools[name]
+	if t == nil || t.shape == nil {
+		return ""
+	}
+	return t.shape.Mistyped(args)
 }
 
 // FillDefaults returns a call's arguments with the defaults of the tool's

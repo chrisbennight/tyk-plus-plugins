@@ -45,6 +45,9 @@ func TestShapesMeasureTheIntendedPath(t *testing.T) {
 		if msg := shape.Undeclared(filled); msg != "" {
 			t.Errorf("%s: undeclared: %s", s.name, msg)
 		}
+		if msg := shape.Mistyped(filled); msg != "" {
+			t.Errorf("%s: mistyped: %s", s.name, msg)
+		}
 		t.Logf("%-17s schema %6d B, call %4d B, filled call %5d B, %2d defaults filled", s.name, len(s.schema), len(s.call), len(filled), len(added))
 	}
 	for _, s := range sweep() {
@@ -101,6 +104,39 @@ func BenchmarkUndeclared(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				shape.Undeclared(filled)
+			}
+		})
+	}
+}
+
+// BenchmarkMistyped measures checking a filled call's argument types, which
+// every permitted call to a tool with an approved definition pays.
+func BenchmarkMistyped(b *testing.B) {
+	for _, s := range append(realistic(), sweep()...) {
+		shape, _ := argschema.Compile(s.schema, false)
+		filled, _, err := shape.Fill(s.call)
+		if err != nil {
+			filled = s.call
+		}
+		b.Run(s.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				shape.Mistyped(filled)
+			}
+		})
+	}
+}
+
+// BenchmarkReadStrings measures looking for JSON strings to read in a call
+// that sends none, as well-behaved clients do, which every permitted call to
+// a tool with a member that reads strings pays.
+func BenchmarkReadStrings(b *testing.B) {
+	for _, s := range append(realistic(), sweep()...) {
+		shape, _ := argschema.Compile(s.schema, false)
+		b.Run(s.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				shape.ReadStrings(s.call)
 			}
 		})
 	}

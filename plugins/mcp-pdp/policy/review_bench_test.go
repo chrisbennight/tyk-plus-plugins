@@ -14,8 +14,10 @@ func benchDefinitions() map[string][]byte {
 	  "query": {"type": "string"}, "limit": {"type": "integer", "default": 20}, "state": {"enum": ["open", "closed"]},
 	  "options": {"type": "object", "properties": {"sort": {"type": "string"}, "order": {"type": "string"}}}}, "required": ["query"]}}`
 	var members []string
-	for i := 0; len(strings.Join(members, ",")) < 250<<10; i++ {
-		members = append(members, `"m`+strconv.Itoa(i)+`": {"type": "string", "description": "a member of a wide schema"}`)
+	for i, size := 0, 0; size < 250<<10; i++ {
+		member := `"m` + strconv.Itoa(i) + `": {"type": "string", "description": "a member of a wide schema"}`
+		members = append(members, member)
+		size += len(member) + 1
 	}
 	wide := `{"name": "wide", "inputSchema": {"type": "object", "properties": {` + strings.Join(members, ",") + `}}}`
 	return map[string][]byte{"typical": []byte(typical), "wide-250KiB": []byte(wide)}

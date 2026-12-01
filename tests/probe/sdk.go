@@ -187,7 +187,7 @@ func sdkServerRefused(c *conn, cred credential, name string, arguments map[strin
 	}
 	byServer := r.Status == http.StatusOK && r.Error != nil && r.Error.Code == -32602
 	if r.Error == nil {
-		byServer = json.Unmarshal(r.Result, &result) == nil && result.IsError && len(result.Content) > 0 &&
+		byServer = r.Status == http.StatusOK && json.Unmarshal(r.Result, &result) == nil && result.IsError && len(result.Content) > 0 &&
 			strings.Contains(strings.ToLower(result.Content[0].Text), "validation error")
 	}
 	check(r.Status != http.StatusForbidden && byServer, "%s %v: expected the server's own refusal, got %v", name, arguments, r)

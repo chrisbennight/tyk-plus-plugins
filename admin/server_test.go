@@ -44,6 +44,7 @@ type dashboard struct {
 	cfg     config
 	handler http.Handler
 	auth    *auth
+	server  *server
 }
 
 func newDashboard(t *testing.T) *dashboard {
@@ -63,7 +64,8 @@ func newDashboard(t *testing.T) *dashboard {
 	}
 	public, _ := url.Parse("https://gateway.example/extensions/admin")
 	a := newAuth(cfg, public)
-	return &dashboard{t: t, cfg: cfg, auth: a, handler: newServer(cfg, a).routes()}
+	s := newServer(cfg, a)
+	return &dashboard{t: t, cfg: cfg, auth: a, server: s, handler: s.routes()}
 }
 
 // queue writes a review entry and a declaration as a gateway does.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -263,5 +264,52 @@ func TestSetCacheReleasesEvictedSets(t *testing.T) {
 	}
 	if len(c.sets) != cachedSets {
 		t.Fatalf("keeps %d sets", len(c.sets))
+	}
+}
+
+// Approvals made against sets that are no longer active are refused before
+// their sets are loaded, so they do not push the active set out of the
+// cache and make the next page view compile it again.
+func TestStaleApprovalsKeepTheActiveSetCached(t *testing.T) {
+	d := newDashboard(t)
+	fp := d.queue("change", changedChange)
+	cookie, csrf := d.signIn(reviewer)
+	var old []string
+	for _, label := range []string{"second", "third"} {
+		old = append(old, active(t, d.cfg.store))
+		source := t.TempDir()
+		_, contents, err := policy.ReadSet(d.cfg.store, active(t, d.cfg.store))
+		if err != nil {
+			t.Fatal(err)
+		}
+		contents["rules.cedar"] = []byte("permit (principal, action, resource);\n// " + label + "\n")
+		for name, data := range contents {
+			if err := os.WriteFile(filepath.Join(source, name), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := policy.Promote(d.cfg.store, source, label, time.Now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current := active(t, d.cfg.store)
+	counts := &loadCounts{counts: map[string]int{}}
+	load := d.server.sets.loadSet
+	d.server.sets.loadSet = func(root, set string) (*policy.Snapshot, policy.Manifest, error) {
+		counts.mu.Lock()
+		counts.counts[set]++
+		counts.mu.Unlock()
+		return load(root, set)
+	}
+	body(t, d.get("/", cookie))
+	for _, base := range old {
+		res := d.post("/decide", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "tool": {"change"}, "fingerprint": {fp}, "base": {base}, "action": {"approve"}})
+		if !strings.HasSuffix(res.Header.Get("Location"), "done=stale") {
+			t.Fatalf("an approval against %s: %d %s", base, res.StatusCode, res.Header.Get("Location"))
+		}
+	}
+	body(t, d.get("/", cookie))
+	if counts.of(current) != 1 || counts.of(old[0]) != 0 || counts.of(old[1]) != 0 {
+		t.Fatalf("loads: %v", counts.counts)
 	}
 }

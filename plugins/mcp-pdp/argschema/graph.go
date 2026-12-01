@@ -157,9 +157,11 @@ func (d dialect) defines(keyword string) bool {
 }
 
 // placeholderBase stands for the input schema's URI when it has no "$id".
-// A relative reference to another document resolves against it to a
-// document the input schema does not hold, as it should; the name is in a
-// domain reserved never to exist (RFC 2606).
+// A relative reference resolves against it to a document the input schema
+// does not hold, as it should, even one naming the placeholder itself, which
+// is never recorded as a document; the name is in a domain reserved never to
+// exist (RFC 2606). References that are only a fragment stay in the input
+// schema without it.
 var placeholderBase, _ = url.Parse("https://input-schema.invalid/schema.json")
 
 // newGraph reads every schema of the input schema, then resolves each one's
@@ -218,7 +220,10 @@ func (g *graph) index(schema map[string]any, enclosing *vertex, base *url.URL, d
 	}
 	if starts {
 		v.resource, v.base, v.dialect = v, base, d
-		if document := withoutFragment(base); g.resources[document] == nil {
+		// The placeholder for an input schema without an identifier names
+		// nothing a reference can write, so a relative reference that
+		// happens to resolve to it is to another document.
+		if document := withoutFragment(base); g.resources[document] == nil && base != placeholderBase {
 			g.resources[document] = v
 		}
 	}

@@ -537,3 +537,12 @@ func TestLegacyIDStartsAResource(t *testing.T) {
 		t.Errorf("warnings %v", warnings)
 	}
 }
+
+// A reference to the whole schema, compiled before another member, does not
+// hide that member's warnings.
+func TestRootReferenceKeepsWarnings(t *testing.T) {
+	_, warnings := Compile([]byte(`{"type": "object", "properties": {"a": {"$ref": "#"}, "b": {"type": "object", "anyOf": [{}], "properties": {"k": {}}}}}`), false)
+	if len(warnings) != 1 || !strings.HasPrefix(warnings[0].String(), `b: "anyOf"`) {
+		t.Errorf("warnings %v", warnings)
+	}
+}

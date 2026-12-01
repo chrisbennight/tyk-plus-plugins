@@ -319,7 +319,11 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 	}
 	depth, cuts := c.depth, c.cuts
 	o := c.compile(schema, path, at, headers, root)
-	c.compiled[key] = compiled{object: o, depth: depth, cut: c.cuts != cuts}
+	// A quiet copy records no warnings, so what it compiles is not shared:
+	// the main walk compiles those places itself and warns about them.
+	if c.quiet == 0 {
+		c.compiled[key] = compiled{object: o, depth: depth, cut: c.cuts != cuts}
+	}
 	return o
 }
 

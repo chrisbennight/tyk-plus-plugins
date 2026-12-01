@@ -742,3 +742,14 @@ func TestFragmentReferencesAreLinear(t *testing.T) {
 		return func() { Compile(s, false) }
 	})
 }
+
+// A schema without an identifier is not named by any relative reference,
+// even one resolving to the address the gateway uses for it internally.
+func TestRelativeReferencesFromAnAnonymousSchema(t *testing.T) {
+	for _, ref := range []string{"schema.json", "https://input-schema.invalid/schema.json", "schema.json#/properties/q"} {
+		shape, _ := Compile([]byte(`{"type": "object", "properties": {"q": {"type": "string"}, "v": {"$ref": "`+ref+`"}}}`), false)
+		if got := shape.Mistyped([]byte(`{"v": {}}`)); !strings.Contains(got, "another document") {
+			t.Errorf("%s: got %q", ref, got)
+		}
+	}
+}

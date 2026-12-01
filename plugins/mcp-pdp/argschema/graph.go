@@ -1,0 +1,495 @@
+package argschema
+
+import (
+	"maps"
+	"net/url"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// graph is an input schema read once as a graph. Each schema in it is a
+// vertex, with edges to the subschemas that apply to the same value or its
+// parts and to the targets of its references, resolved against the base URI
+// of the schema resource holding them. The types a member allows, and
+// whether it depends on a schema in another document, are read from this
+// graph, each vertex once, however many references reach it.
+//
+// A vertex is found by the decoded object it reads, not by its JSON Pointer,
+// so a deep schema does not hold pointers whose total length grows with the
+// square of its depth.
+type graph struct {
+	vertices map[uintptr]*vertex
+	// root is the input schema's vertex.
+	root *vertex
+	// resources maps the URI of each schema resource in the input schema,
+	// without a fragment, to its vertex; anchors maps a resource's URI and a
+	// plain-name fragment, joined by "#", to the vertex it names.
+	resources map[string]*vertex
+	anchors   map[string]*vertex
+	// dynamic lists the vertices with each "$dynamicAnchor" name, and
+	// recursive the resources with "$recursiveAnchor": true, which a
+	// "$dynamicRef" or "$recursiveRef" may reach while a value is checked.
+	dynamic   map[string][]*vertex
+	recursive []*vertex
+	// unlinked holds the vertices whose references are not resolved yet.
+	unlinked []*vertex
+	// typeDepth counts the vertices whose types are being read, one inside
+	// another; see types.
+	typeDepth int
+}
+
+// vertex is one schema in the input schema.
+type vertex struct {
+	schema map[string]any
+	// resource is the vertex starting the schema resource this schema is
+	// in, whose base URI and dialect it has.
+	resource *vertex
+	base     *url.URL
+	dialect  dialect
+	// ref is the vertex "$ref" names, or nil when it names none the gateway
+	// can find in the input schema.
+	ref *vertex
+	// edges are the vertices whose constraints apply to the value this
+	// schema checks, or to its parts.
+	edges []*vertex
+	// direct is set when the schema holds a reference to another document,
+	// and reaches when one can be reached from it along edges.
+	direct, reaches bool
+	// types holds the types the schema allows once read, and reading is
+	// set while they are being read; see graph.types.
+	types         types
+	read, reading bool
+}
+
+// identity returns what tells one decoded object from another.
+func identity(schema map[string]any) uintptr {
+	return reflect.ValueOf(schema).Pointer()
+}
+
+// dialect is what the gateway needs to know of a schema's JSON Schema
+// dialect, read from "$schema" where a schema resource starts.
+type dialect struct {
+	// refAlone is set in drafts 3 to 7, where keywords beside "$ref" are
+	// ignored.
+	refAlone bool
+	// constKnown is set from draft 6 on, which define "const".
+	constKnown bool
+	// id is the keyword that names a schema resource: "id" in drafts 3 and
+	// 4, "$id" later.
+	id string
+}
+
+// modern is JSON Schema 2019-09 and 2020-12. MCP reads a schema without
+// "$schema" as 2020-12.
+var modern = dialect{constKnown: true, id: "$id"}
+
+// dialectOf returns the dialect a schema names in "$schema", or enclosing
+// when it names none. A dialect the gateway does not know is read as one in
+// which keywords beside "$ref" and "const" are ignored: the types a schema
+// allows without them include those it allows with them, so no value either
+// reading accepts is refused.
+func dialectOf(schema map[string]any, enclosing dialect) dialect {
+	name, ok := schema["$schema"].(string)
+	if !ok {
+		return enclosing
+	}
+	name = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(name, "https://"), "http://"), "#")
+	switch name {
+	case "json-schema.org/draft/2020-12/schema", "json-schema.org/draft/2019-09/schema":
+		return modern
+	case "json-schema.org/draft-07/schema", "json-schema.org/draft-06/schema":
+		return dialect{refAlone: true, constKnown: true, id: "$id"}
+	case "json-schema.org/draft-04/schema", "json-schema.org/draft-03/schema":
+		return dialect{refAlone: true, id: "id"}
+	}
+	return dialect{refAlone: true, id: "$id"}
+}
+
+// Keywords whose values are subschemas, as JSON Schema places them: one
+// schema, a list of schemas, or a map of names to schemas. "contentSchema"
+// is a subschema but only an annotation, and "$defs" and "definitions" hold
+// schemas that apply only where a reference names them, so neither gives an
+// edge.
+var (
+	oneSchema   = []string{"additionalProperties", "additionalItems", "items", "not", "if", "then", "else", "contains", "propertyNames", "unevaluatedItems", "unevaluatedProperties", "contentSchema"}
+	schemaLists = []string{"allOf", "anyOf", "oneOf", "prefixItems", "items"}
+	schemaMaps  = []string{"$defs", "definitions", "properties", "patternProperties", "dependentSchemas", "dependencies"}
+	noEdge      = map[string]bool{"$defs": true, "definitions": true, "contentSchema": true}
+)
+
+// placeholderBase stands for the input schema's URI when it has no "$id".
+// A relative reference to another document resolves against it to a
+// document the input schema does not hold, as it should; the name is in a
+// domain reserved never to exist (RFC 2606).
+var placeholderBase, _ = url.Parse("https://input-schema.invalid/schema.json")
+
+// newGraph reads every schema of the input schema, then resolves each one's
+// references, so a reference may name a schema resource placed after it.
+func newGraph(root map[string]any) *graph {
+	g := &graph{vertices: map[uintptr]*vertex{}, resources: map[string]*vertex{}, anchors: map[string]*vertex{}, dynamic: map[string][]*vertex{}}
+	g.root = g.index(root, nil, placeholderBase, dialectOf(root, modern))
+	g.linkAll()
+	return g
+}
+
+// linkAll resolves the references of every vertex not yet linked, including
+// those that resolving finds.
+func (g *graph) linkAll() {
+	for len(g.unlinked) > 0 {
+		v := g.unlinked[0]
+		g.unlinked = g.unlinked[1:]
+		g.link(v)
+	}
+}
+
+// index records a schema and every subschema in it, each in the schema
+// resource enclosing it, unless it starts its own, and returns its vertex.
+// enclosing is nil for the input schema itself.
+func (g *graph) index(schema map[string]any, enclosing *vertex, base *url.URL, d dialect) *vertex {
+	v := &vertex{schema: schema, resource: enclosing, base: base, dialect: d}
+	g.vertices[identity(schema)] = v
+	g.unlinked = append(g.unlinked, v)
+	_, hasRef := schema["$ref"]
+	// "$schema" names the dialect where a schema resource starts.
+	if enclosing == nil || schema["$id"] != nil || schema["id"] != nil {
+		d = dialectOf(schema, d)
+	}
+	starts := enclosing == nil
+	// In drafts 3 to 7 an identifier beside "$ref" is ignored with the rest.
+	if id, ok := schema[d.id].(string); ok && !(d.refAlone && hasRef) {
+		if parsed, err := url.Parse(id); err == nil {
+			resolved := base.ResolveReference(parsed)
+			document := withoutFragment(resolved)
+			if starts || document != withoutFragment(base) {
+				starts = true
+				base, _ = url.Parse(document)
+			}
+			if fragment := resolved.Fragment; fragment != "" && !strings.HasPrefix(fragment, "/") {
+				// Drafts 6 and 7 name a plain-name fragment with "$id".
+				g.anchor(base, fragment, v)
+			}
+		}
+	}
+	if starts {
+		v.resource, v.base, v.dialect = v, base, d
+		if document := withoutFragment(base); g.resources[document] == nil {
+			g.resources[document] = v
+		}
+	}
+	if name, ok := schema["$anchor"].(string); ok {
+		g.anchor(base, name, v)
+	}
+	if name, ok := schema["$dynamicAnchor"].(string); ok {
+		g.anchor(base, name, v)
+		g.dynamic[name] = append(g.dynamic[name], v)
+	}
+	if recursive, _ := schema["$recursiveAnchor"].(bool); recursive {
+		g.recursive = append(g.recursive, v)
+	}
+	subschemas(schema, func(_ string, child map[string]any) {
+		if g.vertices[identity(child)] == nil {
+			g.index(child, v.resource, v.base, v.dialect)
+		}
+	})
+	return v
+}
+
+// anchor records a plain-name fragment, keeping the first of two the same.
+func (g *graph) anchor(base *url.URL, name string, v *vertex) {
+	full := withoutFragment(base) + "#" + name
+	if g.anchors[full] == nil {
+		g.anchors[full] = v
+	}
+}
+
+// subschemas calls f with each subschema of a schema that is an object, and
+// the keyword holding it. Named subschemas come in name order, so of two
+// schemas giving the same identifier the same one is always taken.
+func subschemas(schema map[string]any, f func(keyword string, child map[string]any)) {
+	for _, keyword := range oneSchema {
+		if child, ok := schema[keyword].(map[string]any); ok {
+			f(keyword, child)
+		}
+	}
+	for _, keyword := range schemaLists {
+		list, _ := schema[keyword].([]any)
+		for _, item := range list {
+			if child, ok := item.(map[string]any); ok {
+				f(keyword, child)
+			}
+		}
+	}
+	for _, keyword := range schemaMaps {
+		named, _ := schema[keyword].(map[string]any)
+		for _, name := range slices.Sorted(maps.Keys(named)) {
+			if child, ok := named[name].(map[string]any); ok {
+				f(keyword, child)
+			}
+		}
+	}
+}
+
+// link resolves a vertex's references and records its edges. In drafts 3
+// to 7 a schema holding "$ref" is its target alone.
+func (g *graph) link(v *vertex) {
+	follow := func(ref string) *vertex {
+		target, external := g.resolve(ref, v.base)
+		v.direct = v.direct || external
+		if target != nil {
+			v.edges = append(v.edges, target)
+		}
+		return target
+	}
+	if ref, ok := v.schema["$ref"].(string); ok {
+		v.ref = follow(ref)
+		if v.dialect.refAlone {
+			return
+		}
+	}
+	if ref, ok := v.schema["$dynamicRef"].(string); ok {
+		// A dynamic reference may end at any schema with the anchor it names.
+		follow(ref)
+		if _, name, ok := strings.Cut(ref, "#"); ok {
+			v.edges = append(v.edges, g.dynamic[name]...)
+		}
+	}
+	if ref, ok := v.schema["$recursiveRef"].(string); ok {
+		follow(ref)
+		v.edges = append(v.edges, g.recursive...)
+	}
+	subschemas(v.schema, func(keyword string, child map[string]any) {
+		if !noEdge[keyword] {
+			v.edges = append(v.edges, g.vertices[identity(child)])
+		}
+	})
+}
+
+// resolve returns the vertex a reference names, resolved against the base
+// URI of the schema holding it as RFC 3986 resolves a relative reference,
+// and reports whether it names a document that is not the input schema or a
+// schema resource inside it. A reference within the input schema that names
+// no object, such as a pointer to a missing member or an unknown anchor,
+// returns nil and is not external.
+func (g *graph) resolve(ref string, base *url.URL) (*vertex, bool) {
+	parsed, err := url.Parse(ref)
+	if err != nil {
+		// A reference that is not a URI names nothing the upstream can fetch
+		// either; one that is only a fragment stays within the schema.
+		return nil, !strings.HasPrefix(ref, "#")
+	}
+	resolved := base.ResolveReference(parsed)
+	document := withoutFragment(resolved)
+	resource := g.resources[document]
+	if resource == nil {
+		return nil, true
+	}
+	fragment := resolved.Fragment
+	switch {
+	case fragment == "":
+		return resource, false
+	case strings.HasPrefix(fragment, "/"):
+		return g.at(resource, pointerTokens(fragment)), false
+	}
+	return g.anchors[document+"#"+fragment], false
+}
+
+// at returns the vertex of the object a JSON Pointer names within a schema
+// resource. An object JSON Schema does not place as a subschema, such as an
+// item of a list under "$defs", is read as a schema when a reference names
+// it, as validators read it, in the resource the pointer starts from.
+func (g *graph) at(resource *vertex, tokens []string) *vertex {
+	var current any = resource.schema
+	for _, token := range tokens {
+		switch node := current.(type) {
+		case map[string]any:
+			current = node[token]
+		case []any:
+			index, err := strconv.Atoi(token)
+			if err != nil || index < 0 || index >= len(node) || token != strconv.Itoa(index) {
+				return nil
+			}
+			current = node[index]
+		default:
+			return nil
+		}
+	}
+	schema, ok := current.(map[string]any)
+	if !ok {
+		return nil
+	}
+	if v := g.vertices[identity(schema)]; v != nil {
+		return v
+	}
+	return g.index(schema, resource, resource.base, resource.dialect)
+}
+
+// vertexOf returns the vertex of a schema the compiler reached in the input
+// schema's own resource, reading it first if no reference named it yet.
+func (g *graph) vertexOf(schema map[string]any) *vertex {
+	if v := g.vertices[identity(schema)]; v != nil {
+		return v
+	}
+	v := g.index(schema, g.root, g.root.base, g.root.dialect)
+	g.linkAll()
+	return v
+}
+
+// external reports whether a reference held by the input schema's root
+// resource names a schema in another document.
+func (g *graph) external(ref string) bool {
+	_, external := g.resolve(ref, g.root.base)
+	// Resolving may read an object no reference named yet.
+	g.linkAll()
+	return external
+}
+
+// markReaches sets reaches on every vertex from which a reference to
+// another document can be reached along edges. The mark spreads back from
+// each vertex holding one, each vertex once, so the work is in proportion to
+// the edges.
+func (g *graph) markReaches() {
+	from := map[*vertex][]*vertex{}
+	var queue []*vertex
+	for _, v := range g.vertices {
+		for _, to := range v.edges {
+			from[to] = append(from[to], v)
+		}
+		if v.direct {
+			v.reaches = true
+			queue = append(queue, v)
+		}
+	}
+	for len(queue) > 0 {
+		v := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		for _, u := range from[v] {
+			if !u.reaches {
+				u.reaches = true
+				queue = append(queue, u)
+			}
+		}
+	}
+}
+
+// maxTypeDepth bounds how many vertices one reading of types holds open,
+// one inside another, so a long chain of references cannot exhaust the
+// stack; past it a vertex's types are unknown.
+const maxTypeDepth = 1000
+
+// types returns the types the schema of a vertex allows, or 0 when the
+// gateway cannot tell. What it returns always includes every type the schema
+// allows, so the gateway never refuses a value the schema accepts: it reads
+// "type", "const" and "enum", follows "$ref", narrows by each branch of
+// "allOf", and widens to every branch of "anyOf" or "oneOf" when the types
+// of all of them are known. Other keywords can only narrow what a schema
+// allows, so leaving them out keeps the result a superset. A schema whose
+// keywords allow no type at all returns typeNone.
+//
+// Each vertex is read once. One reached again while it is being read loops,
+// and counts as unknown where it was reached; that, or the depth bound, only
+// widens what the vertices reading it allow.
+func (g *graph) types(v *vertex) types {
+	if v == nil || v.reading || (!v.read && g.typeDepth >= maxTypeDepth) {
+		return 0
+	}
+	if !v.read {
+		v.reading = true
+		g.typeDepth++
+		v.types = g.readTypes(v)
+		g.typeDepth--
+		v.reading, v.read = false, true
+	}
+	return v.types
+}
+
+func (g *graph) readTypes(v *vertex) types {
+	allowed, known := allTypes, false
+	narrow := func(t types) {
+		switch t {
+		case 0:
+		case typeNone:
+			allowed, known = 0, true
+		default:
+			allowed &= t
+			known = true
+		}
+	}
+	schema := v.schema
+	if t := typeKeyword(schema["type"]); t != 0 {
+		// OpenAPI 3.0 writes a nullable type as "nullable": true beside
+		// "type". JSON Schema does not, but allowing null as well keeps the
+		// result a superset either way.
+		if nullable, _ := schema["nullable"].(bool); nullable {
+			t |= typeNull
+		}
+		narrow(t)
+	}
+	if value, ok := schema["const"]; ok && v.dialect.constKnown {
+		narrow(valueType(value))
+	}
+	if values, ok := schema["enum"].([]any); ok && len(values) > 0 {
+		var t types
+		for _, value := range values {
+			t |= valueType(value)
+		}
+		narrow(t)
+	}
+	if _, ok := schema["$ref"]; ok {
+		t := g.types(v.ref)
+		if v.dialect.refAlone {
+			return t
+		}
+		narrow(t)
+	}
+	branch := func(item any) types {
+		child, ok := item.(map[string]any)
+		if !ok {
+			return 0
+		}
+		return g.types(g.vertices[identity(child)])
+	}
+	if branches, ok := schema["allOf"].([]any); ok {
+		for _, item := range branches {
+			narrow(branch(item))
+		}
+	}
+	for _, keyword := range []string{"anyOf", "oneOf"} {
+		branches, ok := schema[keyword].([]any)
+		if !ok || len(branches) == 0 {
+			continue
+		}
+		var union types
+		unknown := false
+		for _, item := range branches {
+			t := branch(item)
+			unknown = unknown || t == 0
+			if t != typeNone {
+				union |= t
+			}
+		}
+		switch {
+		case unknown:
+		case union == 0:
+			// Every branch allows nothing.
+			narrow(typeNone)
+		default:
+			narrow(union)
+		}
+	}
+	switch {
+	case !known:
+		return 0
+	case allowed == 0:
+		return typeNone
+	}
+	return allowed
+}
+
+// withoutFragment returns a URI as text without its fragment.
+func withoutFragment(u *url.URL) string {
+	plain := *u
+	plain.Fragment, plain.RawFragment = "", ""
+	return plain.String()
+}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -16,7 +15,7 @@ import (
 
 // types is a set of JSON types a member's schema allows, as bits. The zero
 // set means the gateway does not know them, and checks nothing.
-type types uint8
+type types uint16
 
 const (
 	typeNull types = 1 << iota
@@ -35,6 +34,10 @@ const (
 	// with a "$ref" it cannot resolve should be rejected rather than treated
 	// as allowing anything, so every value sent for it is refused.
 	typeExternal types = 1 << 7
+	// typeNone alone marks a member whose schema allows no value at all, such
+	// as one requiring both a string and an integer, so every value sent for
+	// it is refused.
+	typeNone types = 1 << 8
 )
 
 // typeNames maps the names JSON Schema gives types to their bits.
@@ -48,309 +51,41 @@ var typeNames = map[string]types{
 // do not include a string, so a string can never be a valid value there and
 // reading it guesses nothing.
 func (t types) readsString() bool {
-	return t != 0 && t != typeExternal && t&typeString == 0
-}
-
-// schemaTypes returns the types a schema allows, or 0 when the gateway
-// cannot tell. What it returns always includes every type the schema
-// allows, so the gateway never refuses a value the schema accepts: it reads
-// "type", "const" and "enum", follows "$ref" within the schema, narrows by
-// each branch of "allOf", and widens to every branch of "anyOf" or "oneOf"
-// when the types of all of them are known. Other keywords can only narrow
-// what a schema allows, so leaving them out keeps the result a superset.
-func (c *compiler) schemaTypes(raw any, depth int) types {
-	schema, ok := raw.(map[string]any)
-	if !ok || depth > maxDepth {
-		return 0
-	}
-	if _, ok := schema["$id"]; ok {
-		// References inside another schema resource resolve against it.
-		return 0
-	}
-	allowed, known := allTypes, false
-	narrow := func(t types) {
-		if t != 0 {
-			allowed &= t
-			known = true
-		}
-	}
-	if t := typeKeyword(schema["type"]); t != 0 {
-		// OpenAPI 3.0 writes a nullable type as "nullable": true beside
-		// "type". JSON Schema does not, but allowing null as well keeps the
-		// result a superset either way.
-		if nullable, _ := schema["nullable"].(bool); nullable {
-			t |= typeNull
-		}
-		narrow(t)
-	}
-	if value, ok := schema["const"]; ok {
-		narrow(valueType(value))
-	}
-	if values, ok := schema["enum"].([]any); ok && len(values) > 0 {
-		var t types
-		for _, v := range values {
-			t |= valueType(v)
-		}
-		narrow(t)
-	}
-	if ref, ok := schema["$ref"].(string); ok {
-		t := c.referenceTypes(ref)
-		if c.refAlone {
-			// In an older dialect the other keywords do not apply, so the
-			// target alone decides.
-			return t
-		}
-		narrow(t)
-	}
-	if branches, ok := schema["allOf"].([]any); ok {
-		for _, branch := range branches {
-			narrow(c.schemaTypes(branch, depth+1))
-		}
-	}
-	for _, keyword := range []string{"anyOf", "oneOf"} {
-		branches, ok := schema[keyword].([]any)
-		if !ok || len(branches) == 0 {
-			continue
-		}
-		var union types
-		unknown := false
-		for _, branch := range branches {
-			t := c.schemaTypes(branch, depth+1)
-			unknown = unknown || t == 0
-			union |= t
-		}
-		if !unknown {
-			narrow(union)
-		}
-	}
-	if !known || allowed == 0 {
-		// A schema whose keywords allow no type at all is left to the
-		// upstream to refuse.
-		return 0
-	}
-	return allowed
-}
-
-// refAlone reports whether a schema's "$schema" names a dialect in which
-// keywords beside "$ref" are ignored: drafts 3 to 7. MCP reads a schema
-// without "$schema" as JSON Schema 2020-12, where they apply too. A dialect
-// the gateway does not know is read as an older one, since the types a
-// reference's target allows include those it allows with more keywords, so
-// no value either dialect accepts is refused.
-func refAlone(root map[string]any) bool {
-	dialect, ok := root["$schema"].(string)
-	if !ok {
-		return false
-	}
-	switch strings.TrimSuffix(dialect, "#") {
-	case "https://json-schema.org/draft/2020-12/schema", "https://json-schema.org/draft/2019-09/schema":
-		return false
-	}
-	return true
-}
-
-// referenceTypes returns the types a reference's target allows. Each target
-// is read once, with its own depth count, so the result does not depend on
-// where the target was first reached; a reference reached again while its
-// target is being read loops, and allows types the gateway does not know.
-func (c *compiler) referenceTypes(ref string) types {
-	tokens, ok := pointer(ref)
-	if !ok {
-		return 0
-	}
-	key := fmt.Sprintf("%q", tokens)
-	if t, seen := c.refTypes[key]; seen {
-		return t
-	}
-	c.refTypes[key] = 0
-	target, ok := c.resolve(tokens)
-	if !ok {
-		return 0
-	}
-	t := c.schemaTypes(target, 0)
-	c.refTypes[key] = t
-	return t
-}
-
-// externalScan is what one schema says about other documents, without
-// following references: whether it holds a "$ref" to another document
-// itself, and the reference targets within the input schema it names.
-type externalScan struct {
-	direct bool
-	refs   []string
-}
-
-// externalMember is a member whose schema is searched for references to
-// other documents once every schema it may reach has been read.
-type externalMember struct {
-	object     *object
-	name, path string
-	scan       externalScan
-}
-
-// skipExternal lists keywords whose values are data or annotations, not
-// schemas a value must satisfy, so a reference in them constrains nothing.
-var skipExternal = map[string]bool{"const": true, "enum": true, "default": true, "examples": true, "contentSchema": true}
-
-// scanExternal records into out what a schema says about other documents,
-// as externalScan describes, reading each reference target it names once.
-// In an older dialect the keywords beside "$ref" do not apply and are not
-// read.
-func (c *compiler) scanExternal(raw any, base *url.URL, out *externalScan) {
-	switch v := raw.(type) {
-	case []any:
-		for _, item := range v {
-			c.scanExternal(item, base, out)
-		}
-	case map[string]any:
-		if id, ok := v["$id"].(string); ok {
-			// A nested schema resource resolves references against its own
-			// identifier.
-			base = resolveID(base, id)
-		}
-		if ref, ok := v["$ref"].(string); ok {
-			if c.external(ref, base) {
-				out.direct = true
-			} else if tokens, ok := pointer(ref); ok && base == c.base {
-				key := fmt.Sprintf("%q", tokens)
-				out.refs = append(out.refs, key)
-				if _, seen := c.targets[key]; !seen {
-					// Recorded before reading, so a loop ends here.
-					scan := &externalScan{}
-					c.targets[key] = scan
-					if target, ok := c.resolve(tokens); ok {
-						c.scanExternal(target, c.base, scan)
-					}
-				}
-			}
-			if c.refAlone {
-				return
-			}
-		}
-		for keyword, sub := range v {
-			if !skipExternal[keyword] {
-				c.scanExternal(sub, base, out)
-			}
-		}
-	}
+	return t != 0 && t != typeExternal && t != typeNone && t&typeString == 0
 }
 
 // markExternal gives typeExternal to every member whose schema reaches a
-// reference to another document, directly or through reference targets
-// within the input schema, and tells the reviewer. Which targets reach one
-// is settled for all of them together first, so a loop of references
-// cannot hide one.
+// reference to another document, through the subschemas that apply to its
+// value and the references within the input schema, and tells the reviewer.
 func (c *compiler) markExternal() {
-	// Each target that holds such a reference itself is marked, and the mark
-	// spreads back along the references to it, each target once, so the
-	// work is in proportion to the number of references.
-	namedBy := map[string][]string{}
-	reaches := map[string]bool{}
-	var queue []string
-	for key, scan := range c.targets {
-		for _, ref := range scan.refs {
-			namedBy[ref] = append(namedBy[ref], key)
-		}
-		if scan.direct {
-			reaches[key] = true
-			queue = append(queue, key)
-		}
-	}
-	for len(queue) > 0 {
-		key := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		for _, from := range namedBy[key] {
-			if !reaches[from] {
-				reaches[from] = true
-				queue = append(queue, from)
-			}
-		}
-	}
+	c.graph.markReaches()
 	for _, m := range c.members {
-		found := m.scan.direct
-		for _, ref := range m.scan.refs {
-			found = found || reaches[ref]
-		}
-		if !found {
+		if !m.vertex.reaches {
 			continue
 		}
-		if m.object.types == nil {
-			m.object.types = map[string]types{}
-		}
-		m.object.types[m.name] = typeExternal
-		c.typed = true
-		if len(c.warnings) >= maxWarnings {
-			c.droppedRefusing++
-		}
-		c.warn(Open, m.path, "the member depends on a schema in another document, which this gateway does not fetch, so a call that sends it is refused")
+		c.refuseMember(m, typeExternal, "the member depends on a schema in another document, which this gateway does not fetch, so a call that sends it is refused")
 	}
 }
 
-// external reports whether a reference names a schema in another document:
-// resolved against the base URI of the schema holding it, as RFC 3986
-// resolves a relative reference, it names a document that is not the input
-// schema or a schema resource inside it, identified by its "$id". Without
-// a base, any reference with a part before "#" is external. A reference
-// within the schema that the gateway does not follow, such as to an anchor
-// or a nested resource, is not external, and leaves the types unknown.
-func (c *compiler) external(ref string, base *url.URL) bool {
-	document, _, _ := strings.Cut(ref, "#")
-	if document == "" {
-		return false
-	}
-	if base == nil {
-		return true
-	}
-	target, err := url.Parse(ref)
-	if err != nil {
-		return true
-	}
-	return !c.documents[withoutFragment(base.ResolveReference(target))]
+// member is a declared member the gateway checks, and its schema's vertex.
+type member struct {
+	object     *object
+	name, path string
+	vertex     *vertex
 }
 
-// collectDocuments records the URI of every schema resource in the input
-// schema, from each "$id" resolved against the one enclosing it.
-func (c *compiler) collectDocuments(raw any, base *url.URL) {
-	switch v := raw.(type) {
-	case []any:
-		for _, item := range v {
-			c.collectDocuments(item, base)
-		}
-	case map[string]any:
-		if id, ok := v["$id"].(string); ok {
-			if base = resolveID(base, id); base != nil {
-				c.documents[withoutFragment(base)] = true
-			}
-		}
-		for keyword, sub := range v {
-			if !skipExternal[keyword] {
-				c.collectDocuments(sub, base)
-			}
-		}
+// refuseMember marks a member as refusing every value sent for it, as t
+// says why, and tells the reviewer.
+func (c *compiler) refuseMember(m member, t types, reason string) {
+	if m.object.types == nil {
+		m.object.types = map[string]types{}
 	}
-}
-
-// withoutFragment returns a URI as text without its fragment.
-func withoutFragment(u *url.URL) string {
-	plain := *u
-	plain.Fragment, plain.RawFragment = "", ""
-	return plain.String()
-}
-
-// resolveID returns the base URI a schema's "$id" sets, resolved against
-// the enclosing base, or nil when it cannot be read as a URI.
-func resolveID(base *url.URL, id string) *url.URL {
-	parsed, err := url.Parse(id)
-	if err != nil {
-		return nil
+	m.object.types[m.name] = t
+	c.typed = true
+	if len(c.warnings) >= maxWarnings {
+		c.droppedRefusing++
 	}
-	if base != nil {
-		parsed = base.ResolveReference(parsed)
-	}
-	if !parsed.IsAbs() {
-		return nil
-	}
-	return parsed
+	c.warn(Open, m.path, "%s", reason)
 }
 
 // typeKeyword reads "type", a name or a list of names, and returns 0 when
@@ -685,7 +420,7 @@ func (s *Shape) Mistyped(arguments json.RawMessage) string {
 // allows reports whether a value of the given kind, and number text when it
 // is a number, has a type t allows.
 func allows(t types, kind jsontext.Kind, number jsontext.Value) bool {
-	if t == typeExternal {
+	if t == typeExternal || t == typeNone {
 		return false
 	}
 	switch kind {
@@ -729,8 +464,11 @@ func sentType(kind jsontext.Kind, number jsontext.Value) string {
 
 // describeType writes one member's finding.
 func describeType(path string, t types, sent string) string {
-	if t == typeExternal {
+	switch t {
+	case typeExternal:
 		return fmt.Sprintf("Argument %s depends on a schema in another document, which the gateway does not fetch, so no value can be sent for it.", path)
+	case typeNone:
+		return fmt.Sprintf("Argument %s allows no value: its schema requires types that exclude each other, so leave it out.", path)
 	}
 	var allowed []string
 	for _, n := range []struct {

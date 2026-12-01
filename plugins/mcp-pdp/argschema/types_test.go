@@ -1,6 +1,7 @@
 package argschema
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -187,24 +188,166 @@ func TestTypesOptedOut(t *testing.T) {
 }
 
 // Types the gateway cannot tell leave a member unchecked: a reference within
-// the schema it does not follow or that loops, a nested schema resource, a
-// name JSON Schema does not define, or keywords that together allow nothing.
+// the schema to nothing it holds or that loops, or a name JSON Schema does not
+// define.
 func TestUnknownTypesAreNotChecked(t *testing.T) {
 	shape, _ := Compile([]byte(`{"$id": "https://example.com/tool", "type": "object", "properties": {
 	  "anchor": {"$ref": "#name"},
 	  "own": {"$ref": "https://example.com/tool#/$defs/A"},
 	  "loop": {"$ref": "#/$defs/A"},
-	  "resource": {"$id": "https://example.com/r", "type": "object"},
+	  "missing": {"$ref": "#/$defs/Missing"},
 	  "odd": {"type": "date"},
-	  "none": {"allOf": [{"type": "string"}, {"type": "integer"}]},
 	  "deep": {"anyOf": [{"anyOf": [{"$ref": "#/$defs/A"}]}]}},
 	  "$defs": {"A": {"$ref": "#/$defs/B"}, "B": {"anyOf": [{"$ref": "#/$defs/A"}]}}}`), false)
-	args := []byte(`{"anchor": 1, "own": 1, "loop": 1, "resource": 1, "odd": 1, "none": true, "deep": 1}`)
+	args := []byte(`{"anchor": 1, "own": 1, "loop": 1, "missing": 1, "odd": 1, "deep": 1}`)
 	if msg := shape.Mistyped(args); msg != "" {
 		t.Errorf("got %q", msg)
 	}
 	if shape.typed || shape.reading {
 		t.Errorf("typed %v reading %v", shape.typed, shape.reading)
+	}
+}
+
+// References resolve against the base URI of the schema resource holding
+// them, as RFC 3986 resolves a relative reference: through the input
+// schema's own absolute URI, to a resource bundled under "$defs" with or
+// without a root "$id", into a nested resource by its own relative
+// references, and to anchors, so the types of each target are checked.
+func TestReferencesResolveAcrossResources(t *testing.T) {
+	for _, schema := range []string{
+		`{"$id": "https://example.com/tool.json", "type": "object", "properties": {"v": {"$ref": "https://example.com/tool.json#/$defs/A"}},
+		  "$defs": {"A": {"type": "integer"}}}`,
+		`{"type": "object", "properties": {"v": {"$ref": "https://example.com/a.json"}},
+		  "$defs": {"A": {"$id": "https://example.com/a.json", "type": "integer"}}}`,
+		`{"$id": "https://example.com/tools/tool.json", "type": "object", "properties": {"v": {"$ref": "a.json#/$defs/I"}},
+		  "$defs": {"A": {"$id": "a.json", "$ref": "#/$defs/I", "$defs": {"I": {"type": "integer"}}}}}`,
+		`{"type": "object", "properties": {"v": {"$id": "https://example.com/v.json", "$ref": "#/$defs/I", "$defs": {"I": {"type": "integer"}}}}}`,
+		`{"type": "object", "properties": {"v": {"$ref": "#int"}}, "$defs": {"A": {"$anchor": "int", "type": "integer"}}}`,
+		`{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {"v": {"$ref": "#int"}},
+		  "definitions": {"A": {"$id": "#int", "type": "integer"}}}`,
+		`{"$schema": "http://json-schema.org/draft-04/schema#", "id": "https://example.com/tool.json", "type": "object",
+		  "properties": {"v": {"$ref": "b.json"}}, "definitions": {"B": {"id": "b.json", "type": "integer"}}}`,
+	} {
+		shape, _ := Compile([]byte(schema), false)
+		if got := shape.Mistyped([]byte(`{"v": true}`)); got != `Argument "v" must be an integer, but the call sent a boolean.` {
+			t.Errorf("%s\n got %q", schema, got)
+		}
+	}
+}
+
+// A reference to another document is found however the schema reaches it:
+// through the input schema's own absolute URI, an anchor, or a resource
+// bundled without a root "$id"; and one to a document the schema only
+// appears to hold, behind an identifier in an extension keyword, is still
+// another document.
+func TestExternalReferencesAcrossResources(t *testing.T) {
+	for _, schema := range []string{
+		`{"$id": "https://example.com/tool.json", "type": "object", "properties": {"v": {"$ref": "https://example.com/tool.json#/$defs/A"}},
+		  "$defs": {"A": {"type": "object", "properties": {"x": {"$ref": "https://example.com/s.json"}}}}}`,
+		`{"type": "object", "properties": {"v": {"$ref": "#a"}}, "$defs": {"A": {"$anchor": "a", "allOf": [{"$ref": "https://example.com/s.json"}]}}}`,
+		`{"type": "object", "properties": {"v": {"$ref": "https://example.com/a.json"}},
+		  "$defs": {"A": {"$id": "https://example.com/a.json", "$ref": "other.json"}}}`,
+		`{"type": "object", "properties": {"v": {"$ref": "https://example.com/x.json"}},
+		  "x-bundle": {"$id": "https://example.com/x.json", "type": "string"}}`,
+	} {
+		shape, _ := Compile([]byte(schema), false)
+		if got := shape.Mistyped([]byte(`{"v": {}}`)); !strings.Contains(got, "another document") {
+			t.Errorf("%s\n got %q", schema, got)
+		}
+	}
+}
+
+// Only schemas that apply to a value are searched for references to other
+// documents: not definitions no reference uses, nor extension keywords.
+func TestExternalReferencesOnlyWhereTheyApply(t *testing.T) {
+	shape, _ := Compile([]byte(`{"type": "object", "properties": {
+	  "unused": {"type": "object", "$defs": {"R": {"$ref": "https://example.com/s.json"}}},
+	  "used": {"type": "object", "properties": {"r": {"$ref": "#/properties/used/$defs/R"}}, "$defs": {"R": {"$ref": "https://example.com/s.json"}}},
+	  "extension": {"type": "object", "x-source": {"$ref": "https://example.com/s.json"}}}}`), false)
+	for args, want := range map[string]bool{`{"unused": {}}`: false, `{"extension": {}}`: false, `{"used": {}}`: true} {
+		if got := strings.Contains(shape.Mistyped([]byte(args)), "another document"); got != want {
+			t.Errorf("%s: refused %v, want %v", args, got, want)
+		}
+	}
+}
+
+// Many references to places nested within one large definition read each
+// schema in it once: a definition holding n members and k levels, with a
+// reference to each level, takes work in proportion to the schema, not to k
+// times n.
+func TestOverlappingTargetsAreLinear(t *testing.T) {
+	schema := func(n int) []byte {
+		k := int(math.Sqrt(float64(n)))
+		var members []string
+		for i := range n {
+			members = append(members, `"m`+strconv.Itoa(i)+`": {"$ref": "#/$defs/E"}`)
+		}
+		nested := `{"type": "object", "properties": {` + strings.Join(members, ", ") + `}}`
+		var props []string
+		for i := range k {
+			nested = `{"items": ` + nested + `}`
+			props = append(props, `"p`+strconv.Itoa(i)+`": {"$ref": "#/$defs/D`+strings.Repeat("/items", i)+`"}`)
+		}
+		return []byte(`{"type": "object", "properties": {` + strings.Join(props, ", ") + `}, "$defs": {"E": {"type": "integer"}, "D": ` + nested + `}}`)
+	}
+	growth.Linear(t, 4000, func(n int) func() {
+		s := schema(n)
+		return func() { Compile(s, false) }
+	})
+}
+
+// "const" narrows the types from draft 6 on; drafts 3 and 4 do not define
+// it, and neither does a dialect the gateway does not know.
+func TestConstByDialect(t *testing.T) {
+	const body = `"type": "object", "properties": {"v": {"type": ["string", "number"], "const": 5}}}`
+	for dialect, refused := range map[string]bool{
+		``: true,
+		`"$schema": "http://json-schema.org/draft-07/schema#",`: true,
+		`"$schema": "http://json-schema.org/draft-06/schema#",`: true,
+		`"$schema": "http://json-schema.org/draft-04/schema#",`: false,
+		`"$schema": "http://json-schema.org/draft-03/schema#",`: false,
+		`"$schema": "https://example.com/own-dialect",`:         false,
+	} {
+		shape, _ := Compile([]byte(`{`+dialect+body), false)
+		if got := shape.Mistyped([]byte(`{"v": true}`)) != "" && shape.Mistyped([]byte(`{"v": null}`)) != ""; !got {
+			t.Errorf("%s: other types were not refused", dialect)
+		}
+		if got := shape.Mistyped([]byte(`{"v": "x"}`)) != ""; got != refused {
+			t.Errorf("%s: a string refused %v, want %v", dialect, got, refused)
+		}
+	}
+}
+
+// A member whose schema allows no value at all refuses every value sent
+// for it, with a message the model can act on, and tells the reviewer;
+// leaving it out is still allowed.
+func TestSchemaAllowingNothingRefuses(t *testing.T) {
+	shape, warnings := Compile([]byte(`{"type": "object", "properties": {
+	  "both": {"allOf": [{"type": "string"}, {"type": "integer"}]},
+	  "union": {"anyOf": [{"allOf": [{"type": "string"}, {"type": "null"}]}, {"type": "boolean", "enum": [1]}]},
+	  "query": {"type": "string"}}}`), false)
+	for _, name := range []string{"both", "union"} {
+		for _, value := range []string{`null`, `1`, `"x"`, `"1"`, `{}`} {
+			args := []byte(`{"` + name + `": ` + value + `}`)
+			if got, read, _ := shape.ReadStrings(args); read != nil || string(got) != string(args) {
+				t.Errorf("%s: read %s", args, got)
+			}
+			if want := `Argument "` + name + `" allows no value: its schema requires types that exclude each other, so leave it out.`; shape.Mistyped(args) != want {
+				t.Errorf("%s: got %q", args, shape.Mistyped(args))
+			}
+		}
+	}
+	if got := shape.Mistyped([]byte(`{"query": "q"}`)); got != "" {
+		t.Errorf("left out: got %q", got)
+	}
+	var refused []string
+	for _, w := range warnings {
+		if strings.Contains(w.Reason, "allows no value") {
+			refused = append(refused, w.Path)
+		}
+	}
+	if strings.Join(refused, " ") != "both union" {
+		t.Errorf("warnings %v", warnings)
 	}
 }
 

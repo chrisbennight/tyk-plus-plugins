@@ -156,11 +156,7 @@ func Compile(inputSchema []byte, forwardUndeclared bool) (*Shape, []Warning) {
 	if len(inputSchema) == 0 || jsonv2.Unmarshal(inputSchema, &root) != nil || root == nil {
 		return &Shape{}, []Warning{{Kind: Open, Reason: "the input schema is not a JSON object, so no argument is refused as undeclared"}}
 	}
-	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, refTypes: map[string]types{}, refAlone: refAlone(root), documents: map[string]bool{}, targets: map[string]*externalScan{}}
-	if id, ok := root["$id"].(string); ok {
-		c.base = resolveID(nil, id)
-	}
-	c.collectDocuments(root, nil)
+	c := compiler{root: root, forward: forwardUndeclared, refs: map[string]*object{}, names: map[*object]string{}, refDefaults: map[string]string{}, graph: newGraph(root)}
 	headerNames := map[string]bool{}
 	headers := headerTree(root, headerNames)
 	shape := &Shape{root: c.walk(root, "", "", headers, true), headers: headers, headerNames: slices.Sorted(maps.Keys(headerNames))}
@@ -236,23 +232,13 @@ type compiler struct {
 	// in the object the reference names, wherever that object is used: the
 	// object is shared by every reference to it.
 	requiredBeside []requiredReference
-	// refTypes holds the types each reference target allows, keyed as refs
-	// is, so each target's types are read once.
-	refTypes map[string]types
-	// refAlone is set when the schema names a dialect older than JSON
-	// Schema 2019-09, in which keywords beside "$ref" are ignored.
-	refAlone bool
-	// base is the input schema's own URI, from its "$id", against which
-	// references resolve, or nil; documents holds the URI of every schema
-	// resource in the input schema. targets holds, by reference target as
-	// refs keys them, what each target says about other documents, and
-	// members the members to search once every target is read;
-	// droppedRefusing counts the warnings past maxWarnings about members
-	// that refuse every value.
-	base            *url.URL
-	documents       map[string]bool
-	targets         map[string]*externalScan
-	members         []externalMember
+	// graph is the input schema read as a graph, from which the types of
+	// members and their dependence on other documents are read; members
+	// holds the members to search for such dependence once the whole
+	// schema is compiled. droppedRefusing counts the warnings past
+	// maxWarnings about members that refuse every value.
+	graph           *graph
+	members         []member
 	droppedRefusing int
 	// typed and reading are set as Shape's are.
 	typed, reading bool
@@ -381,15 +367,19 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 			o.properties[name] = nil
 			continue
 		}
+		subPath, subAt := schemaPath(path, name), at+"/properties/"+escapeToken(name)
 		// A tool opted out of refusing undeclared arguments is neither type
 		// checked nor has strings read: its upstream reads its own way.
 		if !c.forward {
 			// References to other documents are settled by markExternal,
-			// once every schema they may pass through is read.
-			member := externalMember{object: o, name: name, path: schemaPath(path, name)}
-			c.scanExternal(sub, c.base, &member.scan)
-			c.members = append(c.members, member)
-			if t := c.schemaTypes(sub, 0); t != 0 {
+			// once the whole schema is compiled.
+			m := member{object: o, name: name, path: subPath, vertex: c.graph.vertexOf(sub)}
+			c.members = append(c.members, m)
+			switch t := c.graph.types(m.vertex); t {
+			case 0:
+			case typeNone:
+				c.refuseMember(m, typeNone, "the member's schema allows no value, so a call that sends it is refused")
+			default:
 				if o.types == nil {
 					o.types = map[string]types{}
 				}
@@ -398,7 +388,6 @@ func (c *compiler) walk(schema map[string]any, path, at string, headers *headerN
 				c.reading = c.reading || t.readsString()
 			}
 		}
-		subPath, subAt := schemaPath(path, name), at+"/properties/"+escapeToken(name)
 		o.properties[name] = c.walk(sub, subPath, subAt, headers.child(name), false)
 		if required[name] {
 			continue
@@ -478,7 +467,7 @@ func (c *compiler) reference(schema map[string]any, raw any, path string) *objec
 	}
 	tokens, ok := pointer(ref)
 	if !ok {
-		if c.external(ref, c.base) && !c.forward && path != "" {
+		if c.graph.external(ref) && !c.forward && path != "" {
 			// Every member depending on it refuses calls that send it, and
 			// says so itself.
 			return nil

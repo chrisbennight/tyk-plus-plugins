@@ -240,6 +240,16 @@ func exchangeSuite(k keys, version string) {
 		})
 		issuedFor(version+": a permitted call on "+name, aud, allowedSubject, func() { call(c, cred, "lookup", args("count", 1), "found") })
 		if version == olderProtocol {
+			// The handshake's notification is forwarded with a token too, and
+			// the upstream must see that exact request. 2026-07-28 has no
+			// initialize handshake, so no notification follows its discovery.
+			issuedFor(version+": a notification on "+name, aud, allowedSubject, func() {
+				before, _ := tokensSince(0)
+				c.notify(cred, "notifications/initialized")
+				_, entries := tokensSince(before)
+				check(len(entries) == 1 && entries[0].Method == "notifications/initialized",
+					"%s: a notification on %s reached the upstream as %+v", version, name, entries)
+			})
 			issuedFor(version+": the event stream on "+name, aud, allowedSubject, func() { c.bare(cred, http.MethodGet, nil, c.sessionFor(cred)) })
 		}
 		return c

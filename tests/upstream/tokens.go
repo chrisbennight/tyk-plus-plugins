@@ -193,8 +193,15 @@ func newExchangeCounter(issuerURL string) *exchangeCounter {
 		e.record(res.Request, strings.TrimSpace(fmt.Sprintf("%d %s", res.StatusCode, reply.Error)))
 		return nil
 	}
+	// Only a request the gateway gave up on had no answer; any other failure
+	// to reach the issuer is recorded as such, so a test cannot mistake it
+	// for a timeout.
 	e.proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, _ error) {
-		e.record(r, noAnswer)
+		if r.Context().Err() != nil {
+			e.record(r, noAnswer)
+		} else {
+			e.record(r, "issuer unreachable")
+		}
 		w.WriteHeader(http.StatusBadGateway)
 	}
 	return e

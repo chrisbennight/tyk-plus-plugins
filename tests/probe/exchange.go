@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -237,6 +238,14 @@ func exchangeSuite(k keys, version string) {
 	session := func(name, url, aud string, cred credential) *conn {
 		var c *conn
 		issuedFor(version+": the handshake on "+name, aud, allowedSubject, func() { c = connectAt(url, cred, version) })
+		// The exchange proxy negotiates what the upstream offers, as the
+		// baseline does on a proxy without exchange.
+		want, discovery := version, os.Getenv("UPSTREAM_DISCOVERY")
+		if version == newerProtocol && discovery != discoveryNewer {
+			want = olderProtocol
+		}
+		check(c.version == want && (version != newerProtocol || c.discovery == discovery),
+			"%s client on %s negotiated %s after discovery %q, want %s after %q", version, name, c.version, c.discovery, want, discovery)
 		issuedFor(version+": tools/list on "+name, aud, allowedSubject, func() {
 			catalog := catalogOf(c, cred)
 			check(catalog["lookup"] != nil, "%s: %s listed %v", version, name, catalog)

@@ -122,7 +122,7 @@ func main() {
 	})
 	http.HandleFunc("/requests", func(w http.ResponseWriter, _ *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"requests": requests.Load(), "arguments": lastArgs.Load(), "protocolVersion": lastVersion.Load(), "lastCall": lastCall.Load(), "regionHeader": regionHeader.Load(), "paramHeaders": paramHeaders.Load(),
-			"exchanges": exchanges.counts()})
+			"exchanges": exchanges.outcomes()})
 	})
 	// /tokens lists what each request to /mcp carried, from the given index
 	// on, so the probe can check every request a step sent.

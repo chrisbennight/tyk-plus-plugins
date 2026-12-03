@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -148,21 +149,55 @@ func (l *requestLog) since(i int) map[string]any {
 }
 
 // exchangeCounter passes token requests through to the issuer unchanged, and
-// counts them by the target they name, so tests can check how many exchanges
-// the gateway attempted.
+// records each one by the target it names, with the issuer's answer, so tests
+// can check how many exchanges the gateway attempted and why each failed.
 type exchangeCounter struct {
 	proxy *httputil.ReverseProxy
 
-	mu       sync.Mutex
-	byTarget map[string]int
+	mu sync.Mutex
+	// byTarget holds, for each target, the outcome of every exchange in
+	// order: empty while it is in progress, then the issuer's HTTP status and
+	// any error code, or noAnswer.
+	byTarget map[string][]string
 }
+
+// noAnswer is the outcome of an exchange the issuer did not answer before the
+// gateway gave up on it.
+const noAnswer = "no answer"
+
+// exchangeSlot identifies one recorded exchange.
+type exchangeSlot struct {
+	target string
+	index  int
+}
+
+type slotKey struct{}
 
 func newExchangeCounter(issuerURL string) *exchangeCounter {
 	target, err := url.Parse(issuerURL)
 	if err != nil || !target.IsAbs() {
 		log.Fatalf("UPSTREAM_ISSUER_URL %q is not an absolute URL", issuerURL)
 	}
-	return &exchangeCounter{proxy: httputil.NewSingleHostReverseProxy(target), byTarget: map[string]int{}}
+	e := &exchangeCounter{proxy: httputil.NewSingleHostReverseProxy(target), byTarget: map[string][]string{}}
+	e.proxy.ModifyResponse = func(res *http.Response) error {
+		body, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		res.Body.Close()
+		if err != nil {
+			return err
+		}
+		res.Body = io.NopCloser(bytes.NewReader(body))
+		var reply struct {
+			Error string `json:"error"`
+		}
+		json.Unmarshal(body, &reply)
+		e.record(res.Request, strings.TrimSpace(fmt.Sprintf("%d %s", res.StatusCode, reply.Error)))
+		return nil
+	}
+	e.proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, _ error) {
+		e.record(r, noAnswer)
+		w.WriteHeader(http.StatusBadGateway)
+	}
+	return e
 }
 
 func (e *exchangeCounter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -173,24 +208,36 @@ func (e *exchangeCounter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	form, _ := url.ParseQuery(string(body))
-	e.mu.Lock()
 	// The gateway names its target with one of these, never both.
 	target := form.Get("resource")
 	if target == "" {
 		target = form.Get("audience")
 	}
-	e.byTarget[target]++
+	e.mu.Lock()
+	slot := exchangeSlot{target, len(e.byTarget[target])}
+	e.byTarget[target] = append(e.byTarget[target], "")
 	e.mu.Unlock()
-	e.proxy.ServeHTTP(w, r)
+	e.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), slotKey{}, slot)))
 }
 
-// counts returns the number of exchange requests for each target so far.
-func (e *exchangeCounter) counts() map[string]int {
+// record sets the outcome of the exchange a request carries.
+func (e *exchangeCounter) record(r *http.Request, outcome string) {
+	slot, ok := r.Context().Value(slotKey{}).(exchangeSlot)
+	if !ok {
+		return
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make(map[string]int, len(e.byTarget))
-	for target, n := range e.byTarget {
-		out[target] = n
+	e.byTarget[slot.target][slot.index] = outcome
+}
+
+// outcomes returns the outcome of every exchange so far, by target.
+func (e *exchangeCounter) outcomes() map[string][]string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make(map[string][]string, len(e.byTarget))
+	for target, list := range e.byTarget {
+		out[target] = slices.Clone(list)
 	}
 	return out
 }

@@ -208,7 +208,9 @@ func newExchangeCounter(issuerURL string) *exchangeCounter {
 }
 
 func (e *exchangeCounter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	// The whole body is read and passed on, so the issuer sees the request
+	// exactly as sent, whatever its size.
+	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "unreadable body", http.StatusBadRequest)
 		return

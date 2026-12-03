@@ -375,6 +375,14 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 		}
 	}
 
+	// The same caller's token is valid: governed5's target lists no subjects,
+	// so the issuer exchanges it there, and the refusals above came from
+	// governed3's policy, not from a fault in the token or the request.
+	issuedFor(version+": the refused caller on governed5", second, refusedSubject, func() {
+		elsewhere := connectAt(secondExchangeGateway, refused, version)
+		call(elsewhere, refused, "lookup", args("count", 1), "found")
+	})
+
 	// Exchanges that fail for other reasons forward nothing either.
 	// Each is checked against the issuer's answer, so it fails for its own
 	// reason: the gateway gives up on the slow issuer before it answers, and

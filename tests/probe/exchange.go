@@ -33,7 +33,10 @@ const unlistedGateway = "http://gateway:8080/mcp4/"
 // peerExchangeGateway is the exchange proxy on the peer gateway, which has
 // Code Mode off, so exchange there cannot rely on Code Mode keeping the
 // caller's token.
-const peerExchangeGateway = "http://gateway-peer:8080/mcp3/"
+const (
+	peerExchangeGateway       = "http://gateway-peer:8080/mcp3/"
+	peerSecondExchangeGateway = "http://gateway-peer:8080/mcp5/"
+)
 
 // wrongSecretGateway is the exchange proxy on a gateway whose client secret
 // the issuer refuses.
@@ -385,6 +388,7 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 	peerToken := callerToken(allowedSubject, "exchange-peer")
 	peerBefore := exchangeCounts()
 	teardown("the peer's governed3", first, session("the peer's governed3", peerExchangeGateway, first, peerToken), peerToken)
+	teardown("the peer's governed5", second, session("the peer's governed5", peerSecondExchangeGateway, second, peerToken), peerToken)
 	check(exchangeCounts()[first]-peerBefore[first] == 1, "%s: the peer made %d exchanges for one caller", version, exchangeCounts()[first]-peerBefore[first])
 
 	// A proxy that leaves stripping off without exchange forwards nothing,

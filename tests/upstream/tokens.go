@@ -165,10 +165,16 @@ type exchangeCounter struct {
 // gateway gave up on it.
 const noAnswer = "no answer"
 
-// exchangeSlot identifies one recorded exchange.
+// subjectTokenReturned is the outcome of an exchange the issuer answered with
+// the subject token it was sent.
+const subjectTokenReturned = "200 subject token returned"
+
+// exchangeSlot identifies one recorded exchange, and holds the subject token
+// it sent, in memory only, so a reply handing that token back is recognised.
 type exchangeSlot struct {
-	target string
-	index  int
+	target  string
+	index   int
+	subject string
 }
 
 type slotKey struct{}
@@ -187,10 +193,16 @@ func newExchangeCounter(issuerURL string) *exchangeCounter {
 		}
 		res.Body = io.NopCloser(bytes.NewReader(body))
 		var reply struct {
-			Error string `json:"error"`
+			Error       string `json:"error"`
+			AccessToken string `json:"access_token"`
 		}
 		json.Unmarshal(body, &reply)
-		e.record(res.Request, strings.TrimSpace(fmt.Sprintf("%d %s", res.StatusCode, reply.Error)))
+		outcome := strings.TrimSpace(fmt.Sprintf("%d %s", res.StatusCode, reply.Error))
+		if slot, ok := res.Request.Context().Value(slotKey{}).(exchangeSlot); ok && res.StatusCode == http.StatusOK &&
+			reply.AccessToken != "" && reply.AccessToken == slot.subject {
+			outcome = subjectTokenReturned
+		}
+		e.record(res.Request, outcome)
 		return nil
 	}
 	// Only a request the gateway gave up on had no answer; any other failure
@@ -208,11 +220,11 @@ func newExchangeCounter(issuerURL string) *exchangeCounter {
 }
 
 func (e *exchangeCounter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// The whole body is read and passed on, so the issuer sees the request
-	// exactly as sent, whatever its size.
-	body, err := io.ReadAll(r.Body)
+	// A request is passed on whole or not at all: one larger than the
+	// issuer's own limit is refused here rather than cut short.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err != nil {
-		http.Error(w, "unreadable body", http.StatusBadRequest)
+		http.Error(w, "request too large or unreadable", http.StatusRequestEntityTooLarge)
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
@@ -223,7 +235,7 @@ func (e *exchangeCounter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		target = form.Get("audience")
 	}
 	e.mu.Lock()
-	slot := exchangeSlot{target, len(e.byTarget[target])}
+	slot := exchangeSlot{target, len(e.byTarget[target]), form.Get("subject_token")}
 	e.byTarget[target] = append(e.byTarget[target], "")
 	e.mu.Unlock()
 	e.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), slotKey{}, slot)))

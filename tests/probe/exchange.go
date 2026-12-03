@@ -391,7 +391,7 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 	for _, tc := range []struct{ what, url, resource, outcome string }{
 		{"a resource the issuer does not list", unknownTargetGateway, resourceOf("governed7"), "400 invalid_target"},
 		{"an issuer slower than the exchange timeout", slowExchangeGateway, resourceOf("governed6"), noAnswer},
-		{"the caller's own token handed back", handedBackGateway, resourceOf("governed8"), "200"},
+		{"the caller's own token handed back", handedBackGateway, resourceOf("governed8"), "200 subject token returned"},
 		{"a client secret the issuer refuses", wrongSecretGateway, first, "401 invalid_client"},
 	} {
 		// A fresh caller each time, so no cached token can answer.

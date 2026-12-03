@@ -3,9 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,8 +10,8 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -66,55 +63,25 @@ func main() {
 	// forwards.
 	var paramHeaders atomic.Value
 	paramHeaders.Store([]string{})
-	// The gateway's token exchange: this server also acts as the identity
-	// provider's token endpoint, and accepts only tokens it issued itself, so
-	// a caller's own credential is never accepted.
-	var exchanges, withIssuedToken atomic.Uint64
-	var issued sync.Map
-	http.HandleFunc("/exchange", func(w http.ResponseWriter, r *http.Request) {
-		exchanges.Add(1)
-		refuse := func(code string) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]string{"error": code})
-		}
-		client, secret, ok := r.BasicAuth()
-		if r.Method != http.MethodPost || r.ParseForm() != nil || !ok || client != "gateway" || secret != "test-only-secret" ||
-			r.PostForm.Get("grant_type") != "urn:ietf:params:oauth:grant-type:token-exchange" ||
-			r.PostForm.Get("subject_token_type") != "urn:ietf:params:oauth:token-type:access_token" ||
-			r.PostForm.Get("resource") != "http://upstream:8000/mcp" || r.PostForm.Has("audience") || r.PostForm.Get("subject_token") == "" {
-			refuse("invalid_request")
-			return
-		}
-		// A caller whose subject is "refused" is refused, so the gateway's
-		// handling of a failed exchange can be tested.
-		if subjectOf(r.PostForm.Get("subject_token")) == "refused" {
-			refuse("invalid_grant")
-			return
-		}
-		random := make([]byte, 16)
-		rand.Read(random)
-		token := "issued-" + hex.EncodeToString(random)
-		// A caller whose subject is "echo" gets its own token back, as a
-		// faulty provider or adapter might send it.
-		if subjectOf(r.PostForm.Get("subject_token")) == "echo" {
-			token = r.PostForm.Get("subject_token")
-		}
-		issued.Store(token, true)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"access_token": token, "token_type": "Bearer",
-			"issued_token_type": "urn:ietf:params:oauth:token-type:access_token", "expires_in": 300})
-	})
+	// Token exchange: requests to the identity provider's token endpoint pass
+	// through here to the example issuer unchanged, so the probe can count
+	// exchange attempts for each target.
+	exchanges := newExchangeCounter(os.Getenv("UPSTREAM_ISSUER_URL"))
+	http.Handle("/oauth/token", exchanges)
+	tokens := newTokenChecker(os.Getenv("UPSTREAM_ISSUER_URL"), os.Getenv("UPSTREAM_TOKEN_ISSUER"), strings.Split(os.Getenv("UPSTREAM_TOKEN_AUDIENCES"), ","))
+	var tokenLog requestLog
 	http.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		lastVersion.Store(r.Header.Get("MCP-Protocol-Version"))
-		if authorization := r.Header.Get("Authorization"); authorization != "" {
-			token, ok := strings.CutPrefix(authorization, "Bearer ")
-			if _, known := issued.Load(token); !ok || !known {
-				http.Error(w, "unexpected caller credential", http.StatusBadRequest)
-				return
-			}
-			withIssuedToken.Add(1)
+		// Proxies without token exchange forward no credential; a token must
+		// have been issued for this server, as MCP requires of a server.
+		entry := tokens.check(r.Header.Values("Authorization"))
+		entry.Method, entry.Count = describe(r)
+		tokenLog.add(entry)
+		if entry.Refused != "" {
+			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+			http.Error(w, "token refused: "+entry.Refused, http.StatusUnauthorized)
+			return
 		}
 		if r.Header.Get("X-API-Key") != "" {
 			http.Error(w, "unexpected caller credential", http.StatusBadRequest)
@@ -155,26 +122,37 @@ func main() {
 	})
 	http.HandleFunc("/requests", func(w http.ResponseWriter, _ *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"requests": requests.Load(), "arguments": lastArgs.Load(), "protocolVersion": lastVersion.Load(), "lastCall": lastCall.Load(), "regionHeader": regionHeader.Load(), "paramHeaders": paramHeaders.Load(),
-			"exchanges": exchanges.Load(), "withIssuedToken": withIssuedToken.Load()})
+			"exchanges": exchanges.outcomes()})
+	})
+	// /tokens lists what each request to /mcp carried, from the given index
+	// on, so the probe can check every request a step sent.
+	http.HandleFunc("/tokens", func(w http.ResponseWriter, r *http.Request) {
+		since, _ := strconv.Atoi(r.URL.Query().Get("since"))
+		json.NewEncoder(w).Encode(tokenLog.since(since))
 	})
 	log.Fatal(http.ListenAndServe(":8000", nil))
 }
 
-// subjectOf reads a JWT's sub claim without verifying it; the gateway has
-// already verified the token.
-func subjectOf(token string) string {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return ""
+// describe names a request to /mcp for the log of tokens: its JSON-RPC method,
+// or the HTTP method of a request without a body, and the count argument of a
+// tool call, so tests can tell which call carried which token. It leaves the
+// body for the MCP server to read.
+func describe(r *http.Request) (string, *int) {
+	if r.Method != http.MethodPost {
+		return r.Method, nil
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	var claims struct {
-		Sub string `json:"sub"`
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), r.Body))
+	var request struct {
+		Method string `json:"method"`
+		Params struct {
+			Arguments arguments `json:"arguments"`
+		} `json:"params"`
 	}
-	if err != nil || json.Unmarshal(payload, &claims) != nil {
-		return ""
+	if err != nil || json.Unmarshal(body, &request) != nil {
+		return "", nil
 	}
-	return claims.Sub
+	return request.Method, request.Params.Arguments.Count
 }
 
 // cutReply answers a tools/list whose cursor names a way to cut the reply

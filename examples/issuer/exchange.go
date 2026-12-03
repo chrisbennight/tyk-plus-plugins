@@ -54,7 +54,9 @@ func (s *server) exchangeToken(w http.ResponseWriter, r *http.Request, clientID 
 		return
 	}
 	subject, ok := s.verifySubject(form.Get("subject_token"))
-	if !ok {
+	// A subject the target does not list is unacceptable by policy, which
+	// RFC 8693 section 2.2.2 also answers with invalid_request.
+	if !ok || (t.Subjects != nil && !slices.Contains(t.Subjects, subject)) {
 		tokenError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -67,6 +69,11 @@ func (s *server) exchangeToken(w http.ResponseWriter, r *http.Request, clientID 
 		if s.sleep(r.Context(), time.Duration(t.DelayMilliseconds)*time.Millisecond) != nil {
 			return // The caller gave up; there is no one to answer.
 		}
+	}
+	if t.ReturnSubjectToken {
+		writeTokens(w, map[string]any{"access_token": form.Get("subject_token"), "issued_token_type": tokenTypeAccessToken,
+			"token_type": "Bearer", "expires_in": s.deck.LifetimeSeconds})
+		return
 	}
 	jti, err := randomID()
 	if err != nil {

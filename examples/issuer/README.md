@@ -99,6 +99,8 @@ List the targets under `targets`, keyed by resource URI, and give the exchanging
 - `audience` is an optional logical name for the target, unique in the deck.
 - `scopes` lists the scope values a token for the target may carry.
 - `delayMilliseconds` (at most 60000) holds every accepted exchange for the target that long before answering, so a test can make its caller time out. This is a test-only fault mode, not standard behaviour.
+- `subjects` lists the only subjects the target issues tokens for. A subject token for anyone else is refused as unacceptable by policy, as when a user does not pass an application's access policy. Leave it out to allow every subject.
+- `returnSubjectToken` answers every accepted exchange for the target with the subject token itself instead of a new token, as a faulty identity provider or adapter might, so a test can check that its client refuses it. This is a test-only fault mode, not standard behaviour.
 
 A request is a `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:token-exchange`, `subject_token`, `subject_token_type` (`urn:ietf:params:oauth:token-type:access_token` or `urn:ietf:params:oauth:token-type:jwt`), one target, and optionally `scope` and `requested_token_type=urn:ietf:params:oauth:token-type:access_token`. The gateway names the target with `resource`, as the [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#resource-parameter-implementation) requires; `audience` with a target's name is also accepted. Resource URIs are compared exactly.
 
@@ -110,9 +112,10 @@ Each refusal uses the error code the standards give, so a test can trigger it on
 | --- | --- |
 | `401 invalid_client` | a wrong or missing client secret, or a malformed HTTP Basic header; after an HTTP Basic attempt the response also carries `WWW-Authenticate: Basic` |
 | `400 unauthorized_client` | the grant from a client whose `grants` do not include it |
-| `400 invalid_request` | HTTP Basic together with `client_secret` in the form; a missing `subject_token` or `subject_token_type`; an unsupported `subject_token_type` or `requested_token_type`; any `actor_token` or `actor_token_type`; any parameter other than `resource` and `audience` sent twice; or a subject token that is not a valid token from this issuer for the deck's `audience`: expired, not yet valid, signed with `?key=unpublished`, from another issuer, for another audience, without `sub` or `exp`, or not `RS256` |
+| `400 invalid_request` | HTTP Basic together with `client_secret` in the form; a missing `subject_token` or `subject_token_type`; an unsupported `subject_token_type` or `requested_token_type`; any `actor_token` or `actor_token_type`; any parameter other than `resource` and `audience` sent twice; or a subject token that is not a valid token from this issuer for the deck's `audience`: expired, not yet valid, signed with `?key=unpublished`, from another issuer, for another audience, without `sub` or `exp`, or not `RS256`; or a subject the target's `subjects` does not list |
 | `400 invalid_target` | no target, more than one (including `resource` with `audience`), a resource that is not an absolute URI without a fragment, or a resource or audience the deck does not list |
 | `400 invalid_scope` | a scope value the target does not list |
 | a slow answer | a target with `delayMilliseconds` |
+| the subject token handed back | a target with `returnSubjectToken` |
 
 RFC 8693 requires `invalid_request` for a subject or actor token that is invalid or unacceptable by policy ([section 2.2.2](https://www.rfc-editor.org/rfc/rfc8693#section-2.2.2)), so this grant never answers `invalid_grant`. The issuer accepts no actor tokens, so any is unacceptable by policy.

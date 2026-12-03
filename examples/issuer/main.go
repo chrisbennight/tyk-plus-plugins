@@ -195,6 +195,15 @@ type target struct {
 	// long before answering, so a test can make its caller time out. It is a
 	// test-only fault mode, not standard behaviour.
 	DelayMilliseconds int64 `json:"delayMilliseconds"`
+	// Subjects, when set, are the only subjects the target issues tokens
+	// for. A subject token naming anyone else is unacceptable by policy, as
+	// when a user does not pass an application's access policy.
+	Subjects []string `json:"subjects"`
+	// ReturnSubjectToken answers every accepted exchange for this target with
+	// the subject token itself instead of a new token, as a faulty identity
+	// provider or adapter might, so a test can check that its client refuses
+	// it. It is a test-only fault mode, not standard behaviour.
+	ReturnSubjectToken bool `json:"returnSubjectToken"`
 }
 
 // The grant types the token endpoint supports.
@@ -319,6 +328,14 @@ func loadDeck(path string) (*deck, error) {
 		}
 		if t.DelayMilliseconds < 0 || t.DelayMilliseconds > maxDelayMilliseconds {
 			return nil, fmt.Errorf("target %q: delayMilliseconds must be between 0 and %d", resource, maxDelayMilliseconds)
+		}
+		if t.Subjects != nil && len(t.Subjects) == 0 {
+			return nil, fmt.Errorf("target %q: subjects must list at least one subject, or be left out to allow every subject", resource)
+		}
+		for _, subject := range t.Subjects {
+			if subject == "" {
+				return nil, fmt.Errorf("target %q: a subject must not be empty", resource)
+			}
 		}
 	}
 	return &d, nil

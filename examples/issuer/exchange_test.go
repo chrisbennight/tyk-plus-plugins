@@ -31,7 +31,9 @@ const exchangeDeck = `{
   },
   "targets": {
     "https://notes.example/mcp": {"audience": "notes", "scopes": ["notes:read", "notes:write"]},
-    "https://slow.example/mcp": {"delayMilliseconds": 1500}
+    "https://slow.example/mcp": {"delayMilliseconds": 1500},
+    "https://private.example/mcp": {"subjects": ["svc-7"]},
+    "https://echo.example/mcp": {"returnSubjectToken": true}
   }
 }`
 
@@ -465,6 +467,8 @@ func TestDeckTargetsAndGrantsAreChecked(t *testing.T) {
 		"negative delay":                 `"targets":{"https://a.example/mcp":{"delayMilliseconds":-1}}`,
 		"long delay":                     `"targets":{"https://a.example/mcp":{"delayMilliseconds":60001}}`,
 		"unknown target field":           `"targets":{"https://a.example/mcp":{"extra":1}}`,
+		"empty subjects":                 `"targets":{"https://a.example/mcp":{"subjects":[]}}`,
+		"empty subject":                  `"targets":{"https://a.example/mcp":{"subjects":[""]}}`,
 		"unknown grant":                  `"clients":{"c":{"secret":"s","grants":["client_credentials"]}}`,
 		"code without redirect":          `"clients":{"c":{"secret":"s","grants":["authorization_code","urn:ietf:params:oauth:grant-type:token-exchange"]}}`,
 	} {
@@ -479,5 +483,45 @@ func TestDeckTargetsAndGrantsAreChecked(t *testing.T) {
 		`"https://b.example/mcp?x=%2F":{}}`
 	if _, err := loadDeck(writeDeck(t, "{"+base+","+ok+"}")); err != nil {
 		t.Fatalf("an exchange-only client and a URN target were refused: %v", err)
+	}
+}
+
+func TestExchangeForATargetThatListsSubjects(t *testing.T) {
+	s, _, _ := newExchangeServer(t)
+	form := exchangeForm(personToken(t, s, "scoped"))
+	form.Set("resource", "https://private.example/mcp")
+	rec := exchange(t, s, form, "gateway", "gw-secret")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a listed subject: %d %s", rec.Code, rec.Body)
+	}
+	resp, _ := decodeExchange(t, rec)
+	if _, claims, _ := verify(t, s, resp.AccessToken); claims["sub"] != "svc-7" || claims["aud"] != "https://private.example/mcp" {
+		t.Fatalf("claims %v", claims)
+	}
+	// A valid subject token for a subject the target does not list is
+	// unacceptable by policy.
+	form.Set("subject_token", personToken(t, s, "reviewer"))
+	rec = exchange(t, s, form, "gateway", "gw-secret")
+	if resp, _ := decodeExchange(t, rec); rec.Code != http.StatusBadRequest || resp.Error != "invalid_request" || resp.AccessToken != "" {
+		t.Fatalf("an unlisted subject: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestExchangeForATargetThatReturnsTheSubjectToken(t *testing.T) {
+	s, _, _ := newExchangeServer(t)
+	subject := personToken(t, s, "reviewer")
+	form := exchangeForm(subject)
+	form.Set("resource", "https://echo.example/mcp")
+	rec := exchange(t, s, form, "gateway", "gw-secret")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("exchange: %d %s", rec.Code, rec.Body)
+	}
+	if resp, _ := decodeExchange(t, rec); resp.AccessToken != subject || resp.TokenType != "Bearer" || resp.IssuedTokenType != tokenTypeAccessToken {
+		t.Fatalf("response %+v did not hand back the subject token", resp)
+	}
+	// The fault applies only to exchanges the issuer accepts.
+	form.Set("subject_token", "not-a-token")
+	if resp, _ := decodeExchange(t, exchange(t, s, form, "gateway", "gw-secret")); resp.Error != "invalid_request" {
+		t.Fatalf("an invalid subject token was answered %+v", resp)
 	}
 }

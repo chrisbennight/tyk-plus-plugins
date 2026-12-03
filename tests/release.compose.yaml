@@ -4,7 +4,7 @@
 services:
   gateway:
     build:
-      # The test target adds a second proxy to the released gateway, which
+      # The test target adds the test proxies to the released gateway, which
       # replaces the gateway stage of the build.
       additional_contexts:
         gateway: docker-image://${GATEWAY_IMAGE:?set GATEWAY_IMAGE}

@@ -10,9 +10,18 @@ import (
 	"strings"
 )
 
-// exchangeGateway is the proxy with token exchange on. The test upstream is
-// also its token endpoint, and accepts only tokens it issued.
-const exchangeGateway = "http://gateway:8080/mcp3/"
+// The proxies with token exchange on, on the gateway with Code Mode on.
+// governed3 and governed5 each name their own upstream audience, which the
+// issuer issues tokens for; the issuer answers governed6 too slowly, does not
+// list governed7's resource, and hands back the caller's own token for
+// governed8.
+const (
+	exchangeGateway       = "http://gateway:8080/mcp3/"
+	secondExchangeGateway = "http://gateway:8080/mcp5/"
+	slowExchangeGateway   = "http://gateway:8080/mcp6/"
+	unknownTargetGateway  = "http://gateway:8080/mcp7/"
+	handedBackGateway     = "http://gateway:8080/mcp8/"
+)
 
 // unlistedGateway leaves credential stripping off like the exchange proxy,
 // but is missing from the exchange settings, as a mistyped proxy ID would
@@ -25,26 +34,130 @@ const unlistedGateway = "http://gateway:8080/mcp4/"
 // caller's token.
 const peerExchangeGateway = "http://gateway-peer:8080/mcp3/"
 
-// exchanged reports how many token exchanges the test token endpoint
-// received, and how many upstream requests carried a token it issued.
-func exchanged() (exchanges, withIssuedToken int) {
+// wrongSecretGateway is the exchange proxy on a gateway whose client secret
+// the issuer refuses.
+const wrongSecretGateway = "http://gateway-wrong-secret:8080/mcp3/"
+
+// resourceOf is the upstream resource URI a test proxy names in its exchanges,
+// which the issued token's aud carries.
+func resourceOf(proxy string) string { return "https://upstream.test/" + proxy }
+
+// The subjects the issuer issues governed3's tokens for, and one it refuses.
+const (
+	allowedSubject      = "alice"
+	otherAllowedSubject = "bob"
+	refusedSubject      = "mallory"
+)
+
+// tokenEntry is what the upstream recorded about one request it received.
+type tokenEntry struct {
+	Token    bool     `json:"token"`
+	Aud      []string `json:"aud"`
+	Sub      string   `json:"sub"`
+	ClientID string   `json:"clientId"`
+	Typ      string   `json:"typ"`
+	Refused  string   `json:"refused"`
+	Method   string   `json:"method"`
+	Count    *int     `json:"count"`
+}
+
+// tokensSince returns how many requests the upstream has recorded, and the
+// entries from index i on.
+func tokensSince(i int) (int, []tokenEntry) {
+	res, err := httpClient.Get(fmt.Sprintf("http://upstream:8000/tokens?since=%d", i))
+	check(err == nil, "upstream: %v", err)
+	defer res.Body.Close()
+	var body struct {
+		Total   int          `json:"total"`
+		Entries []tokenEntry `json:"entries"`
+	}
+	check(json.NewDecoder(res.Body).Decode(&body) == nil, "upstream reply")
+	return body.Total, body.Entries
+}
+
+// exchangeCounts reports how many exchanges the gateways asked the issuer
+// for, by the resource each named.
+func exchangeCounts() map[string]int {
 	res, err := httpClient.Get("http://upstream:8000/requests")
 	check(err == nil, "upstream: %v", err)
 	defer res.Body.Close()
 	var body struct {
-		Exchanges       int `json:"exchanges"`
-		WithIssuedToken int `json:"withIssuedToken"`
+		Exchanges map[string]int `json:"exchanges"`
 	}
 	check(json.NewDecoder(res.Body).Decode(&body) == nil, "upstream reply")
-	return body.Exchanges, body.WithIssuedToken
+	return body.Exchanges
 }
 
-// exchangeSuite checks token exchange end to end. A token caller's requests
-// reach the upstream with a token the token endpoint issued, never the
-// caller's own; when the exchange fails, nothing is forwarded; a call the
-// rules refuse is refused before any exchange; and key callers are refused
-// every request, even for Code Mode's own tools, and do not find the proxy's
-// tools through Code Mode on another proxy.
+// totalExchanges adds up exchange counts.
+func totalExchanges(counts map[string]int) int {
+	total := 0
+	for _, n := range counts {
+		total += n
+	}
+	return total
+}
+
+// issued checks one request's entry: a token the upstream accepted, issued
+// for aud and naming sub.
+func (e tokenEntry) issued(aud, sub string) bool {
+	return e.Token && e.Refused == "" && slices.Equal(e.Aud, []string{aud}) && e.Sub == sub
+}
+
+// issuedFor checks that every request a step sent upstream carried a token
+// issued for aud, naming sub, and that the step sent at least one.
+func issuedFor(what, aud, sub string, step func()) {
+	before, _ := tokensSince(0)
+	step()
+	_, entries := tokensSince(before)
+	check(len(entries) > 0, "%s sent nothing upstream", what)
+	for _, e := range entries {
+		check(e.issued(aud, sub), "%s: a request upstream carried %+v, want a token for %s naming %s", what, e, aud, sub)
+	}
+}
+
+// credentialsUnavailable reports whether a JSON-RPC reply is the refusal a
+// request gets when no upstream credential can be had; a request without an
+// ID gets failedExchangeStatus alone.
+func credentialsUnavailable(r response) bool {
+	return r.Status == failedExchangeStatus && r.Error != nil && r.Error.Code == -32603 && r.Error.Message == "Upstream credentials unavailable"
+}
+
+const failedExchangeStatus = http.StatusServiceUnavailable
+
+// failedExchange checks that a request whose exchange for resource fails is
+// refused as refusal reports, after exactly one exchange attempt, with
+// nothing forwarded.
+func failedExchange(version, what, resource string, refusal func() (bool, string)) {
+	tokensBefore, _ := tokensSince(0)
+	requestsBefore, _ := observed()
+	countsBefore := exchangeCounts()
+	ok, got := refusal()
+	tokensAfter, _ := tokensSince(0)
+	requestsAfter, _ := observed()
+	countsAfter := exchangeCounts()
+	check(ok && tokensAfter == tokensBefore && requestsAfter == requestsBefore &&
+		countsAfter[resource] == countsBefore[resource]+1 && totalExchanges(countsAfter) == totalExchanges(countsBefore)+1,
+		"%s: %s after a failed exchange: %s (requests %d -> %d, exchanges for %s %d -> %d, in all %d -> %d)",
+		version, what, got, requestsBefore, requestsAfter, resource, countsBefore[resource], countsAfter[resource],
+		totalExchanges(countsBefore), totalExchanges(countsAfter))
+}
+
+// failedRPC checks a request with an ID whose exchange fails.
+func failedRPC(version, what, resource string, send func() response) {
+	failedExchange(version, what, resource, func() (bool, string) {
+		r := send()
+		return credentialsUnavailable(r), r.String()
+	})
+}
+
+// exchangeSuite checks token exchange end to end against the example issuer.
+// A token caller's requests reach the upstream with a token the issuer
+// issued for that proxy's upstream, naming the caller, never the caller's
+// own; a Code Mode program calling two exchange proxies sends each its own
+// audience; when the exchange fails, nothing is forwarded; a call the rules
+// refuse is refused before any exchange; and key callers are refused every
+// request, even for Code Mode's own tools, and do not find the proxy's tools
+// through Code Mode on another proxy.
 func exchangeSuite(k keys, version string) {
 	tools := map[string]any{
 		"lookup": map[string]any{"facts": args("readOnly", true), "arguments": args("count", "long")},
@@ -53,75 +166,98 @@ func exchangeSuite(k keys, version string) {
 	inventory, _ := json.Marshal(map[string]any{
 		"governed":  map[string]any{"upstream": upstream, "tools": tools},
 		"governed3": map[string]any{"upstream": upstream, "tools": tools},
+		"governed5": map[string]any{"upstream": upstream, "tools": tools},
 	})
 	report := publish("activated", map[string]string{"rules.cedar": codeModeRules, "approved_tools.json": string(inventory), "checks.json": "[]"})
 	// The peer refreshes on its own, and decides with this set below.
 	awaitPeerSet(report["active"])
 
-	// The upstream accepts only tokens the token endpoint issued, so every
-	// request below that succeeds carried an exchanged token.
-	// The token is distinct for each version, so neither finds the other's
-	// exchanged token cached.
-	tok := bearerCred(token("published", args("app_roles", []string{"support"}, "jti", "exchange-"+version)))
-	// Every request each step sends upstream must carry an issued token.
-	allIssued := func(what string, step func()) {
-		requestsBefore, _ := observed()
-		_, issuedBefore := exchanged()
-		step()
-		requestsAfter, _ := observed()
-		_, issuedAfter := exchanged()
-		check(requestsAfter > requestsBefore && issuedAfter-issuedBefore == requestsAfter-requestsBefore,
-			"%s: %s sent %d requests upstream, %d with an issued token", version, what, requestsAfter-requestsBefore, issuedAfter-issuedBefore)
+	// Each caller's token is distinct for each version, so neither finds the
+	// other's exchanged token cached.
+	callerToken := func(sub, name string) credential {
+		return bearerCred(token("published", args("sub", sub, "app_roles", []string{"support"}, "jti", name+"-"+version)))
 	}
-	exchangesBefore, _ := exchanged()
+	first, second := resourceOf("governed3"), resourceOf("governed5")
+	tok := callerToken(allowedSubject, "exchange")
+	exchangesBefore := exchangeCounts()
 	var c *conn
-	allIssued("the handshake", func() { c = connectAt(exchangeGateway, tok, version) })
-	allIssued("tools/list", func() {
+	issuedFor(version+": the handshake", first, allowedSubject, func() { c = connectAt(exchangeGateway, tok, version) })
+	issuedFor(version+": tools/list", first, allowedSubject, func() {
 		catalog := catalogOf(c, tok)
 		check(catalog["lookup"] != nil, "%s: the exchange proxy listed %v", version, catalog)
 	})
-	allIssued("a permitted call", func() { call(c, tok, "lookup", args("count", 1), "found") })
+	issuedFor(version+": a permitted call", first, allowedSubject, func() { call(c, tok, "lookup", args("count", 1), "found") })
 	if version == olderProtocol {
 		// The event stream and the session teardown carry the exchanged
-		// token too; the teardown comes last, as it ends the session.
-		for _, method := range []string{http.MethodGet, http.MethodDelete} {
-			allIssued(method+" in the session", func() { c.bare(tok, method, nil, c.sessionFor(tok)) })
+		// token too. The teardown comes after the checks below, as it ends
+		// the session they use.
+		issuedFor(version+": the event stream", first, allowedSubject, func() { c.bare(tok, http.MethodGet, nil, c.sessionFor(tok)) })
+	}
+	// One exchange serves the caller's requests while its token is cached.
+	check(exchangeCounts()[first]-exchangesBefore[first] == 1, "%s: exchanges for one caller %v -> %v", version, exchangesBefore, exchangeCounts())
+
+	// Another caller on the same proxy gets a token naming them, never the
+	// first caller's cached one.
+	other := callerToken(otherAllowedSubject, "exchange-other")
+	issuedFor(version+": a second caller", first, otherAllowedSubject, func() {
+		c2 := connectAt(exchangeGateway, other, version)
+		call(c2, other, "lookup", args("count", 1), "found")
+	})
+
+	// The second exchange proxy names its own audience.
+	var c5 *conn
+	issuedFor(version+": the second proxy", second, allowedSubject, func() {
+		c5 = connectAt(secondExchangeGateway, tok, version)
+		call(c5, tok, "lookup", args("count", 1), "found")
+	})
+
+	// A Code Mode program calling both exchange proxies sends each call with
+	// its own proxy's audience. The count argument tells the calls apart.
+	before, _ := tokensSince(0)
+	both := execute(c, tok, `
+const [a, b] = await Promise.all([connectors.governed3.lookup({ count: 3 }), connectors.governed5.lookup({ count: 5 })]);
+return [a.content[0].text, b.content[0].text];`, nil, nil)
+	both.succeeded(version+" a program calling both exchange proxies", []string{"found", "found"})
+	// The run closes the session it opened on governed5 after it replies.
+	quiet()
+	_, entries := tokensSince(before)
+	calls := map[int]string{}
+	for _, e := range entries {
+		check(e.Token && e.Refused == "" && e.Sub == allowedSubject && len(e.Aud) == 1 && (e.Aud[0] == first || e.Aud[0] == second),
+			"%s: a request from a program carried %+v", version, e)
+		if e.Method == "tools/call" && e.Count != nil {
+			calls[*e.Count] = e.Aud[0]
 		}
 	}
-	exchangesAfter, _ := exchanged()
-	// One exchange serves the caller's requests while its token is cached.
-	check(exchangesAfter-exchangesBefore == 1, "%s: exchanges %d -> %d", version, exchangesBefore, exchangesAfter)
+	check(len(calls) == 2 && calls[3] == first && calls[5] == second, "%s: a program's calls carried audiences %v", version, calls)
+
+	if version == olderProtocol {
+		issuedFor(version+": the session teardown", first, allowedSubject, func() { c.bare(tok, http.MethodDelete, nil, c.sessionFor(tok)) })
+	}
+
 	// The rules refuse this call, so it is refused like any other, without
 	// an exchange. The caller's token is new, so an exchange attempt could
 	// not be hidden by the cache.
-	fresh := bearerCred(token("published", args("app_roles", []string{"support"}, "jti", "exchange-refused-"+version)))
+	fresh := callerToken(allowedSubject, "exchange-refused")
+	countsBefore := exchangeCounts()
 	call(c, fresh, "change", args("count", 2))
-	exchangesRefused, _ := exchanged()
-	check(exchangesRefused == exchangesAfter, "%s: a refused call was exchanged: %d -> %d", version, exchangesAfter, exchangesRefused)
+	countsAfter := exchangeCounts()
+	check(totalExchanges(countsAfter) == totalExchanges(countsBefore), "%s: a refused call was exchanged: %v -> %v", version, countsBefore, countsAfter)
 
-	// The token endpoint refuses this caller, so nothing is forwarded.
-	refused := bearerCred(token("published", args("sub", "refused", "app_roles", []string{"support"})))
-	unavailable := func(what string, send func() response) {
-		before, _ := observed()
-		exchangesBefore, _ := exchanged()
-		r := send()
-		after, _ := observed()
-		exchangesAfter, _ := exchanged()
-		check(r.Status == http.StatusServiceUnavailable && r.Error != nil && r.Error.Code == -32603 && r.Error.Message == "Upstream credentials unavailable" &&
-			after == before && exchangesAfter == exchangesBefore+1,
-			"%s: %s after a refused exchange: %v (requests %d -> %d, exchanges %d -> %d)", version, what, r, before, after, exchangesBefore, exchangesAfter)
-	}
+	// The issuer refuses a caller governed3's target does not list, so
+	// nothing is forwarded, and each request makes exactly one attempt.
+	refused := callerToken(refusedSubject, "exchange-mallory")
 	failed := &conn{url: exchangeGateway, version: version}
 	handshake := "initialize"
 	if version == newerProtocol {
 		handshake = "server/discover"
 	}
-	unavailable(handshake, func() response {
+	failedRPC(version, handshake+" for a caller the issuer refuses", first, func() response {
 		return failed.rpc(refused, handshake, map[string]any{"protocolVersion": olderProtocol, "capabilities": map[string]any{},
 			"clientInfo": map[string]any{"name": "probe", "version": "1"}})
 	})
-	unavailable("tools/list", func() response { return failed.rpc(refused, "tools/list", map[string]any{}) })
-	unavailable("a permitted tool call", func() response {
+	failedRPC(version, "tools/list for a caller the issuer refuses", first, func() response { return failed.rpc(refused, "tools/list", map[string]any{}) })
+	failedRPC(version, "a permitted tool call for a caller the issuer refuses", first, func() response {
 		return failed.rpc(refused, "tools/call", map[string]any{"name": "lookup", "arguments": args("count", 1)})
 	})
 	if version == olderProtocol {
@@ -132,50 +268,53 @@ func exchangeSuite(k keys, version string) {
 			what, method string
 			body         []byte
 		}{{"notification", http.MethodPost, notification}, {"event stream", http.MethodGet, nil}, {"session teardown", http.MethodDelete, nil}} {
-			before, _ := observed()
-			exchangesBefore, _ := exchanged()
-			// No session: a session ID this caller did not open would be
-			// refused before the exchange this checks.
-			status, body := failed.bare(refused, request.method, request.body, "")
-			after, _ := observed()
-			exchangesAfter, _ := exchanged()
-			check(status == http.StatusServiceUnavailable && strings.TrimSpace(body) == "" && after == before && exchangesAfter == exchangesBefore+1,
-				"%s: %s after a refused exchange got %d %q (requests %d -> %d, exchanges %d -> %d)",
-				version, request.what, status, body, before, after, exchangesBefore, exchangesAfter)
+			failedExchange(version, request.what+" for a caller the issuer refuses", first, func() (bool, string) {
+				// No session: a session ID this caller did not open would be
+				// refused before the exchange this checks.
+				status, body := failed.bare(refused, request.method, request.body, "")
+				return status == failedExchangeStatus && strings.TrimSpace(body) == "", fmt.Sprintf("%d %q", status, body)
+			})
 		}
 	}
 
+	// Exchanges that fail for other reasons forward nothing either.
+	for _, tc := range []struct{ what, url, resource string }{
+		{"a resource the issuer does not list", unknownTargetGateway, resourceOf("governed7")},
+		{"an issuer slower than the exchange timeout", slowExchangeGateway, resourceOf("governed6")},
+		{"the caller's own token handed back", handedBackGateway, resourceOf("governed8")},
+		{"a client secret the issuer refuses", wrongSecretGateway, first},
+	} {
+		// A fresh caller each time, so no cached token can answer.
+		cred := callerToken(allowedSubject, "exchange-"+tc.resource+"-"+tc.url)
+		failedRPC(version, "tools/list with "+tc.what, tc.resource, func() response {
+			return (&conn{url: tc.url, version: version}).rpc(cred, "tools/list", map[string]any{})
+		})
+	}
+
 	// Exchange works the same on the peer, which has Code Mode off.
-	peerToken := bearerCred(token("published", args("app_roles", []string{"support"}, "jti", "exchange-peer-"+version)))
+	peerToken := callerToken(allowedSubject, "exchange-peer")
+	peerBefore := exchangeCounts()
 	var peer *conn
-	peerExchangesBefore, _ := exchanged()
-	allIssued("the peer's handshake", func() { peer = connectAt(peerExchangeGateway, peerToken, version) })
-	allIssued("the peer's tools/list", func() {
+	issuedFor(version+": the peer's handshake", first, allowedSubject, func() { peer = connectAt(peerExchangeGateway, peerToken, version) })
+	issuedFor(version+": the peer's tools/list", first, allowedSubject, func() {
 		catalog := catalogOf(peer, peerToken)
 		check(catalog["lookup"] != nil, "%s: the peer's exchange proxy listed %v", version, catalog)
 	})
-	allIssued("a permitted call on the peer", func() { call(peer, peerToken, "lookup", args("count", 1), "found") })
-	peerExchangesAfter, _ := exchanged()
-	check(peerExchangesAfter-peerExchangesBefore == 1, "%s: the peer made %d exchanges for one caller", version, peerExchangesAfter-peerExchangesBefore)
-
-	// A provider that hands back the caller's own token has issued nothing,
-	// so nothing is forwarded.
-	echoed := bearerCred(token("published", args("sub", "echo", "app_roles", []string{"support"})))
-	unavailable("tools/list with the caller's token handed back", func() response { return failed.rpc(echoed, "tools/list", map[string]any{}) })
+	issuedFor(version+": a permitted call on the peer", first, allowedSubject, func() { call(peer, peerToken, "lookup", args("count", 1), "found") })
+	check(exchangeCounts()[first]-peerBefore[first] == 1, "%s: the peer made %d exchanges for one caller", version, exchangeCounts()[first]-peerBefore[first])
 
 	// A proxy that leaves stripping off without exchange forwards nothing,
 	// for token and key callers alike, and makes no exchange.
 	unlisted := &conn{url: unlistedGateway, version: version}
 	for name, cred := range map[string]credential{"token": tok, "key": k.support} {
 		before, _ := observed()
-		exchangesBefore, _ := exchanged()
+		countsBefore := exchangeCounts()
 		r := unlisted.rpc(cred, "tools/list", map[string]any{})
 		after, _ := observed()
-		exchangesAfter, _ := exchanged()
-		check(r.Status == http.StatusServiceUnavailable && r.Error != nil && r.Error.Message == "Upstream credentials unavailable" &&
-			after == before && exchangesAfter == exchangesBefore,
-			"%s: %s caller on a proxy with stripping off and no exchange: %v (requests %d -> %d, exchanges %d -> %d)",
-			version, name, r, before, after, exchangesBefore, exchangesAfter)
+		countsAfter := exchangeCounts()
+		check(credentialsUnavailable(r) && after == before && totalExchanges(countsAfter) == totalExchanges(countsBefore),
+			"%s: %s caller on a proxy with stripping off and no exchange: %v (requests %d -> %d, exchanges %v -> %v)",
+			version, name, r, before, after, countsBefore, countsAfter)
 	}
 
 	// A key caller has no token to exchange, so it is refused every request,
@@ -192,10 +331,11 @@ func exchangeSuite(k keys, version string) {
 		return failed.rpc(k.support, "tools/call", map[string]any{"name": "codemode.search", "arguments": map[string]any{"query": "lookup"}})
 	})
 	// Through Code Mode on another proxy, a key caller does not find the
-	// exchange proxy's tools, which it could not call.
+	// exchange proxies' tools, which it could not call.
 	found := searchNames(connect(k.support, version), k.support, "lookup")
-	check(slices.Contains(found, "governed/lookup") && !slices.ContainsFunc(found, func(n string) bool { return strings.HasPrefix(n, "governed3/") }),
-		"%s: key caller's search found %v", version, found)
+	check(slices.Contains(found, "governed/lookup") && !slices.ContainsFunc(found, func(n string) bool {
+		return strings.HasPrefix(n, "governed3/") || strings.HasPrefix(n, "governed5/")
+	}), "%s: key caller's search found %v", version, found)
 	// Once its approved tools name another upstream, as after the proxy was
 	// retargeted, the proxy sends no exchanged token to its current one.
 	retargeted, _ := json.Marshal(map[string]any{
@@ -203,14 +343,13 @@ func exchangeSuite(k keys, version string) {
 		"governed3": map[string]any{"upstream": "https://elsewhere.invalid/mcp", "tools": tools},
 	})
 	publish("activated", map[string]string{"approved_tools.json": string(retargeted)})
-	before, _ := observed()
-	exchangesBefore, _ = exchanged()
+	requestsBefore, _ := observed()
+	countsBefore = exchangeCounts()
 	r := c.rpc(tok, "tools/list", map[string]any{})
-	after, _ := observed()
-	exchangesAfter, _ = exchanged()
-	check(r.Status == http.StatusServiceUnavailable && r.Error != nil && r.Error.Message == "Upstream credentials unavailable" &&
-		after == before && exchangesAfter == exchangesBefore,
-		"%s: a proxy retargeted since review: %v (requests %d -> %d, exchanges %d -> %d)", version, r, before, after, exchangesBefore, exchangesAfter)
+	requestsAfter, _ := observed()
+	countsAfter = exchangeCounts()
+	check(credentialsUnavailable(r) && requestsAfter == requestsBefore && totalExchanges(countsAfter) == totalExchanges(countsBefore),
+		"%s: a proxy retargeted since review: %v (requests %d -> %d, exchanges %v -> %v)", version, r, requestsBefore, requestsAfter, countsBefore, countsAfter)
 	fmt.Printf("Verified token exchange for a %s client.\n", version)
 }
 

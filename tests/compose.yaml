@@ -1,7 +1,7 @@
 services:
   gateway:
-    # The test target adds a second proxy, governed2, at /mcp2/, a third,
-    # governed3, at /mcp3/, and a fourth, governed4, at /mcp4/.
+    # The test target adds proxies governed2 to governed8, at /mcp2/ to
+    # /mcp8/.
     build:
       target: test
     environment:
@@ -13,12 +13,17 @@ services:
         MCP_TOKEN_ISSUER: https://issuer.test
         MCP_TOKEN_AUDIENCE: governed-mcp
         CEDAR_ROLES_CLAIM: app_roles
-        # Token exchange on governed3 only, on both gateways, so it is also
-        # tested on the peer, which has Code Mode off; governed4 also leaves
-        # stripping off but is not listed. The test upstream is also the
-        # token endpoint, over plain HTTP on this isolated test network.
-        EXCHANGE_PROXIES: governed3=http://upstream:8000/mcp
-        EXCHANGE_TOKEN_URL: http://upstream:8000/exchange
+        # Token exchange at the example issuer, on both gateways, so it is
+        # also tested on the peer, which has Code Mode off. governed3 and
+        # governed5 each name their own upstream audience; the issuer answers
+        # governed6 too slowly, does not list governed7's resource, and hands
+        # back the caller's own token for governed8 (tests/issuer-deck.json).
+        # governed4 also leaves stripping off but is not listed. Exchange
+        # requests pass through the test upstream, which counts them, to the
+        # issuer, over plain HTTP on this isolated test network.
+        EXCHANGE_PROXIES: >-
+          governed3=https://upstream.test/governed3,governed5=https://upstream.test/governed5,governed6=https://upstream.test/governed6,governed7=https://upstream.test/governed7,governed8=https://upstream.test/governed8
+        EXCHANGE_TOKEN_URL: http://upstream:8000/oauth/token
         EXCHANGE_ALLOW_INSECURE_HTTP: "true"
         EXCHANGE_CLIENT_ID: gateway
         EXCHANGE_CLIENT_SECRET: test-only-secret
@@ -27,7 +32,7 @@ services:
       # it off. Runs use the sandbox host below.
       CODEMODE_SANDBOX_ADDRESS: sandbox:8443
       CODEMODE_SANDBOX_SERVER_NAME: sandbox
-      CODEMODE_PROXIES: governed=/mcp/,governed2=/mcp2/,governed3=/mcp3/
+      CODEMODE_PROXIES: governed=/mcp/,governed2=/mcp2/,governed3=/mcp3/,governed5=/mcp5/
       CODEMODE_BACKENDS: ${SANDBOX_BACKEND:-gvisor}
       CODEMODE_TLS_CERT: /etc/codemode/client.pem
       CODEMODE_TLS_KEY: /etc/codemode/client-key.pem
@@ -58,6 +63,18 @@ services:
       - policy:/opt/tyk-gateway/cedar:ro
       - peer-status:/opt/tyk-gateway/cedar-status
       - pending:/opt/tyk-gateway/cedar-pending
+  # A third gateway whose client secret the issuer refuses, so the tests can
+  # check a refused client. It has Code Mode off, like the peer.
+  gateway-wrong-secret:
+    extends:
+      service: gateway-peer
+    environment:
+      CEDAR_GATEWAY_ID: gateway-wrong-secret
+      EXCHANGE_CLIENT_SECRET: not-the-secret
+    volumes: !override
+      - policy:/opt/tyk-gateway/cedar:ro
+      - wrong-secret-status:/opt/tyk-gateway/cedar-status
+      - pending:/opt/tyk-gateway/cedar-pending
   upstream:
     build:
       context: ./tests
@@ -66,6 +83,11 @@ services:
     environment:
       UPSTREAM_STREAM: ${UPSTREAM_STREAM:-}
       UPSTREAM_SESSIONS: ${UPSTREAM_SESSIONS:-}
+      # The upstream checks each token against the issuer's published keys,
+      # and accepts only tokens issued for the two exchange proxies' resources.
+      UPSTREAM_ISSUER_URL: http://issuer:8000
+      UPSTREAM_TOKEN_ISSUER: https://issuer.test
+      UPSTREAM_TOKEN_AUDIENCES: https://upstream.test/governed3,https://upstream.test/governed5
   issuer:
     build: ./examples/issuer
     # The deck signs operators in to the review dashboard.
@@ -143,6 +165,8 @@ services:
     depends_on:
       gateway-peer:
         condition: service_healthy
+      gateway-wrong-secret:
+        condition: service_healthy
       admin:
         condition: service_healthy
 volumes:
@@ -151,4 +175,5 @@ volumes:
   policy:
   status:
   peer-status:
+  wrong-secret-status:
   pending:

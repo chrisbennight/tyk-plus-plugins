@@ -8,7 +8,7 @@ RUN CGO_ENABLED=0 go build -mod=readonly -o /upstream .
 FROM golang:1.26.11-trixie AS legacy-build
 WORKDIR /src
 COPY upstream-legacy/go.mod upstream-legacy/go.sum ./
-COPY upstream/main.go .
+COPY upstream/*.go ./
 RUN CGO_ENABLED=0 go build -mod=readonly -o /upstream .
 
 FROM golang:1.26.11-trixie AS probe-build

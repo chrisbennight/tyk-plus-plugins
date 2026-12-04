@@ -269,3 +269,16 @@ jobs:
           docker compose build sandbox-launcher sandbox sandbox-certs sandbox-probe
           docker compose up -d --wait sandbox-launcher sandbox
           docker compose run --rm sandbox-probe
+
+  compose-required:
+    # A skipped push job must have a different name from the required PR check.
+    name: ${{ github.event_name == 'pull_request' && 'Compose required' || 'Compose PR summary' }}
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    needs: [smoke, sdk-upstreams, shared-store, forwarding, conformance, sandbox]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require all Compose suites to pass
+        env:
+          SUITE_RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$SUITE_RESULTS"

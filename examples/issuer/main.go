@@ -185,8 +185,7 @@ func (c client) allows(grant string) bool {
 
 // target is a service the token-exchange grant can issue tokens for. A
 // request names it by its resource URI, which is the target's key in the deck,
-// or by its audience name. Either way the issued token's aud is the resource
-// URI.
+// or by its audience name, and the issued token's aud is the value it used.
 type target struct {
 	Audience string `json:"audience"`
 	// Scopes are the scope values a token for this target may carry.

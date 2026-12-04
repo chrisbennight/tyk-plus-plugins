@@ -43,9 +43,18 @@ const (
 // the issuer refuses.
 const wrongSecretGateway = "http://gateway-wrong-secret:8080/mcp3/"
 
-// resourceOf is the upstream resource URI a test proxy names in its exchanges,
-// which the issued token's aud carries.
+// noModeGateway is the exchange proxy on a gateway that names no target
+// parameter, so it must refuse every request it would forward.
+const noModeGateway = "http://gateway-no-mode:8080/mcp3/"
+
+// resourceOf is the upstream resource URI a test proxy names in its exchanges
+// in resource mode, which the issued token's aud then carries.
 func resourceOf(proxy string) string { return "https://upstream.test/" + proxy }
+
+// audienceOf is the audience name the peer gateway, in audience mode, names a
+// test proxy's upstream by, which the issued token's aud then carries
+// (tests/issuer-deck.json).
+func audienceOf(proxy string) string { return proxy + "-api" }
 
 // The subjects the issuer issues governed3's tokens for, and one it refuses.
 const (
@@ -401,12 +410,32 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 		})
 	}
 
-	// Exchange works the same on the peer, which has Code Mode off.
+	// Exchange works the same on the peer, which has Code Mode off and names
+	// each upstream with audience: the issuer issues for the audience name,
+	// which the token's aud then carries, and the peer never names the
+	// resource URI.
 	peerToken := callerToken(allowedSubject, "exchange-peer")
+	peerFirst, peerSecond := audienceOf("governed3"), audienceOf("governed5")
 	peerBefore := exchangeCounts()
-	teardown("the peer's governed3", first, session("the peer's governed3", peerExchangeGateway, first, peerToken), peerToken)
-	teardown("the peer's governed5", second, session("the peer's governed5", peerSecondExchangeGateway, second, peerToken), peerToken)
-	check(exchangeCounts()[first]-peerBefore[first] == 1, "%s: the peer made %d exchanges for one caller", version, exchangeCounts()[first]-peerBefore[first])
+	teardown("the peer's governed3", peerFirst, session("the peer's governed3", peerExchangeGateway, peerFirst, peerToken), peerToken)
+	teardown("the peer's governed5", peerSecond, session("the peer's governed5", peerSecondExchangeGateway, peerSecond, peerToken), peerToken)
+	peerAfter := exchangeCounts()
+	check(peerAfter[peerFirst]-peerBefore[peerFirst] == 1 && peerAfter[peerSecond]-peerBefore[peerSecond] == 1 &&
+		peerAfter[first] == peerBefore[first] && peerAfter[second] == peerBefore[second],
+		"%s: the peer's exchanges for one caller went %v -> %v", version, peerBefore, peerAfter)
+
+	// A gateway that names no target parameter refuses its exchange proxies'
+	// requests without asking the issuer, and forwards nothing.
+	{
+		cred := callerToken(allowedSubject, "exchange-no-mode")
+		requestsBefore, _ := observed()
+		countsBefore := exchangeCounts()
+		r := (&conn{url: noModeGateway, version: version}).rpc(cred, "tools/list", map[string]any{})
+		requestsAfter, _ := observed()
+		countsAfter := exchangeCounts()
+		check(credentialsUnavailable(r) && requestsAfter == requestsBefore && totalExchanges(countsAfter) == totalExchanges(countsBefore),
+			"%s: a gateway without a target parameter: %v (requests %d -> %d, exchanges %v -> %v)", version, r, requestsBefore, requestsAfter, countsBefore, countsAfter)
+	}
 
 	// A proxy that leaves stripping off without exchange forwards nothing,
 	// for token and key callers alike, and makes no exchange.

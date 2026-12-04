@@ -161,7 +161,7 @@ func TestExchangeIssuesAJWTAccessTokenForTheTarget(t *testing.T) {
 	}
 }
 
-func TestExchangeByAudienceNameIssuesForTheResourceURI(t *testing.T) {
+func TestExchangeByAudienceNameIssuesForThatName(t *testing.T) {
 	s, _, _ := newExchangeServer(t)
 	form := exchangeForm(personToken(t, s, "scoped"))
 	form.Del("resource")
@@ -177,7 +177,7 @@ func TestExchangeByAudienceNameIssuesForTheResourceURI(t *testing.T) {
 		t.Errorf("a request without a scope was granted %v", raw["scope"])
 	}
 	_, claims, _ := verify(t, s, resp.AccessToken)
-	if claims["aud"] != notes || claims["sub"] != "svc-7" {
+	if claims["aud"] != "notes" || claims["sub"] != "svc-7" {
 		t.Fatalf("claims %v", claims)
 	}
 	if _, ok := claims["scope"]; ok {

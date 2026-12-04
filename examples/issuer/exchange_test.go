@@ -462,6 +462,8 @@ func TestDeckTargetsAndGrantsAreChecked(t *testing.T) {
 		"client named like the audience": `"clients":{"a":{"secret":"s","grants":["urn:ietf:params:oauth:grant-type:token-exchange"]}}`,
 		"resource fragment":              `"targets":{"https://a.example/mcp#x":{}}`,
 		"shared audience":                `"targets":{"https://a.example/mcp":{"audience":"x"},"https://b.example/mcp":{"audience":"x"}}`,
+		"audience naming another target": `"targets":{"https://a.example/mcp":{"audience":"https://b.example/mcp"},"https://b.example/mcp":{}}`,
+		"audience naming the gateway":    `"targets":{"https://a.example/mcp":{"audience":"a"}}`,
 		"two scopes in one":              `"targets":{"https://a.example/mcp":{"scopes":["a b"]}}`,
 		"empty scope":                    `"targets":{"https://a.example/mcp":{"scopes":[""]}}`,
 		"negative delay":                 `"targets":{"https://a.example/mcp":{"delayMilliseconds":-1}}`,

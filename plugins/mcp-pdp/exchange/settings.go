@@ -126,7 +126,7 @@ func Load(getenv func(string) string) (*Settings, error) {
 		if err := s.parseAudiences(audiences); err != nil {
 			fail("EXCHANGE_AUDIENCES: %v", err)
 		}
-	case s.Parameter == ParameterResource && strings.TrimSpace(audiences) != "":
+	case s.Parameter == ParameterResource && audiences != "":
 		// A value that would be ignored must not pass for one in use.
 		fail("EXCHANGE_AUDIENCES is set, but EXCHANGE_TARGET_PARAMETER is %s, which sends no audience", ParameterResource)
 	}

@@ -96,7 +96,7 @@ List the targets under `targets`, keyed by resource URI, and give the exchanging
 ```
 
 - A target's key is its resource URI, which must be absolute, without a fragment, and use only the characters a URI may contain.
-- `audience` is an optional logical name for the target, unique in the deck.
+- `audience` is an optional logical name for the target, unique in the deck. Since a token issued for that name carries it as its `aud`, it may not be another target's resource URI or the deck's own `audience`.
 - `scopes` lists the scope values a token for the target may carry.
 - `delayMilliseconds` (at most 60000) holds every accepted exchange for the target that long before answering, so a test can make its caller time out. This is a test-only fault mode, not standard behaviour.
 - `subjects` lists the only subjects the target issues tokens for. A subject token for anyone else is refused as unacceptable by policy, as when a user does not pass an application's access policy. Leave it out to allow every subject.

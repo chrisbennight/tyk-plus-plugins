@@ -16,6 +16,10 @@ services:
     build:
       additional_contexts:
         gateway: docker-image://${GATEWAY_IMAGE:?set GATEWAY_IMAGE}
+  gateway-no-mode:
+    build:
+      additional_contexts:
+        gateway: docker-image://${GATEWAY_IMAGE:?set GATEWAY_IMAGE}
   admin:
     build: !reset null
     image: ${ADMIN_IMAGE:?set ADMIN_IMAGE}

@@ -731,3 +731,21 @@ func TestConfiguredScopeSyntax(t *testing.T) {
 		}
 	}
 }
+
+func TestWiderScopeNeverLogsATokenAsAScope(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+	// The issued token and the caller's token are both short enough, and of
+	// valid scope syntax, to pass the other bounds.
+	e := newEndpoint(t, scoped(`"issued-token `+callerToken+` admin"`))
+	_, err := New(settings(t, e, nil)).Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
+	var failure *Error
+	if !errors.As(err, &failure) || strings.Join(failure.Unrequested, " ") != "admin" || failure.Omitted != 2 {
+		t.Fatalf("got %#v", err)
+	}
+	if out := logs.String(); strings.Contains(out, "issued-token") || strings.Contains(out, callerToken) {
+		t.Errorf("a token was logged: %s", out)
+	}
+}

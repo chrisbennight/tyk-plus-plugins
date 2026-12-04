@@ -66,7 +66,8 @@ type Error struct {
 	// Unrequested holds, for a scope_wider failure, the granted scope values
 	// the gateway did not request, up to maxLoggedScopes values of valid
 	// scope syntax and at most maxLoggedScopeBytes each. Omitted counts the
-	// unrequested values left out of it.
+	// unrequested values left out of it, including any value equal to the
+	// issued or the caller's token.
 	Unrequested []string
 	Omitted     int
 }
@@ -339,7 +340,11 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 		if unrequested := widerScope(target.Scope, granted); len(unrequested) > 0 {
 			e := &Error{Kind: KindScopeWider, Status: res.StatusCode}
 			for _, value := range unrequested {
-				if len(e.Unrequested) < maxLoggedScopes && len(value) <= maxLoggedScopeBytes && scopeToken.MatchString(value) {
+				// A faulty provider could echo a token into the scope, and a
+				// short token passes the other bounds, so neither token is
+				// ever logged as a scope value.
+				isToken := value == *reply.AccessToken || value == subject
+				if !isToken && len(e.Unrequested) < maxLoggedScopes && len(value) <= maxLoggedScopeBytes && scopeToken.MatchString(value) {
 					e.Unrequested = append(e.Unrequested, value)
 				} else {
 					e.Omitted++

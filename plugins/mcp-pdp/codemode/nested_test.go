@@ -162,6 +162,12 @@ func TestNestedCallReplies(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": body["id"], "error": map[string]any{"code": -32002, "message": "Tool call denied"}})
 		}, refused: "Tool call denied"},
+		// A failed token exchange reaches the program as its JSON-RPC error,
+		// whatever the status.
+		{name: "caller token expired", answer: rpcError(http.StatusUnauthorized, -32003, "The caller's token expired"), refused: "The caller's token expired"},
+		{name: "identity provider refused", answer: rpcError(http.StatusForbidden, -32002, "The identity provider refused credentials for this caller"), refused: "The identity provider refused credentials for this caller"},
+		{name: "credentials unavailable", answer: rpcError(http.StatusServiceUnavailable, -32603, "Upstream credentials unavailable"), refused: "Upstream credentials unavailable"},
+		{name: "unusable exchange reply", answer: rpcError(http.StatusBadGateway, -32603, "Upstream credentials unavailable"), refused: "Upstream credentials unavailable"},
 		{name: "gateway refusal", answer: func(w http.ResponseWriter, r *http.Request, body map[string]any) {
 			w.WriteHeader(http.StatusForbidden)
 			io.WriteString(w, `{"error": "Access to this API has been disallowed"}`)
@@ -189,6 +195,15 @@ func TestNestedCallReplies(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// rpcError answers a call with a JSON-RPC error at the given HTTP status.
+func rpcError(status, code int, message string) func(http.ResponseWriter, *http.Request, map[string]any) {
+	return func(w http.ResponseWriter, _ *http.Request, body map[string]any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": body["id"], "error": map[string]any{"code": code, "message": message}})
 	}
 }
 

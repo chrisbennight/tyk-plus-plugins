@@ -513,6 +513,22 @@ func TestNeverUsedAfterCallerTokenExpires(t *testing.T) {
 	}
 }
 
+func TestCallerExpiryIsReportedFirst(t *testing.T) {
+	// The issuer refuses only after the caller's token has expired: the
+	// caller is told to sign in again, not that it was refused.
+	e := newEndpoint(t, func(w http.ResponseWriter, _ url.Values) {
+		time.Sleep(300 * time.Millisecond)
+		w.WriteHeader(400)
+		w.Write([]byte(`{"error":"invalid_grant"}`))
+	})
+	c := New(settings(t, e, nil))
+	token, err := c.Exchange(context.Background(), "governed", callerToken, time.Now().Add(100*time.Millisecond))
+	var failure *Error
+	if token != "" || !errors.As(err, &failure) || failure.Kind != KindCallerExpired {
+		t.Fatalf("got %q, %v", token, err)
+	}
+}
+
 func TestReplyMembersAreExact(t *testing.T) {
 	for name, body := range map[string]string{
 		"upper case":       `{"ACCESS_TOKEN":"t","ISSUED_TOKEN_TYPE":"urn:ietf:params:oauth:token-type:access_token","TOKEN_TYPE":"Bearer"}`,

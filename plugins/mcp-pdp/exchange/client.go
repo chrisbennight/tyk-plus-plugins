@@ -163,37 +163,41 @@ func (c *Client) Exchange(ctx context.Context, proxy, subject string, subjectExp
 	}
 	select {
 	case <-f.done:
-		if shared && f.err == nil && f.once {
+		token, expires, err := f.token, f.expires, f.err
+		if shared && err == nil && f.once {
 			// A token without a known lifetime is used for one request, so
 			// a request that only waited for it makes its own exchange.
 			sent := c.now()
-			token, lifetime, err := c.request(ctx, target, subject)
+			var lifetime time.Duration
+			token, lifetime, err = c.request(ctx, target, subject)
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return "", ctxErr
 			}
 			if err != nil {
-				return "", c.failed(proxy, err)
+				err = c.failed(proxy, err)
 			}
-			f = &flight{token: token}
-			if lifetime > 0 {
-				f.expires = sent.Add(lifetime)
+			expires = time.Time{}
+			if err == nil && lifetime > 0 {
+				expires = sent.Add(lifetime)
 			}
-		}
-		if f.err != nil {
-			return "", f.err
 		}
 		// The caller's authority ends with its token, even when the token
-		// expired while the exchange was under way; signing in again fixes
-		// that. A slow reply can instead use up the issued token's own
-		// lifetime, which a later exchange may not.
+		// expired while the exchange was under way. That is reported before
+		// anything else that went wrong, because signing in again is what
+		// helps the caller.
 		now := c.now()
 		if !now.Before(subjectExpiry) {
 			return "", c.failed(proxy, &Error{Kind: KindCallerExpired})
 		}
-		if !f.expires.IsZero() && !now.Before(f.expires) {
+		if err != nil {
+			return "", err
+		}
+		// A slow reply can instead use up the issued token's own lifetime,
+		// which a later exchange may not.
+		if !expires.IsZero() && !now.Before(expires) {
 			return "", c.failed(proxy, &Error{Kind: KindUnavailable})
 		}
-		return f.token, nil
+		return token, nil
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}

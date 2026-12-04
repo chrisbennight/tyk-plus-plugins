@@ -1,7 +1,6 @@
 name: Compose
 on:
   push:
-    branches: [main]
   pull_request:
   # The release workflow runs the same suites on the images it is about to
   # publish, given as digest references, instead of fresh builds.
@@ -272,8 +271,8 @@ jobs:
           docker compose run --rm sandbox-probe
 
   compose-required:
-    name: Compose required
-    # Report once for each pull request, including when a suite fails or is skipped.
+    # A skipped push job must have a different name from the required PR check.
+    name: ${{ github.event_name == 'pull_request' && 'Compose required' || 'Compose PR summary' }}
     if: ${{ always() && github.event_name == 'pull_request' }}
     needs: [smoke, sdk-upstreams, shared-store, forwarding, conformance, sandbox]
     runs-on: ubuntu-latest

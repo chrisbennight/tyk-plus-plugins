@@ -1,7 +1,7 @@
 services:
   gateway:
-    # The test target adds proxies governed2 to governed8, at /mcp2/ to
-    # /mcp8/.
+    # The test target adds proxies governed2 to governed9, at /mcp2/ to
+    # /mcp9/.
     build:
       target: test
     environment:
@@ -16,13 +16,14 @@ services:
         # Token exchange at the example issuer, on both gateways, so it is
         # also tested on the peer, which has Code Mode off. governed3 and
         # governed5 each name their own upstream audience; the issuer answers
-        # governed6 too slowly, does not list governed7's resource, and hands
-        # back the caller's own token for governed8 (tests/issuer-deck.json).
+        # governed6 too slowly, does not list governed7's resource, hands back
+        # the caller's own token for governed8, and adds a default scope
+        # governed9 does not request, as Keycloak does (tests/issuer-deck.json).
         # governed4 also leaves stripping off but is not listed. Exchange
         # requests pass through the test upstream, which counts them, to the
         # issuer, over plain HTTP on this isolated test network.
         EXCHANGE_PROXIES: >-
-          governed3=https://upstream.test/governed3,governed5=https://upstream.test/governed5,governed6=https://upstream.test/governed6,governed7=https://upstream.test/governed7,governed8=https://upstream.test/governed8
+          governed3=https://upstream.test/governed3,governed5=https://upstream.test/governed5,governed6=https://upstream.test/governed6,governed7=https://upstream.test/governed7,governed8=https://upstream.test/governed8,governed9=https://upstream.test/governed9 tools:read
         EXCHANGE_TOKEN_URL: http://upstream:8000/oauth/token
         EXCHANGE_ALLOW_INSECURE_HTTP: "true"
         EXCHANGE_CLIENT_ID: gateway

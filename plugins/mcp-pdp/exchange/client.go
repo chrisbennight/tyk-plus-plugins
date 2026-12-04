@@ -19,6 +19,7 @@ import (
 	"time"
 
 	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 )
 
 // The token-exchange values this client sends and accepts (RFC 8693).
@@ -40,6 +41,17 @@ const (
 	// KindExpired means the caller's own token, or the issued token,
 	// expired before the issued token could be used.
 	KindExpired = "expired"
+	// KindScopeWider means the provider reported granting a scope value the
+	// gateway did not request.
+	KindScopeWider = "scope_wider"
+)
+
+// Bounds on the unrequested scope values a scope_wider failure logs, so an
+// operator can see which scope caused it without the log growing with
+// whatever the provider sent.
+const (
+	maxLoggedScopes     = 10
+	maxLoggedScopeBytes = 64
 )
 
 // Error explains why an exchange failed. It holds no token, no client secret
@@ -51,6 +63,12 @@ type Error struct {
 	// Code is the provider's OAuth error code when it sent a well-formed
 	// one, and empty otherwise.
 	Code string
+	// Unrequested holds, for a scope_wider failure, the granted scope values
+	// the gateway did not request, up to maxLoggedScopes values of valid
+	// scope syntax and at most maxLoggedScopeBytes each. Omitted counts the
+	// unrequested values left out of it.
+	Unrequested []string
+	Omitted     int
 }
 
 func (e *Error) Error() string {
@@ -229,7 +247,11 @@ func (c *Client) failed(proxy string, err error) error {
 	if !errors.As(err, &e) {
 		e = &Error{Kind: KindUnreachable}
 	}
-	slog.Warn("Token exchange failed", "proxy", proxy, "kind", e.Kind, "status", e.Status, "error_code", e.Code)
+	attrs := []any{"proxy", proxy, "kind", e.Kind, "status", e.Status, "error_code", e.Code}
+	if e.Kind == KindScopeWider {
+		attrs = append(attrs, "unrequested_scope", strings.Join(e.Unrequested, " "), "unrequested_scope_omitted", e.Omitted)
+	}
+	slog.Warn("Token exchange failed", attrs...)
 	return e
 }
 
@@ -277,6 +299,10 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 		IssuedTokenType *string          `json:"issued_token_type"`
 		TokenType       *string          `json:"token_type"`
 		ExpiresIn       *json.RawMessage `json:"expires_in"`
+		// Scope is nil when the reply has no scope member, and holds the raw
+		// value otherwise, so a null or non-string scope can be told apart
+		// from an absent one.
+		Scope jsontext.Value `json:"scope"`
 	}
 	// Member names are matched exactly, and a repeated member is refused, so
 	// "ACCESS_TOKEN" is not taken for access_token.
@@ -302,7 +328,47 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 			return "", 0, &Error{Kind: KindMalformed, Status: res.StatusCode}
 		}
 	}
+	// With a scope requested, the reply must report any difference in the
+	// granted scope (RFC 8693 section 2.2.1), so an absent scope means the
+	// request was granted as sent. Without one there is nothing to compare.
+	if target.Scope != "" && reply.Scope != nil {
+		var granted string
+		if reply.Scope.Kind() != '"' || jsonv2.Unmarshal(reply.Scope, &granted) != nil {
+			return "", 0, &Error{Kind: KindMalformed, Status: res.StatusCode}
+		}
+		if unrequested := widerScope(target.Scope, granted); len(unrequested) > 0 {
+			e := &Error{Kind: KindScopeWider, Status: res.StatusCode}
+			for _, value := range unrequested {
+				if len(e.Unrequested) < maxLoggedScopes && len(value) <= maxLoggedScopeBytes && scopeToken.MatchString(value) {
+					e.Unrequested = append(e.Unrequested, value)
+				} else {
+					e.Omitted++
+				}
+			}
+			return "", 0, e
+		}
+	}
 	return *reply.AccessToken, lifetime(reply.ExpiresIn), nil
+}
+
+// widerScope returns the granted scope values that were not requested, each
+// once, in the order granted. Scope values are case-sensitive and separated
+// by single spaces (RFC 6749 section 3.3); empty values from repeated spaces
+// are ignored, and any other whitespace stays part of a value, so such a
+// value matches nothing requested.
+func widerScope(requested, granted string) []string {
+	asked := map[string]bool{}
+	for _, value := range strings.Split(requested, " ") {
+		asked[value] = true
+	}
+	var extra []string
+	for _, value := range strings.Split(granted, " ") {
+		if value != "" && !asked[value] {
+			asked[value] = true // report each value once
+			extra = append(extra, value)
+		}
+	}
+	return extra
 }
 
 // proxyFor routes requests to the token endpoint through the environment's

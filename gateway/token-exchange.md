@@ -15,7 +15,8 @@ The upstream can then check who the user is and that the token was meant for it,
    - `scope`, when one is configured for the proxy.
 
    The gateway authenticates with its own client ID and secret, sent with HTTP Basic authentication.
-4. The issued token replaces the request's `Authorization` header and the request is forwarded.
+4. When the proxy has a scope configured, the gateway checks that the scope the reply reports is no wider than the scope it requested (see [Checking the issued scope](#checking-the-issued-scope)).
+5. The issued token replaces the request's `Authorization` header and the request is forwarded.
 
 Every forwarded request is covered, in both supported protocol versions: tool calls the rules permit, the handshakes, `tools/list` and every other method, notifications, and the event stream and session teardown of protocol `2025-11-25`. Code Mode tools are answered by the plug-in itself and never reach an upstream, so they need no exchange. A program's tool calls come back through the gateway as the caller and are exchanged like direct calls.
 
@@ -45,6 +46,7 @@ The gateway never forwards a request it has no exchanged token for, and never fa
 - an `expires_in` of zero or less;
 - a token identical to the caller's own, as a faulty provider or adapter might return;
 - an `issued_token_type` other than an access token or a JWT;
+- on a proxy with a scope configured, a `scope` that is not a JSON string, or one holding a value the gateway did not request (see [Checking the issued scope](#checking-the-issued-scope));
 - a token that cannot be sent in an `Authorization: Bearer` header;
 - the caller's own token, or the issued token's own lifetime, running out while the exchange is under way.
 
@@ -52,9 +54,33 @@ The reply's members are matched by their exact names.
 
 The request is then answered with HTTP 503. A request with a JSON-RPC ID also gets the JSON-RPC error `-32603 Upstream credentials unavailable`; notifications, and the event stream and session teardown requests of protocol `2025-11-25`, carry no ID and get the status alone.
 
-Each failure is logged with the proxy, a failure kind, the HTTP status and the identity provider's `error` code when it is one of the registered OAuth codes, such as `invalid_request` or `invalid_target`; any other value is logged as `other`. Tokens, the client secret and the provider's `error_description` are never logged, because providers may echo request details back in them. When a reply has no `error` code, as an empty `502` from an intermediary does, the status alone identifies the failure.
+Each failure is logged with the proxy, a failure kind, the HTTP status and the identity provider's `error` code when it is one of the registered OAuth codes, such as `invalid_request` or `invalid_target`; any other value is logged as `other`. Tokens, the client secret and the provider's `error_description` are never logged, because providers may echo request details back in them. When a reply has no `error` code, as an empty `502` from an intermediary does, the status alone identifies the failure. A reply whose scope is wider than requested is logged with the kind `scope_wider` and the scope values the gateway did not request, so you can see which scope caused it: at most 10 values, each at most 64 characters and using only the characters a scope value may contain, with a count of any left out.
 
 A proxy with exchange on refuses its requests the same way, with HTTP 503 and the reason in the log, when the exchange settings are invalid, when Tyk still strips credentials on it, reads the caller's token from somewhere other than the `Authorization` header, or reaches the upstream over plain `http` (see [Turning it on for a proxy](#turning-it-on-for-a-proxy)), or when Tyk itself is configured to set the upstream's credential: Tyk upstream authentication, or an `Authorization` header added to or removed from every request through `transformRequestHeaders`. Each could replace, contradict or drop the exchanged token. Requests on proxies without exchange are unaffected, as long as Tyk strips credentials there, as it does by default.
+
+## Checking the issued scope
+
+Token exchange does not by itself narrow anything: the identity provider decides what to issue, and `scope` values mean whatever the provider and upstream make them mean ([RFC 8693 section 2.1](https://www.rfc-editor.org/rfc/rfc8693#section-2.1)). Some providers can issue scopes the request did not ask for. The gateway does not read the issued token, but the reply must report the granted scope whenever it differs from the requested one ([RFC 8693 section 2.2.1](https://www.rfc-editor.org/rfc/rfc8693#section-2.2.1)), so on a proxy with a scope configured the gateway compares the two:
+
+| Reply's `scope` | Result |
+| --- | --- |
+| absent | used: the granted scope is the requested one |
+| the requested values or fewer, in any order, including `""` (nothing granted) | used |
+| any value the gateway did not request | refused, with the kind `scope_wider` |
+| not a JSON string, such as `null` or an array | refused, as a malformed reply |
+
+Scope values are compared exactly and are case-sensitive. Only spaces separate them, so a value joined to another by a tab or other whitespace matches nothing requested, and the reply is refused. A refused reply fails the exchange like any other failure: the request is not forwarded, and nothing is cached.
+
+The check has limits:
+
+- **Only on proxies with a scope configured.** Without one there is nothing to compare with, and the issued token carries whatever scope the provider chose. The gateway logs a warning at startup for each exchange proxy without a scope. To limit what the upstream receives, configure a scope, and also turn on whatever narrowing your provider offers.
+- **It trusts the reply.** A provider or adapter that issues a wider scope and leaves `scope` out of its reply is not caught, because an absent `scope` means the request was granted as sent.
+- **An empty grant is narrower only if the upstream agrees.** The gateway accepts `""` as narrower than the request; the upstream must refuse a token without the scope a call needs.
+
+Providers differ:
+
+- **Keycloak** adds the requesting client's default client scopes to every exchange, whether requested or not, and reports them in `scope`: a request for `optional-scope2` can be answered with `default-scope1 optional-scope2` ([Keycloak: scopes and audiences](https://www.keycloak.org/securing-apps/token-exchange)). With Keycloak's default `profile` and `email` scopes, the gateway refuses every exchange until you list them in the proxy's scope, for example `governed=https://mcp.example.com/mcp profile email tools:read`. Requesting a default scope changes nothing at Keycloak, since it is granted anyway. Default scopes whose **Include in token scope** switch is off, such as `basic`, `acr`, `roles` and `web-origins`, are not reported ([Keycloak: client scopes](https://github.com/keycloak/keycloak/blob/main/docs/documentation/server_admin/topics/clients/con-client-scopes.adoc)). Keycloak's `downscope-assertion-grant-enforcer` client policy is a different check, which limits the issued scopes to those of the caller's token ([Keycloak: downscoping](https://github.com/keycloak/keycloak/blob/main/docs/documentation/server_admin/topics/clients/con-client-scopes.adoc#downscoping)); it complements this one.
+- **authentik** grants only requested scopes that the issuing provider has scope mappings for, grants none when `scope` is omitted, and always reports `scope` ([authentik: token exchange, scopes](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/token_exchange/#scopes)), so the check does not refuse its replies.
 
 ## Settings
 
@@ -62,7 +88,7 @@ Set these on the gateway. Exchange is off unless `EXCHANGE_PROXIES`, `EXCHANGE_T
 
 | Setting | Meaning |
 | --- | --- |
-| `EXCHANGE_PROXIES` | Each proxy with exchange on, with its upstream's canonical URI and an optional scope: `governed=https://mcp.example.com/mcp`, or `governed=https://mcp.example.com/mcp tools:read tools:write`. Entries are separated by commas, and proxies are named as in `CODEMODE_PROXIES`. The URI must be absolute, with a host and no fragment ([RFC 8707 section 2](https://www.rfc-editor.org/rfc/rfc8707#section-2)). A proxy named with an invalid URI stays on, so its requests are refused rather than forwarded without exchange. An entry whose proxy cannot be read makes every proxy refuse its requests. |
+| `EXCHANGE_PROXIES` | Each proxy with exchange on, with its upstream's canonical URI and an optional scope: `governed=https://mcp.example.com/mcp`, or `governed=https://mcp.example.com/mcp tools:read tools:write`. Entries are separated by commas, and proxies are named as in `CODEMODE_PROXIES`. The URI must be absolute, with a host and no fragment ([RFC 8707 section 2](https://www.rfc-editor.org/rfc/rfc8707#section-2)). Each scope value may use only the characters [RFC 6749 section 3.3](https://www.rfc-editor.org/rfc/rfc6749#section-3.3) allows, and must include any scope your identity provider adds on its own (see [Checking the issued scope](#checking-the-issued-scope)). A proxy with an invalid scope value stays on, so its requests are refused. A proxy named with an invalid URI stays on, so its requests are refused rather than forwarded without exchange. An entry whose proxy cannot be read makes every proxy refuse its requests. |
 | `EXCHANGE_TOKEN_URL` | The identity provider's token endpoint. It must use `https`; set `EXCHANGE_ALLOW_INSECURE_HTTP=true` to allow `http`, for the token endpoint and for the upstreams of proxies with exchange on, on a local or test network only. A plain-HTTP token endpoint is reached directly, never through a proxy set in the environment. |
 | `EXCHANGE_TLS_CA` | Optional. A file of certificate authorities. When set, only these are trusted for the token endpoint's certificate, for deployments whose token endpoint uses a private certificate authority, as `CODEMODE_TLS_CA` does for Code Mode. When unset, the system's trusted certificate authorities are used. |
 | `EXCHANGE_CLIENT_ID` | The gateway's client ID at the identity provider. |

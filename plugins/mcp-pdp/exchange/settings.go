@@ -157,6 +157,9 @@ func checkTokenURL(raw string, allowHTTP bool) error {
 
 var proxyID = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
+// scopeToken is one scope value (RFC 6749 section 3.3).
+var scopeToken = regexp.MustCompile(`^[\x21\x23-\x5B\x5D-\x7E]+$`)
+
 // parseProxies reads "id=resource [scope ...],id2=resource2". An entry whose
 // proxy ID can be read is listed even when its target is invalid, so that
 // proxy refuses its calls; an entry whose proxy ID cannot be read makes
@@ -187,6 +190,14 @@ func (s *Settings) parseProxies(value string) error {
 		s.Proxies[id] = t
 		if err := checkResource(t.Resource); err != nil {
 			problems = append(problems, fmt.Sprintf("proxy %q: %v", id, err))
+		}
+		// The granted scope is compared with these values exactly, so each
+		// must be one the provider reads the same way.
+		for _, value := range fields[min(1, len(fields)):] {
+			if !scopeToken.MatchString(value) {
+				problems = append(problems, fmt.Sprintf("proxy %q: a scope value has a character RFC 6749 section 3.3 does not allow", id))
+				break
+			}
 		}
 	}
 	if len(s.Proxies) == 0 {

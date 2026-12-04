@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -613,6 +614,120 @@ func TestPortWithoutHostIsRefused(t *testing.T) {
 		env["EXCHANGE_CLIENT_ID"], env["EXCHANGE_CLIENT_SECRET"] = "g", "s"
 		if _, err := Load(func(name string) string { return env[name] }); err == nil {
 			t.Errorf("%s with a port and no host was accepted", name)
+		}
+	}
+}
+
+// scoped answers each exchange with a token and the given raw scope member,
+// or none when scope is empty.
+func scoped(scope string) func(http.ResponseWriter, url.Values) {
+	return func(w http.ResponseWriter, _ url.Values) {
+		w.Header().Set("Content-Type", "application/json")
+		body := `{"access_token":"issued-token","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":300`
+		if scope != "" {
+			body += `,"scope":` + scope
+		}
+		w.Write([]byte(body + "}"))
+	}
+}
+
+func TestGrantedScopeIsNeverWider(t *testing.T) {
+	// governed requests "tools:read tools:write"; other requests no scope.
+	for _, c := range []struct {
+		name, proxy, scope string
+		kind               string // empty when the token is used
+		unrequested        []string
+		omitted            int
+	}{
+		{"absent, so identical", "governed", ``, "", nil, 0},
+		{"equal", "governed", `"tools:read tools:write"`, "", nil, 0},
+		{"equal in another order", "governed", `"tools:write tools:read"`, "", nil, 0},
+		{"narrower", "governed", `"tools:read"`, "", nil, 0},
+		{"nothing granted", "governed", `""`, "", nil, 0},
+		{"repeated spaces", "governed", `"  tools:read   tools:write "`, "", nil, 0},
+		{"a value repeated", "governed", `"tools:read tools:read"`, "", nil, 0},
+		{"one extra value", "governed", `"tools:read tools:write admin"`, KindScopeWider, []string{"admin"}, 0},
+		{"a provider's default scopes", "governed", `"profile email tools:read"`, KindScopeWider, []string{"profile", "email"}, 0},
+		// Scope values are case-sensitive, so these are different values.
+		{"differs only in case", "governed", `"Tools:Read"`, KindScopeWider, []string{"Tools:Read"}, 0},
+		// Only spaces separate values, so a tab makes one unrequested value.
+		{"tab-separated", "governed", `"tools:read\ttools:write"`, KindScopeWider, nil, 1},
+		{"extra value repeated", "governed", `"admin admin"`, KindScopeWider, []string{"admin"}, 0},
+		{"null", "governed", `null`, KindMalformed, nil, 0},
+		{"array", "governed", `["tools:read"]`, KindMalformed, nil, 0},
+		{"number", "governed", `1`, KindMalformed, nil, 0},
+		// Without a requested scope there is nothing to compare with.
+		{"no scope requested", "other", `"admin"`, "", nil, 0},
+		{"no scope requested, non-string scope", "other", `["admin"]`, "", nil, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEndpoint(t, scoped(c.scope))
+			client := New(settings(t, e, nil))
+			token, err := client.Exchange(context.Background(), c.proxy, callerToken, time.Now().Add(time.Hour))
+			if c.kind == "" {
+				if err != nil || token != "issued-token" {
+					t.Fatalf("got %q, %v", token, err)
+				}
+				return
+			}
+			var failure *Error
+			if token != "" || !errors.As(err, &failure) || failure.Kind != c.kind ||
+				strings.Join(failure.Unrequested, " ") != strings.Join(c.unrequested, " ") || failure.Omitted != c.omitted {
+				t.Fatalf("got %q, %#v", token, err)
+			}
+			// A refusal is never cached.
+			client.Exchange(context.Background(), c.proxy, callerToken, time.Now().Add(time.Hour))
+			if n := e.requests.Load(); n != 2 {
+				t.Fatalf("got %d requests, want 2", n)
+			}
+		})
+	}
+}
+
+func TestWiderScopeLogsBoundedValues(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+	// Twelve short values, one too long to log, and one that is not a scope
+	// value: ten are logged and the rest counted.
+	var values []string
+	for i := range 12 {
+		values = append(values, fmt.Sprintf("extra%d", i))
+	}
+	values = append(values, strings.Repeat("x", maxLoggedScopeBytes+1), `quote"d`)
+	reply, _ := json.Marshal(strings.Join(values, " "))
+	e := newEndpoint(t, scoped(string(reply)))
+	_, err := New(settings(t, e, nil)).Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
+	var failure *Error
+	if !errors.As(err, &failure) || len(failure.Unrequested) != maxLoggedScopes || failure.Omitted != 4 {
+		t.Fatalf("got %#v", err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "kind=scope_wider") || !strings.Contains(out, "unrequested_scope=\"extra0 extra1") ||
+		!strings.Contains(out, "unrequested_scope_omitted=4") || strings.Contains(out, "extra10") ||
+		strings.Contains(out, "issued-token") || strings.Contains(out, callerToken) || strings.Contains(out, "xxxxxxxx") {
+		t.Errorf("log: %s", out)
+	}
+}
+
+func TestConfiguredScopeSyntax(t *testing.T) {
+	load := func(proxies string) (*Settings, error) {
+		env := map[string]string{
+			"EXCHANGE_TOKEN_URL":     "https://idp.example.com/token",
+			"EXCHANGE_CLIENT_ID":     "gateway",
+			"EXCHANGE_CLIENT_SECRET": "secret",
+			"EXCHANGE_PROXIES":       proxies,
+		}
+		return Load(func(name string) string { return env[name] })
+	}
+	if s, err := load("governed=https://mcp.example.com/mcp tools:read  profile"); err != nil || s.Proxies["governed"].Scope != "tools:read profile" {
+		t.Fatalf("got %+v, %v", s, err)
+	}
+	for _, scope := range []string{`tools"read`, `tools\read`, "tools:réad"} {
+		s, err := load("governed=https://mcp.example.com/mcp " + scope)
+		if err == nil || !s.On("governed") {
+			t.Errorf("%q: accepted, or the proxy was turned off: %v", scope, err)
 		}
 	}
 }

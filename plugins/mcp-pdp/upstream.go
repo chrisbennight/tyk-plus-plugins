@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/TykTechnologies/tyk/apidef"
@@ -42,6 +44,14 @@ func init() {
 	}
 	exchanger = exchange.New(settings)
 	slog.Info("Token exchange is on", "proxies", len(settings.Proxies))
+	// Without a requested scope there is nothing to compare the granted
+	// scope with, so the issued token's scope is whatever the provider
+	// chose.
+	for _, proxy := range slices.Sorted(maps.Keys(settings.Proxies)) {
+		if settings.Proxies[proxy].Scope == "" {
+			slog.Warn("Token exchange requests no scope for this proxy, so the issued token's scope is not checked", "proxy", proxy)
+		}
+	}
 }
 
 // exchangeOn reports whether a request's proxy forwards exchanged tokens.

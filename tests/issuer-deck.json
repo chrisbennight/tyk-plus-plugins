@@ -21,6 +21,7 @@
     "https://upstream.test/governed3": {"subjects": ["alice", "bob"]},
     "https://upstream.test/governed5": {},
     "https://upstream.test/governed6": {"delayMilliseconds": 5000},
-    "https://upstream.test/governed8": {"returnSubjectToken": true}
+    "https://upstream.test/governed8": {"returnSubjectToken": true},
+    "https://upstream.test/governed9": {"scopes": ["tools:read"], "defaultScopes": ["profile"]}
   }
 }

@@ -60,7 +60,7 @@ func (s *server) exchangeToken(w http.ResponseWriter, r *http.Request, clientID 
 		tokenError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	scope, ok := grantedScope(form.Get("scope"), t.Scopes)
+	scope, ok := grantedScope(form.Get("scope"), t.Scopes, t.DefaultScopes)
 	if !ok {
 		tokenError(w, http.StatusBadRequest, "invalid_scope")
 		return
@@ -155,17 +155,25 @@ func (s *server) verifySubject(raw string) (string, bool) {
 }
 
 // grantedScope returns the scope to grant: exactly the requested scope values,
-// if the target allows all of them. A request without a scope is granted none.
-func grantedScope(requested string, allowed []string) (string, bool) {
-	if requested == "" {
-		return "", true
+// if the target allows all of them, followed by the target's default scope
+// values not already requested. A request without a scope is granted only
+// the defaults.
+func grantedScope(requested string, allowed, defaults []string) (string, bool) {
+	var granted []string
+	if requested != "" {
+		for _, value := range strings.Split(requested, " ") {
+			if !slices.Contains(allowed, value) && !slices.Contains(defaults, value) {
+				return "", false
+			}
+		}
+		granted = strings.Split(requested, " ")
 	}
-	for _, value := range strings.Split(requested, " ") {
-		if !slices.Contains(allowed, value) {
-			return "", false
+	for _, value := range defaults {
+		if !slices.Contains(granted, value) {
+			granted = append(granted, value)
 		}
 	}
-	return requested, true
+	return strings.Join(granted, " "), true
 }
 
 // randomID returns a random value for a token's jti.

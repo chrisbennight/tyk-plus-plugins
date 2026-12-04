@@ -68,18 +68,18 @@ CMD ["--conf=/opt/tyk-gateway/tyk.conf"]
 FROM golang:1.26.11-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 AS second-proxy
 COPY apps /apps
 COPY policies /policies
-# governed3 to governed8 are set up for token exchange: their token callers
+# governed3 to governed9 are set up for token exchange: their token callers
 # get their own policy, as governed's do, so Tyk admits them, and Tyk does not
 # strip credentials there, as token exchange requires. The tests turn exchange
 # on for governed3 and governed5, which each name their own upstream audience,
-# and for governed6 to governed8, whose exchanges fail in different ways.
+# and for governed6 to governed9, whose exchanges fail in different ways.
 # governed4 is left out of the exchange settings, as a mistyped proxy ID would
 # leave it, so the tests can check that it refuses to forward.
-RUN mkdir /second /second-policies && for n in 2 3 4 5 6 7 8; do for suffix in "" -mcp; do \
+RUN mkdir /second /second-policies && for n in 2 3 4 5 6 7 8 9; do for suffix in "" -mcp; do \
       sed -e "s/\"governed\"/\"governed$n\"/" -e "s#\"/mcp/\"#\"/mcp$n/\"#" -e "s/\"Governed MCP\"/\"Governed MCP $n\"/" \
         "/apps/governed$suffix.json" > "/second/governed$n$suffix.json"; \
     done; done && \
-    for n in 3 4 5 6 7 8; do \
+    for n in 3 4 5 6 7 8 9; do \
       sed -i -e "s/\"governed-tokens\"/\"governed$n-tokens\"/" -e 's/"strip_auth_data": true/"strip_auth_data": false/' \
         -e 's/"stripAuthorizationData": true/"stripAuthorizationData": false/' "/second/governed$n.json" "/second/governed$n-mcp.json" && \
       sed -e "s/\"governed-tokens\"/\"governed$n-tokens\"/" -e "s/\"governed\"/\"governed$n\"/g" -e "s/\"Governed MCP\"/\"Governed MCP $n\"/" \

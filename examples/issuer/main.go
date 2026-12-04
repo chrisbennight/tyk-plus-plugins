@@ -191,6 +191,11 @@ type target struct {
 	Audience string `json:"audience"`
 	// Scopes are the scope values a token for this target may carry.
 	Scopes []string `json:"scopes"`
+	// DefaultScopes are added to every token issued for this target, whether
+	// requested or not, as some identity providers add a client's default
+	// scopes (Keycloak, for example), so a test can check that its client
+	// notices a scope wider than it requested.
+	DefaultScopes []string `json:"defaultScopes"`
 	// DelayMilliseconds holds every successful exchange for this target that
 	// long before answering, so a test can make its caller time out. It is a
 	// test-only fault mode, not standard behaviour.
@@ -321,7 +326,7 @@ func loadDeck(path string) (*deck, error) {
 			}
 			audiences[t.Audience] = resource
 		}
-		for _, scope := range t.Scopes {
+		for _, scope := range slices.Concat(t.Scopes, t.DefaultScopes) {
 			if !scopeToken.MatchString(scope) {
 				return nil, fmt.Errorf("target %q: scope %q is not a single scope value", resource, scope)
 			}

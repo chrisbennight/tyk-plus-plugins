@@ -145,7 +145,7 @@ func TestTrust(t *testing.T) {
 	c := New(settings(t, e, map[string]string{"EXCHANGE_TLS_CA": ""}))
 	_, err := c.Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
 	var failure *Error
-	if !errors.As(err, &failure) || failure.Kind != KindUnreachable || e.requests.Load() != 0 {
+	if !errors.As(err, &failure) || failure.Kind != KindUnavailable || e.requests.Load() != 0 {
 		t.Fatalf("an untrusted endpoint gave %v after %d requests", err, e.requests.Load())
 	}
 	// With it, that authority alone is trusted: the configured pool is
@@ -211,7 +211,7 @@ func TestSlowReplyOutlivesIssuedToken(t *testing.T) {
 	c.now = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
 	_, err := c.Exchange(context.Background(), "governed", callerToken, start.Add(time.Hour))
 	var failure *Error
-	if !errors.As(err, &failure) || failure.Kind != KindExpired {
+	if !errors.As(err, &failure) || failure.Kind != KindUnavailable {
 		t.Fatalf("an issued token whose lifetime ran out during the exchange gave %v", err)
 	}
 }
@@ -326,31 +326,53 @@ func TestFailsClosed(t *testing.T) {
 		kind  string
 		code  string
 	}{
-		{"invalid_request", refusal(400, `{"error":"invalid_request","error_description":"bad subject"}`), KindRejected, "invalid_request"},
-		{"invalid_grant", refusal(400, `{"error":"invalid_grant"}`), KindRejected, "invalid_grant"},
-		{"invalid_target", refusal(400, `{"error":"invalid_target"}`), KindRejected, "invalid_target"},
+		// A refusal of this caller: the provider understood and said no.
+		{"invalid_request", refusal(400, `{"error":"invalid_request","error_description":"bad subject"}`), KindRefused, "invalid_request"},
+		{"invalid_grant", refusal(400, `{"error":"invalid_grant"}`), KindRefused, "invalid_grant"},
+		// Providers also use these for a decision about one caller: Keycloak
+		// answers invalid_scope for a user's missing consent and RFC 8693
+		// uses invalid_target when the server is unwilling.
+		{"invalid_target", refusal(400, `{"error":"invalid_target"}`), KindRefused, "invalid_target"},
+		{"invalid_scope", refusal(400, `{"error":"invalid_scope"}`), KindRefused, "invalid_scope"},
+		{"access_denied", refusal(403, `{"error":"access_denied"}`), KindRefused, "access_denied"},
+		{"unknown code", refusal(400, `{"error":"no_such_code"}`), KindRefused, "other"},
+		{"4xx with no body", refusal(400, ``), KindRefused, ""},
 		// Only an exactly named, single error member gives a code.
-		{"case-variant error member", refusal(400, `{"ERROR":"invalid_grant"}`), KindRejected, ""},
-		{"repeated error member", refusal(400, `{"error":"invalid_grant","error":"invalid_target"}`), KindRejected, ""},
-		{"server error", refusal(500, `oops`), KindRejected, ""},
-		{"empty 502", refusal(502, ``), KindRejected, ""},
+		{"case-variant error member", refusal(400, `{"ERROR":"invalid_grant"}`), KindRefused, ""},
+		{"repeated error member", refusal(400, `{"error":"invalid_grant","error":"invalid_target"}`), KindRefused, ""},
+		// The provider rejects the gateway's own client.
+		{"401", refusal(401, `{"error":"invalid_client"}`), KindMisconfigured, "invalid_client"},
+		{"401 with no body", refusal(401, ``), KindMisconfigured, ""},
+		{"invalid_client at 400", refusal(400, `{"error":"invalid_client"}`), KindMisconfigured, "invalid_client"},
+		{"unauthorized_client", refusal(400, `{"error":"unauthorized_client"}`), KindMisconfigured, "unauthorized_client"},
+		{"unsupported_grant_type", refusal(400, `{"error":"unsupported_grant_type"}`), KindMisconfigured, "unsupported_grant_type"},
 		{"redirect", func(w http.ResponseWriter, _ url.Values) {
 			http.Redirect(w, &http.Request{}, "https://elsewhere.example/", 302)
-		}, KindRejected, ""},
-		{"not JSON", refusal(200, `access_token=t`), KindMalformed, ""},
-		{"JSON array", refusal(200, `[1]`), KindMalformed, ""},
-		{"no access_token", refusal(200, `{"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer"}`), KindMalformed, ""},
-		{"no issued_token_type", refusal(200, `{"access_token":"t","token_type":"Bearer"}`), KindMalformed, ""},
-		{"no token_type", refusal(200, `{"access_token":"t","issued_token_type":"urn:ietf:params:oauth:token-type:access_token"}`), KindMalformed, ""},
-		{"N_A token type", refusal(200, `{"access_token":"t","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"N_A"}`), KindMalformed, ""},
-		{"other token type", refusal(200, `{"access_token":"t","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"DPoP"}`), KindMalformed, ""},
-		{"id token issued", refusal(200, `{"access_token":"t","issued_token_type":"urn:ietf:params:oauth:token-type:id_token","token_type":"Bearer"}`), KindMalformed, ""},
-		{"token with a line break", refusal(200, `{"access_token":"t\r\nX-Injected: 1","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer"}`), KindMalformed, ""},
-		{"expired on issue", refusal(200, `{`+ok+`,"expires_in":0}`), KindMalformed, ""},
-		{"negative lifetime", refusal(200, `{`+ok+`,"expires_in":-5}`), KindMalformed, ""},
-		{"empty token", refusal(200, `{"access_token":"","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer"}`), KindMalformed, ""},
-		{"oversized", refusal(200, `{`+ok+`,"padding":"`+strings.Repeat("x", maxResponseBytes)+`"}`), KindMalformed, ""},
-		{"timeout", func(w http.ResponseWriter, _ url.Values) { time.Sleep(700 * time.Millisecond) }, KindUnreachable, ""},
+		}, KindMisconfigured, ""},
+		// The provider could not answer for now.
+		{"server error", refusal(500, `oops`), KindUnavailable, ""},
+		{"empty 502", refusal(502, ``), KindUnavailable, ""},
+		{"429", refusal(429, `{"error":"invalid_request"}`), KindUnavailable, "invalid_request"},
+		{"408", refusal(408, ``), KindUnavailable, ""},
+		{"temporarily_unavailable at 400", refusal(400, `{"error":"temporarily_unavailable"}`), KindUnavailable, "temporarily_unavailable"},
+		{"server_error at 400", refusal(400, `{"error":"server_error"}`), KindUnavailable, "server_error"},
+		{"oversized error page", refusal(503, strings.Repeat("x", maxResponseBytes+1)), KindUnavailable, ""},
+		{"oversized refusal", refusal(400, `{"error":"invalid_grant","padding":"`+strings.Repeat("x", maxResponseBytes)+`"}`), KindRefused, ""},
+		{"not JSON", refusal(200, `access_token=t`), KindInvalidReply, ""},
+		{"JSON array", refusal(200, `[1]`), KindInvalidReply, ""},
+		{"no access_token", refusal(200, `{"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer"}`), KindInvalidReply, ""},
+		{"no issued_token_type", refusal(200, `{"access_token":"t","token_type":"Bearer"}`), KindInvalidReply, ""},
+		{"no token_type", refusal(200, `{"access_token":"t","issued_token_type":"urn:ietf:params:oauth:token-type:access_token"}`), KindInvalidReply, ""},
+		{"N_A token type", refusal(200, `{"access_token":"t","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"N_A"}`), KindInvalidReply, ""},
+		{"other token type", refusal(200, `{"access_token":"t","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"DPoP"}`), KindInvalidReply, ""},
+		{"id token issued", refusal(200, `{"access_token":"t","issued_token_type":"urn:ietf:params:oauth:token-type:id_token","token_type":"Bearer"}`), KindInvalidReply, ""},
+		{"token with a line break", refusal(200, `{"access_token":"t\r\nX-Injected: 1","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer"}`), KindInvalidReply, ""},
+		{"expired on issue", refusal(200, `{`+ok+`,"expires_in":0}`), KindInvalidReply, ""},
+		{"negative lifetime", refusal(200, `{`+ok+`,"expires_in":-5}`), KindInvalidReply, ""},
+		{"empty token", refusal(200, `{"access_token":"","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer"}`), KindInvalidReply, ""},
+		{"oversized", refusal(200, `{`+ok+`,"padding":"`+strings.Repeat("x", maxResponseBytes)+`"}`), KindInvalidReply, ""},
+		{"timeout", func(w http.ResponseWriter, _ url.Values) { time.Sleep(700 * time.Millisecond) }, KindUnavailable, ""},
+		{"caller's own token handed back", refusal(200, `{"access_token":"`+callerToken+`","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer"}`), KindInvalidReply, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEndpoint(t, c.reply)
@@ -486,7 +508,7 @@ func TestNeverUsedAfterCallerTokenExpires(t *testing.T) {
 	c := New(settings(t, e, map[string]string{"EXCHANGE_EXPIRY_MARGIN": "1ms"}))
 	token, err := c.Exchange(context.Background(), "governed", callerToken, time.Now().Add(100*time.Millisecond))
 	var failure *Error
-	if token != "" || !errors.As(err, &failure) || failure.Kind != KindExpired {
+	if token != "" || !errors.As(err, &failure) || failure.Kind != KindCallerExpired {
 		t.Fatalf("got %q, %v", token, err)
 	}
 }
@@ -501,7 +523,7 @@ func TestReplyMembersAreExact(t *testing.T) {
 		e := newEndpoint(t, func(w http.ResponseWriter, _ url.Values) { w.Write([]byte(body)) })
 		_, err := New(settings(t, e, nil)).Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
 		var failure *Error
-		if !errors.As(err, &failure) || failure.Kind != KindMalformed {
+		if !errors.As(err, &failure) || failure.Kind != KindInvalidReply {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
@@ -614,5 +636,52 @@ func TestPortWithoutHostIsRefused(t *testing.T) {
 		if _, err := Load(func(name string) string { return env[name] }); err == nil {
 			t.Errorf("%s with a port and no host was accepted", name)
 		}
+	}
+}
+
+func TestReplyFor(t *testing.T) {
+	for _, c := range []struct {
+		err       error
+		status    int
+		code      int
+		message   string
+		challenge string
+	}{
+		{&Error{Kind: KindRefused, Status: 400, Code: "invalid_grant"}, 403, -32002, "The identity provider refused credentials for this caller", ""},
+		{&Error{Kind: KindCallerExpired}, 401, -32003, "The caller's token expired", `Bearer error="invalid_token"`},
+		{&Error{Kind: KindInvalidReply, Status: 200}, 502, -32603, "Upstream credentials unavailable", ""},
+		{&Error{Kind: KindUnavailable, Status: 503}, 503, -32603, "Upstream credentials unavailable", ""},
+		{&Error{Kind: KindMisconfigured, Status: 401}, 503, -32603, "Upstream credentials unavailable", ""},
+		// A request its own caller gave up on was not refused by anyone.
+		{context.Canceled, 503, -32603, "Upstream credentials unavailable", ""},
+	} {
+		got := ReplyFor(c.err)
+		if got.Status != c.status || got.Code != c.code || got.Message != c.message || got.Challenge != c.challenge {
+			t.Errorf("%v: got %+v", c.err, got)
+		}
+		// A refusal must not ask the client for more scopes.
+		if strings.Contains(got.Challenge, "insufficient_scope") {
+			t.Errorf("%v: challenge %q", c.err, got.Challenge)
+		}
+	}
+}
+
+func TestCallerGivingUpIsNotAProviderFailure(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	release := make(chan struct{})
+	e := newEndpoint(t, func(w http.ResponseWriter, form url.Values) {
+		<-release
+		issued("issued-token", "60")(w, form)
+	})
+	defer close(release)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	token, err := New(settings(t, e, nil)).Exchange(ctx, "governed", callerToken, time.Now().Add(time.Hour))
+	var failure *Error
+	if token != "" || !errors.Is(err, context.Canceled) || errors.As(err, &failure) || strings.Contains(logs.String(), "Token exchange failed") {
+		t.Fatalf("got %q, %v; logs %s", token, err, logs.String())
 	}
 }

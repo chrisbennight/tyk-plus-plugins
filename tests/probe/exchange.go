@@ -165,13 +165,31 @@ func issuedFor(what, aud, sub string, step func()) {
 }
 
 // credentialsUnavailable reports whether a JSON-RPC reply is the refusal a
-// request gets when no upstream credential can be had; a request without an
-// ID gets failedExchangeStatus alone.
-func credentialsUnavailable(r response) bool {
-	return r.Status == failedExchangeStatus && r.Error != nil && r.Error.Code == -32603 && r.Error.Message == "Upstream credentials unavailable"
+// request gets when no upstream credential can be had for now.
+func credentialsUnavailable(r response) bool { return unavailableReply.answered(r) }
+
+// failedReply is what the gateway answers when an exchange fails: an HTTP
+// status, and a JSON-RPC error for a request with an ID.
+type failedReply struct {
+	status  int
+	code    int
+	message string
 }
 
-const failedExchangeStatus = http.StatusServiceUnavailable
+var (
+	// unavailableReply answers an issuer that gave no answer, or one that
+	// rejected the gateway's own client.
+	unavailableReply = failedReply{http.StatusServiceUnavailable, -32603, "Upstream credentials unavailable"}
+	// refusedReply answers an issuer that refused this caller. It is a 403
+	// like the gateway's other refusals, so clients do not retry it.
+	refusedReply = failedReply{http.StatusForbidden, -32002, "The identity provider refused credentials for this caller"}
+	// invalidReply answers an issuer whose successful reply cannot be used.
+	invalidReply = failedReply{http.StatusBadGateway, -32603, "Upstream credentials unavailable"}
+)
+
+func (f failedReply) answered(r response) bool {
+	return r.Status == f.status && r.Error != nil && r.Error.Code == f.code && r.Error.Message == f.message
+}
 
 // failedExchange checks that a request whose exchange for resource fails is
 // refused as refusal reports, after exactly one exchange attempt, which the
@@ -193,11 +211,12 @@ func failedExchange(version, what, resource, want string, refusal func() (bool, 
 	check(got == want, "%s: %s: the issuer answered the exchange %q, want %q", version, what, got, want)
 }
 
-// failedRPC checks a request with an ID whose exchange fails.
-func failedRPC(version, what, resource, want string, send func() response) {
+// failedRPC checks a request with an ID whose exchange fails, and the reply
+// it gets.
+func failedRPC(version, what, resource, want string, reply failedReply, send func() response) {
 	failedExchange(version, what, resource, want, func() (bool, string) {
 		r := send()
-		return credentialsUnavailable(r), r.String()
+		return reply.answered(r), r.String()
 	})
 }
 
@@ -350,13 +369,26 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 	if version == newerProtocol {
 		handshake = "server/discover"
 	}
-	failedRPC(version, handshake+" for a caller the issuer refuses", first, "400 invalid_request", func() response {
+	failedRPC(version, handshake+" for a caller the issuer refuses", first, "400 invalid_request", refusedReply, func() response {
 		return failed.rpc(refused, handshake, map[string]any{"protocolVersion": olderProtocol, "capabilities": map[string]any{},
 			"clientInfo": map[string]any{"name": "probe", "version": "1"}})
 	})
-	failedRPC(version, "tools/list for a caller the issuer refuses", first, "400 invalid_request", func() response { return failed.rpc(refused, "tools/list", map[string]any{}) })
-	failedRPC(version, "a permitted tool call for a caller the issuer refuses", first, "400 invalid_request", func() response {
+	failedRPC(version, "tools/list for a caller the issuer refuses", first, "400 invalid_request", refusedReply, func() response { return failed.rpc(refused, "tools/list", map[string]any{}) })
+	failedRPC(version, "a permitted tool call for a caller the issuer refuses", first, "400 invalid_request", refusedReply, func() response {
 		return failed.rpc(refused, "tools/call", map[string]any{"name": "lookup", "arguments": args("count", 1)})
+	})
+	// The refusal carries no challenge: an insufficient_scope one would send
+	// MCP clients to ask for more scopes, which cannot change the issuer's
+	// policy.
+	failedExchange(version, "a refusal's challenge", first, "400 invalid_request", func() (bool, string) {
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": failed.params(map[string]any{})})
+		req, _ := http.NewRequest(http.MethodPost, failed.url, bytes.NewReader(body))
+		req.Header = failed.headers(refused, "tools/list", "")
+		res, err := httpClient.Do(req)
+		check(err == nil, "tools/list: %v", err)
+		res.Body.Close()
+		challenge := res.Header.Get("WWW-Authenticate")
+		return res.StatusCode == refusedReply.status && challenge == "", fmt.Sprintf("%d, WWW-Authenticate %q", res.StatusCode, challenge)
 	})
 	if version == olderProtocol {
 		// A notification, the event stream and the session teardown carry
@@ -370,7 +402,7 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 				// No session: a session ID this caller did not open would be
 				// refused before the exchange this checks.
 				status, body := failed.bare(refused, request.method, request.body, "")
-				return status == failedExchangeStatus && strings.TrimSpace(body) == "", fmt.Sprintf("%d %q", status, body)
+				return status == refusedReply.status && strings.TrimSpace(body) == "", fmt.Sprintf("%d %q", status, body)
 			})
 		}
 	}
@@ -378,25 +410,40 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 	// The same caller's token is valid: governed5's target lists no subjects,
 	// so the issuer exchanges it there, and the refusals above came from
 	// governed3's policy, not from a fault in the token or the request.
+	var elsewhere *conn
 	issuedFor(version+": the refused caller on governed5", second, refusedSubject, func() {
-		elsewhere := connectAt(secondExchangeGateway, refused, version)
+		elsewhere = connectAt(secondExchangeGateway, refused, version)
 		call(elsewhere, refused, "lookup", args("count", 1), "found")
 	})
+	// A program the refused caller runs on governed5 sees the same refusal
+	// when it calls governed3, and nothing reaches the upstream.
+	countsBefore = exchangeCounts()
+	seen, forwarded := programCall(elsewhere, refused, "governed3", "lookup", args("count", 1))
+	check(forwarded == 0 && seen["code"] == float64(refusedReply.code) && seen["message"] == refusedReply.message &&
+		exchangeCounts()[first] == countsBefore[first]+1,
+		"%s: a program's call to governed3 for a caller the issuer refuses saw %v, with %d requests forwarded", version, seen, forwarded)
 
 	// Exchanges that fail for other reasons forward nothing either.
 	// Each is checked against the issuer's answer, so it fails for its own
 	// reason: the gateway gives up on the slow issuer before it answers, and
 	// refuses the token the issuer hands back although the issuer accepted
 	// the exchange.
-	for _, tc := range []struct{ what, url, resource, outcome string }{
-		{"a resource the issuer does not list", unknownTargetGateway, resourceOf("governed7"), "400 invalid_target"},
-		{"an issuer slower than the exchange timeout", slowExchangeGateway, resourceOf("governed6"), noAnswer},
-		{"the caller's own token handed back", handedBackGateway, resourceOf("governed8"), "200 subject token returned"},
-		{"a client secret the issuer refuses", wrongSecretGateway, first, "401 invalid_client"},
+	// Each tells the caller what happened: invalid_target can be a decision
+	// about one caller, so it is a refusal; no answer, or the issuer
+	// rejecting the gateway's own client, leaves the credential unavailable;
+	// and a successful reply the gateway cannot use is a bad gateway.
+	for _, tc := range []struct {
+		what, url, resource, outcome string
+		reply                        failedReply
+	}{
+		{"a resource the issuer does not list", unknownTargetGateway, resourceOf("governed7"), "400 invalid_target", refusedReply},
+		{"an issuer slower than the exchange timeout", slowExchangeGateway, resourceOf("governed6"), noAnswer, unavailableReply},
+		{"the caller's own token handed back", handedBackGateway, resourceOf("governed8"), "200 subject token returned", invalidReply},
+		{"a client secret the issuer refuses", wrongSecretGateway, first, "401 invalid_client", unavailableReply},
 	} {
 		// A fresh caller each time, so no cached token can answer.
 		cred := callerToken(allowedSubject, "exchange-"+tc.resource+"-"+tc.url)
-		failedRPC(version, "tools/list with "+tc.what, tc.resource, tc.outcome, func() response {
+		failedRPC(version, "tools/list with "+tc.what, tc.resource, tc.outcome, tc.reply, func() response {
 			return (&conn{url: tc.url, version: version}).rpc(cred, "tools/list", map[string]any{})
 		})
 	}

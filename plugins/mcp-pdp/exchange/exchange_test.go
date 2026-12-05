@@ -466,6 +466,8 @@ func TestLoad(t *testing.T) {
 		"unknown target parameter":    {"EXCHANGE_TARGET_PARAMETER": "both"},
 		"audiences in resource mode":  {"EXCHANGE_AUDIENCES": "governed=governed-api"},
 		"blank audiences, resource":   {"EXCHANGE_AUDIENCES": " "},
+		"tab before audience":         {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=\ta"},
+		"newline after audience":      {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=a\n"},
 		"audience mode, no audiences": {"EXCHANGE_TARGET_PARAMETER": ParameterAudience},
 		"empty audience":              {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed="},
 		"audience with control":       {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=a\tb"},

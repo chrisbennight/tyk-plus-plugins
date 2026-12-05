@@ -425,8 +425,15 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 		"%s: the peer's exchanges for one caller went %v -> %v", version, peerBefore, peerAfter)
 
 	// A gateway that names no target parameter refuses its exchange proxies'
-	// requests without asking the issuer, and forwards nothing.
+	// requests without asking the issuer, and forwards nothing. Exchange is
+	// still on for the proxy there, not off: a key caller gets the refusal
+	// for proxies with exchange on, not the one for stripping left off.
 	{
+		keyBefore, _ := observed()
+		keyReply := (&conn{url: noModeGateway, version: version}).rpc(k.support, "tools/list", map[string]any{})
+		keyAfter, _ := observed()
+		check(keyReply.Status == http.StatusForbidden && keyReply.Error != nil && keyReply.Error.Message == "This proxy accepts token callers only" && keyAfter == keyBefore,
+			"%s: key caller on a gateway without a target parameter: %v (requests %d -> %d)", version, keyReply, keyBefore, keyAfter)
 		cred := callerToken(allowedSubject, "exchange-no-mode")
 		requestsBefore, _ := observed()
 		countsBefore := exchangeCounts()

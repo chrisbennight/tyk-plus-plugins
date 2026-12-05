@@ -247,17 +247,19 @@ func (s *Settings) parseProxies(value string) error {
 // parseAudiences reads "id=audience,id2=audience2" and sets each listed
 // proxy's audience. Every proxy with exchange on needs exactly one non-empty
 // audience, and every entry must name such a proxy. A proxy left without an
-// audience keeps exchange on, so its requests are refused. Values are not
+// audience keeps exchange on, so its requests are refused. Only spaces are
+// trimmed: an entry holding any control character, such as a tab or a
+// trailing newline, is refused rather than silently altered. Values are not
 // quoted in errors, as an invalid one could hold a credential.
 func (s *Settings) parseAudiences(value string) error {
 	var problems []string
 	seen := map[string]bool{}
 	for i, entry := range strings.Split(value, ",") {
-		if entry = strings.TrimSpace(entry); entry == "" {
+		if entry = strings.Trim(entry, " "); entry == "" {
 			continue
 		}
 		id, audience, ok := strings.Cut(entry, "=")
-		id, audience = strings.TrimSpace(id), strings.TrimSpace(audience)
+		id, audience = strings.Trim(id, " "), strings.Trim(audience, " ")
 		if !ok || !proxyID.MatchString(id) {
 			problems = append(problems, fmt.Sprintf("entry %d is not proxy-id=audience", i+1))
 			continue
@@ -271,7 +273,7 @@ func (s *Settings) parseAudiences(value string) error {
 		switch {
 		case !listed:
 			problems = append(problems, fmt.Sprintf("proxy %q is not in EXCHANGE_PROXIES", id))
-		case audience == "" || strings.ContainsFunc(audience, unicode.IsControl):
+		case audience == "" || strings.ContainsFunc(entry, unicode.IsControl):
 			problems = append(problems, fmt.Sprintf("proxy %q: the audience is empty or holds a control character", id))
 		default:
 			t.Audience = audience

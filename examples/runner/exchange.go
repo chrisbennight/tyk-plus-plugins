@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -146,7 +147,18 @@ func (r *runner) serverChecksTokens(proxy string, proxies []string) {
 				if err != nil {
 					return "", err
 				}
-				return r.exchangeAt(strings.TrimPrefix(cred["Authorization"], "Bearer "), proxy, x.Actor)
+				token, err := r.exchangeAt(strings.TrimPrefix(cred["Authorization"], "Bearer "), proxy, x.Actor)
+				if err != nil {
+					return "", err
+				}
+				// The runner, unlike the gateway, may read the token, to show
+				// that the issuer named no actor.
+				if claims, err := tokenClaims(token); err != nil {
+					return "", err
+				} else if _, ok := claims["act"]; ok {
+					return "", fmt.Errorf("the issuer named an actor, %v, for %s, whose token has no may_act", claims["act"], person)
+				}
+				return token, nil
 			}, http.StatusUnauthorized})
 	}
 	// Issued for it, but naming another client as the actor: the runner signs
@@ -368,4 +380,22 @@ func searchProxies(session *mcp.ClientSession) ([]string, error) {
 		args = map[string]any{"cursor": page.NextCursor}
 	}
 	return nil, fmt.Errorf("codemode.search did not finish within 100 pages")
+}
+
+// tokenClaims reads a JWT's claims without checking its signature, which the
+// server under test does.
+func tokenClaims(token string) (map[string]any, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return nil, fmt.Errorf("the issued token is not a JWT")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, fmt.Errorf("the issued token's claims are not base64url: %w", err)
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return nil, fmt.Errorf("the issued token's claims are not JSON: %w", err)
+	}
+	return claims, nil
 }

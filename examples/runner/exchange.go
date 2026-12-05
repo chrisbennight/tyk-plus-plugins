@@ -64,6 +64,7 @@ func (r *runner) tokenExchange() {
 				fail(err)
 			}
 			r.refusedOn(name+" (a key caller)", cred, proxy, http.StatusForbidden)
+			r.keyCallerRefusal(name, cred, proxy)
 		}
 		for _, person := range x.WithoutMayAct {
 			r.withoutMayAct(person, proxy)
@@ -175,7 +176,20 @@ func (r *runner) serverChecksTokens(proxy string, proxies []string) {
 			if err != nil {
 				return "", err
 			}
-			return r.exchangeAt(strings.TrimPrefix(subject["Authorization"], "Bearer "), proxy, x.OtherActor)
+			token, err := r.exchangeAt(strings.TrimPrefix(subject["Authorization"], "Bearer "), proxy, x.OtherActor)
+			if err != nil {
+				return "", err
+			}
+			// Confirm the token names the other client, so its refusal shows
+			// the server comparing the actor rather than finding none.
+			claims, err := tokenClaims(token)
+			if err != nil {
+				return "", err
+			}
+			if act, _ := claims["act"].(map[string]any); act["sub"] != x.OtherActor {
+				return "", fmt.Errorf("the issuer did not name %s as the actor: act is %v", x.OtherActor, claims["act"])
+			}
+			return token, nil
 		}, http.StatusUnauthorized})
 	// Right in every claim, but a plain JWT rather than a JWT access token,
 	// as a sign-in ID token would be.
@@ -416,4 +430,42 @@ func tokenClaims(token string) (map[string]any, error) {
 		return nil, fmt.Errorf("the issued token's claims are not JSON: %w", err)
 	}
 	return claims, nil
+}
+
+// keyCallerRefusal checks that a key caller's request on a proxy with token
+// exchange on is refused by the plug-in because the caller has no token, not
+// for some other reason: the reply is the plug-in's JSON-RPC error saying the
+// proxy accepts token callers only.
+func (r *runner) keyCallerRefusal(name string, cred credential, proxy string) {
+	const message = "This proxy accepts token callers only"
+	what := fmt.Sprintf("%s (a key caller) is told %q on %s", name, message, proxy)
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
+		"protocolVersion": versions[0], "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "examples-runner", "version": "1"}}})
+	req, _ := http.NewRequest(http.MethodPost, endpoint(proxy), bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for k, v := range cred {
+		req.Header.Set(k, v)
+	}
+	res, err := httpClient.Do(req)
+	if err != nil {
+		r.fail(what, err.Error())
+		return
+	}
+	defer res.Body.Close()
+	var reply struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	switch {
+	case res.StatusCode != http.StatusForbidden:
+		r.fail(what, fmt.Sprintf("answered %d", res.StatusCode))
+	case json.NewDecoder(res.Body).Decode(&reply) != nil || reply.Error == nil:
+		r.fail(what, "the reply is not a JSON-RPC error")
+	case reply.Error.Message != message:
+		r.fail(what, fmt.Sprintf("the reply says %q", reply.Error.Message))
+	default:
+		r.pass(what)
+	}
 }

@@ -42,6 +42,9 @@ func run(e *examples) bool {
 	if err != nil {
 		fail(err)
 	}
+	for proxy := range e.tools {
+		gateways[proxy] = e.gatewayURL(proxy)
+	}
 	r := &runner{e: e, creds: creds, sessions: map[string]*mcp.ClientSession{}}
 	defer r.close()
 	if err := r.waitForServers(); err != nil {
@@ -81,6 +84,7 @@ func run(e *examples) bool {
 	r.listedTools()
 	r.refusedCallers()
 	r.codeMode()
+	r.tokenExchange()
 	r.drift()
 
 	fmt.Printf("\n%d checks passed, %d failed.\n", r.passed, len(r.failed))
@@ -113,12 +117,12 @@ func (r *runner) check(what, caller string, cred credential, version, server, to
 		r.fail(what, "could not connect: "+err.Error())
 		return
 	}
-	r.checkCall(what, session, version, server, tool, args, expect)
+	r.checkCall(what, caller, session, version, server, tool, args, expect)
 }
 
 // checkCall makes one tool call on a session and confirms both the outcome the
 // client sees and whether the call reached the server.
-func (r *runner) checkCall(what string, session *mcp.ClientSession, version, server, tool string, args map[string]any, expect string) {
+func (r *runner) checkCall(what, caller string, session *mcp.ClientSession, version, server, tool string, args map[string]any, expect string) {
 	before, err := observe(server)
 	if err != nil {
 		r.fail(what, err.Error())
@@ -147,7 +151,11 @@ func (r *runner) checkCall(what string, session *mcp.ClientSession, version, ser
 		case after.ProtocolVersion != r.wantVersion(server, version):
 			r.fail(what, fmt.Sprintf("the server was reached with protocol %q, want %q", after.ProtocolVersion, r.wantVersion(server, version)))
 		default:
-			r.pass(what)
+			if problem := r.tokenProblem(caller, server, after); problem != "" {
+				r.fail(what, problem)
+			} else {
+				r.pass(what)
+			}
 		}
 	default:
 		refusal, isRefusal := refusalOf(callErr)
@@ -304,8 +312,16 @@ func (r *runner) close() {
 	}
 }
 
+// gateways gives the address of the gateway serving each proxy that is not on
+// the default gateway at GATEWAY_URL.
+var gateways = map[string]string{}
+
 func endpoint(server string) string {
-	return strings.TrimSuffix(setting("GATEWAY_URL", "http://gateway:8080"), "/") + "/" + server + "/"
+	gateway, ok := gateways[server]
+	if !ok {
+		gateway = setting("GATEWAY_URL", "http://gateway:8080")
+	}
+	return strings.TrimSuffix(gateway, "/") + "/" + server + "/"
 }
 
 // connect opens a client session through the gateway. opts may be nil.
@@ -336,6 +352,23 @@ type observed struct {
 	Tool            *string        `json:"tool"`
 	Arguments       map[string]any `json:"arguments"`
 	ProtocolVersion string         `json:"protocolVersion"`
+	// Refused counts the requests a server behind a proxy with token
+	// exchange on refused for their token, and Token is the token on its
+	// last tool call.
+	Refused int        `json:"refused"`
+	Token   *seenToken `json:"token"`
+}
+
+// seenToken is what a server behind a proxy with token exchange on reports of
+// the token on its last tool call.
+type seenToken struct {
+	Sub      string `json:"sub"`
+	Aud      any    `json:"aud"`
+	ClientID string `json:"client_id"`
+	Act      *struct {
+		Iss string `json:"iss"`
+		Sub string `json:"sub"`
+	} `json:"act"`
 }
 
 // sameJSON reports whether two argument maps encode to the same JSON, so a
@@ -377,7 +410,15 @@ func (r *runner) waitForServers() error {
 		if _, err := get(setting("ISSUER_URL", "http://issuer:8000") + "/healthz"); err != nil {
 			missing = append(missing, "issuer")
 		}
-		if len(missing) == 0 && gatewayServes(servers[0]) {
+		// Each gateway must have loaded its proxies: the first proxy, and
+		// every proxy on another gateway.
+		ready := gatewayServes(servers[0])
+		for _, s := range servers {
+			if gateways[s] != gateways[servers[0]] {
+				ready = ready && gatewayServes(s)
+			}
+		}
+		if len(missing) == 0 && ready {
 			return nil
 		}
 		if time.Now().After(deadline) {

@@ -813,5 +813,479 @@
         }
       }
     }
+  },
+  "exchanged": {
+    "upstream": "http://exchanged:8000/mcp",
+    "drift": {},
+    "tools": {
+      "search": {
+        "facts": {
+          "readOnly": true
+        },
+        "tags": [
+          "directory"
+        ],
+        "definition": {
+          "_meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "description": "Find people whose name contains the query.",
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "name": "search",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "title": "Search"
+        }
+      },
+      "get_person": {
+        "facts": {
+          "readOnly": true
+        },
+        "tags": [
+          "directory"
+        ],
+        "definition": {
+          "_meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "description": "Read one person's record.",
+          "inputSchema": {
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "name": "get_person",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "title": "Get Person"
+        }
+      },
+      "update_person": {
+        "facts": {
+          "readOnly": false
+        },
+        "tags": [
+          "directory"
+        ],
+        "definition": {
+          "_meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "annotations": {
+            "readOnlyHint": false
+          },
+          "description": "Change a person's name.",
+          "inputSchema": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "name": "update_person",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "title": "Update Person"
+        }
+      },
+      "delete_person": {
+        "facts": {
+          "readOnly": false
+        },
+        "tags": [
+          "directory",
+          "destructive"
+        ],
+        "definition": {
+          "_meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
+          "description": "Delete a person's record.",
+          "inputSchema": {
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "name": "delete_person",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "title": "Delete Person"
+        }
+      },
+      "export_directory": {
+        "facts": {
+          "readOnly": true
+        },
+        "tags": [
+          "directory"
+        ],
+        "definition": {
+          "_meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "annotations": {
+            "readOnlyHint": false
+          },
+          "description": "Write every record to a file at the destination.",
+          "inputSchema": {
+            "properties": {
+              "destination": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "destination"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "name": "export_directory",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "title": "Export Directory"
+        }
+      }
+    }
+  },
+  "exchanged-audience": {
+    "upstream": "http://exchanged-audience:8000/mcp",
+    "drift": {},
+    "tools": {
+      "search": {
+        "facts": {
+          "readOnly": true
+        },
+        "tags": [
+          "directory"
+        ],
+        "definition": {
+          "_meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "description": "Find people whose name contains the query.",
+          "inputSchema": {
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "name": "search",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "title": "Search"
+        }
+      },
+      "get_person": {
+        "facts": {
+          "readOnly": true
+        },
+        "tags": [
+          "directory"
+        ],
+        "definition": {
+          "_meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "description": "Read one person's record.",
+          "inputSchema": {
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "name": "get_person",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "title": "Get Person"
+        }
+      },
+      "update_person": {
+        "facts": {
+          "readOnly": false
+        },
+        "tags": [
+          "directory"
+        ],
+        "definition": {
+          "_meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "annotations": {
+            "readOnlyHint": false
+          },
+          "description": "Change a person's name.",
+          "inputSchema": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "name": "update_person",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "title": "Update Person"
+        }
+      },
+      "delete_person": {
+        "facts": {
+          "readOnly": false
+        },
+        "tags": [
+          "directory",
+          "destructive"
+        ],
+        "definition": {
+          "_meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
+          "description": "Delete a person's record.",
+          "inputSchema": {
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "name": "delete_person",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "title": "Delete Person"
+        }
+      },
+      "export_directory": {
+        "facts": {
+          "readOnly": true
+        },
+        "tags": [
+          "directory"
+        ],
+        "definition": {
+          "_meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "annotations": {
+            "readOnlyHint": false
+          },
+          "description": "Write every record to a file at the destination.",
+          "inputSchema": {
+            "properties": {
+              "destination": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "destination"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "name": "export_directory",
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "title": "Export Directory"
+        }
+      }
+    }
   }
 }

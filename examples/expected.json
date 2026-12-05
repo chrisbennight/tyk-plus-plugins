@@ -28,6 +28,12 @@
     {"caller": "analyst", "server": "notes", "tool": "export", "arguments": {"format": "csv"}, "expect": "refused", "why": "_meta says read-only, but only operator facts count"},
     {"caller": "admin", "server": "notes", "tool": "archive", "arguments": {"id": "1"}, "expect": "refused", "why": "never approved: refused like a tool that does not exist"},
     {"caller": "admin", "server": "notes", "tool": "no_such_tool", "arguments": {}, "expect": "refused", "why": "a tool that does not exist"},
+    {"caller": "analyst", "server": "exchanged", "tool": "search", "arguments": {"query": "ada"}, "expect": "permitted", "why": "read-only by operator fact; the server gets a token issued for it, naming the analyst and the gateway"},
+    {"caller": "analyst", "server": "exchanged", "tool": "update_person", "arguments": {"id": "7", "name": "Ada"}, "expect": "refused", "why": "writes; the gateway refuses before it asks for a token"},
+    {"caller": "admin", "server": "exchanged", "tool": "update_person", "arguments": {"id": "7", "name": "Ada"}, "expect": "permitted", "why": "administrators may change records"},
+    {"caller": "analyst", "server": "exchanged-audience", "tool": "search", "arguments": {"query": "ada"}, "expect": "permitted", "why": "the same, with the server named by its audience name"},
+    {"caller": "analyst", "server": "exchanged-audience", "tool": "update_person", "arguments": {"id": "7", "name": "Ada"}, "expect": "refused", "why": "writes; analysts only read"},
+    {"caller": "admin", "server": "exchanged-audience", "tool": "update_person", "arguments": {"id": "7", "name": "Ada"}, "expect": "permitted", "why": "administrators may change records"},
     {"caller": "analyst", "server": "older", "tool": "search", "arguments": {"query": "ada"}, "expect": "permitted", "why": "read-only by operator fact"},
     {"caller": "analyst", "server": "older", "tool": "update_person", "arguments": {"id": "7", "name": "Ada"}, "expect": "refused", "why": "writes; analysts only read"},
     {"caller": "admin", "server": "older", "tool": "delete_person", "arguments": {"id": "7"}, "expect": "refused", "why": "never approved on this proxy"},
@@ -35,16 +41,16 @@
     {"caller": "analyst", "server": "changing", "tool": "update", "arguments": {"id": "7", "value": "new"}, "expect": "refused", "why": "writes; analysts only read"}
   ],
   "listed": {
-    "analyst": {"directory": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "get_person", "search"], "payments": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "get_balance", "refund"], "notes": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search"], "older": ["get_person", "search"], "changing": ["lookup", "report"]},
-    "admin": {"directory": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "export_directory", "get_person", "search", "update_person"], "payments": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "get_balance", "refund", "transfer"], "notes": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "export", "purge", "search"], "older": ["get_person", "search", "update_person"], "changing": ["lookup", "report", "update"]},
-    "finance": {"directory": [], "payments": ["get_balance", "refund", "transfer"], "notes": [], "older": [], "changing": []},
-    "scoped": {"directory": [], "payments": [], "notes": ["search"], "older": [], "changing": []},
+    "analyst": {"directory": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "get_person", "search"], "payments": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "get_balance", "refund"], "notes": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search"], "older": ["get_person", "search"], "changing": ["lookup", "report"], "exchanged": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "get_person", "search"], "exchanged-audience": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "get_person", "search"]},
+    "admin": {"directory": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "export_directory", "get_person", "search", "update_person"], "payments": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "get_balance", "refund", "transfer"], "notes": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "export", "purge", "search"], "older": ["get_person", "search", "update_person"], "changing": ["lookup", "report", "update"], "exchanged": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "export_directory", "get_person", "search", "update_person"], "exchanged-audience": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "export_directory", "get_person", "search", "update_person"]},
+    "finance": {"directory": [], "payments": ["get_balance", "refund", "transfer"], "notes": [], "older": [], "changing": [], "exchanged": [], "exchanged-audience": []},
+    "scoped": {"directory": [], "payments": [], "notes": ["search"], "older": [], "changing": [], "exchanged": [], "exchanged-audience": []},
     "indexer": {"directory": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "get_person", "search"], "payments": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "get_balance", "refund"], "notes": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "export"], "older": ["get_person", "search"], "changing": ["lookup", "report"]},
     "deployer": {"directory": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "delete_person", "export_directory", "get_person", "search", "update_person"], "payments": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "get_balance", "refund", "transfer"], "notes": ["codemode.describe", "codemode.execute", "codemode.limits", "codemode.search", "export", "purge", "search"], "older": ["get_person", "search", "update_person"], "changing": ["lookup", "report", "update"]}
   },
   "refusedCallers": ["no-credential", "expired-token", "other-audience-token", "no-subject-token", "unpublished-key-token", "malformed-roles-token", "key-without-metadata", "key-and-token", "unknown-key-and-token"],
   "codeMode": {
-    "proxies": ["directory", "payments", "notes"],
+    "proxies": ["directory", "payments", "notes", "exchanged", "exchanged-audience"],
     "programs": [
       {"caller": "analyst", "server": "directory", "why": "a program across two servers gets the analyst's own outcomes", "expect": "permitted", "calls": [
         {"server": "directory", "tool": "search", "arguments": {"query": "ada"}, "expect": "permitted"},
@@ -57,8 +63,28 @@
         {"server": "directory", "tool": "search", "arguments": {"query": "ada"}, "expect": "permitted"},
         {"server": "directory", "tool": "update_person", "arguments": {"id": "7", "name": "Ada"}, "expect": "refused"}
       ]},
-      {"caller": "finance", "server": "payments", "why": "no rule lets the finance group run programs", "expect": "refused", "calls": []}
+      {"caller": "finance", "server": "payments", "why": "no rule lets the finance group run programs", "expect": "refused", "calls": []},
+      {"caller": "analyst", "server": "exchanged", "why": "a program's calls through a proxy with token exchange on are exchanged like direct calls", "expect": "permitted", "calls": [
+        {"server": "exchanged", "tool": "search", "arguments": {"query": "ada"}, "expect": "permitted"},
+        {"server": "directory", "tool": "search", "arguments": {"query": "ada"}, "expect": "permitted"},
+        {"server": "exchanged", "tool": "update_person", "arguments": {"id": "7", "name": "Ada"}, "expect": "refused"}
+      ]},
+      {"caller": "analyst", "server": "exchanged-audience", "why": "the same on the gateway that names the server by its audience name", "expect": "permitted", "calls": [
+        {"server": "exchanged-audience", "tool": "search", "arguments": {"query": "ada"}, "expect": "permitted"},
+        {"server": "exchanged-audience", "tool": "update_person", "arguments": {"id": "7", "name": "Ada"}, "expect": "refused"}
+      ]}
     ]
+  },
+  "tokenExchange": {
+    "actor": "gateway",
+    "otherActor": "other-exchanger",
+    "keyCallerRefusal": "This proxy accepts token callers only",
+    "caller": "analyst",
+    "withoutMayAct": ["contractor"],
+    "proxies": {
+      "exchanged": {"audience": "http://exchanged:8000/mcp"},
+      "exchanged-audience": {"audience": "exchanged-audience", "byAudience": true}
+    }
   },
   "drift": {
     "server": "changing",

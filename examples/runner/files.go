@@ -29,6 +29,44 @@ type expectations struct {
 	Drift *driftWalk `json:"drift"`
 	// CodeMode states what callers' Code Mode programs get.
 	CodeMode *codeMode `json:"codeMode"`
+	// TokenExchange names the proxies with token exchange on and what their
+	// servers must see.
+	TokenExchange *tokenExchange `json:"tokenExchange"`
+}
+
+// tokenExchange describes the proxies that forward a token the issuer
+// issued for their server, in place of the caller's own. Every permitted call
+// on them must reach the server with a token naming the caller as its subject,
+// the proxy's audience, and the gateway as the party acting for the caller.
+type tokenExchange struct {
+	// Actor is the gateway's client ID at the issuer, which each server
+	// requires as the act claim's sub.
+	Actor string `json:"actor"`
+	// OtherActor is another client at the issuer. A token it obtains for a
+	// subject token whose may_act names it names it as act, which each
+	// server must refuse.
+	OtherActor string `json:"otherActor"`
+	// KeyCallerRefusal is the JSON-RPC error message a key caller gets on a
+	// proxy with token exchange on, which says why it was refused.
+	KeyCallerRefusal string `json:"keyCallerRefusal"`
+	// Caller is the person whose own token is checked against each server
+	// directly.
+	Caller string `json:"caller"`
+	// WithoutMayAct are people whose token does not authorize the gateway to
+	// act for them, so the issuer names no actor and the server refuses the
+	// token the gateway obtains.
+	WithoutMayAct []string                 `json:"withoutMayAct"`
+	Proxies       map[string]exchangeProxy `json:"proxies"`
+}
+
+type exchangeProxy struct {
+	// Audience is the aud the issued token must carry: the server's resource
+	// URI, or its audience name at the issuer.
+	Audience string `json:"audience"`
+	// ByAudience is true for a proxy on the gateway that names the upstream
+	// by its audience name; the others are on the gateway that names it by
+	// its resource URI. Each gateway serves only its own exchange proxy.
+	ByAudience bool `json:"byAudience"`
 }
 
 // driftWalk is what a caller should see while a server changes what it
@@ -90,6 +128,11 @@ type deck struct {
 	Audience        string                    `json:"audience"`
 	LifetimeSeconds int64                     `json:"lifetimeSeconds"`
 	People          map[string]map[string]any `json:"people"`
+	// Clients are the issuer's OAuth clients. The runner uses the gateway's
+	// to obtain the tokens it presents to the servers behind exchange proxies.
+	Clients map[string]struct {
+		Secret string `json:"secret"`
+	} `json:"clients"`
 }
 
 // identity is a caller as the policy sees it.
@@ -175,7 +218,61 @@ func load(dir string) (*examples, error) {
 	if err := e.checkCodeMode(); err != nil {
 		return nil, err
 	}
+	if err := e.checkTokenExchange(); err != nil {
+		return nil, err
+	}
 	return &e, nil
+}
+
+// checkTokenExchange reports an error when the token exchange section names an
+// unknown proxy, person or client.
+func (e *examples) checkTokenExchange() error {
+	x := e.expected.TokenExchange
+	if x == nil {
+		return nil
+	}
+	for _, client := range []string{x.Actor, x.OtherActor} {
+		if _, ok := e.deck.Clients[client]; !ok || client == "" {
+			return fmt.Errorf("expected.json tokenExchange: the actor %q is not a client in callers/people.json", client)
+		}
+	}
+	if x.KeyCallerRefusal == "" {
+		return fmt.Errorf("expected.json tokenExchange: keyCallerRefusal needs the message a key caller is refused with")
+	}
+	if x.OtherActor == x.Actor {
+		return fmt.Errorf("expected.json tokenExchange: otherActor must differ from actor")
+	}
+	for _, person := range append([]string{x.Caller}, x.WithoutMayAct...) {
+		if _, ok := e.deck.People[person]; !ok {
+			return fmt.Errorf("expected.json tokenExchange: %q is not a person in callers/people.json", person)
+		}
+	}
+	for proxy, p := range x.Proxies {
+		if _, ok := e.tools[proxy]; !ok {
+			return fmt.Errorf("expected.json tokenExchange: there is no proxy named %q", proxy)
+		}
+		if p.Audience == "" {
+			return fmt.Errorf("expected.json tokenExchange: %s needs the audience its server expects", proxy)
+		}
+	}
+	return nil
+}
+
+// exchanges reports whether a proxy has token exchange on.
+func (e *examples) exchanges(proxy string) bool {
+	if e.expected.TokenExchange == nil {
+		return false
+	}
+	_, ok := e.expected.TokenExchange.Proxies[proxy]
+	return ok
+}
+
+// gatewayURL is the address of the gateway that serves a proxy.
+func (e *examples) gatewayURL(proxy string) string {
+	if e.exchanges(proxy) && e.expected.TokenExchange.Proxies[proxy].ByAudience {
+		return setting("AUDIENCE_GATEWAY_URL", "http://gateway-audience:8080")
+	}
+	return setting("GATEWAY_URL", "http://gateway:8080")
 }
 
 // checkCodeMode reports an error when a program names an unknown caller or a
@@ -261,8 +358,14 @@ func (e *examples) checkListed() error {
 		if _, err := e.identity(caller); err != nil {
 			return fmt.Errorf("expected.json listed: %w", err)
 		}
+		// A key caller cannot use a proxy with token exchange on, so it has no
+		// tool list there; tokenExchange checks that it is refused.
 		for server := range e.tools {
-			if _, ok := servers[server]; !ok {
+			_, given := servers[server]
+			switch {
+			case e.isKey(caller) && e.exchanges(server) && given:
+				return fmt.Errorf("expected.json listed: %s is a key caller, which a proxy with token exchange on refuses, so it has no tool list on %s", caller, server)
+			case !given && !(e.isKey(caller) && e.exchanges(server)):
 				return fmt.Errorf("expected.json listed: %s's tool list on %s is not given", caller, server)
 			}
 		}

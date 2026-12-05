@@ -41,6 +41,20 @@
       "versions": [
         "Default"
       ]
+    },
+    "exchanged": {
+      "api_id": "exchanged",
+      "api_name": "Directory (token exchange, resource mode)",
+      "versions": [
+        "Default"
+      ]
+    },
+    "exchanged-audience": {
+      "api_id": "exchanged-audience",
+      "api_name": "Directory (token exchange, audience mode)",
+      "versions": [
+        "Default"
+      ]
     }
   }
 }

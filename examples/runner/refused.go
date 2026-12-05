@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,7 +30,12 @@ func (r *runner) refusedCallers() {
 	}
 }
 
-func (r *runner) refusedOn(name string, cred credential, server string) {
+// refusedOn checks that a caller is refused on a proxy, with any of statuses,
+// or with 401 or 403 when none are given.
+func (r *runner) refusedOn(name string, cred credential, server string, statuses ...int) {
+	if len(statuses) == 0 {
+		statuses = []int{http.StatusUnauthorized, http.StatusForbidden}
+	}
 	before, err := observe(server)
 	if err != nil {
 		r.fail(name, err.Error())
@@ -51,7 +57,7 @@ func (r *runner) refusedOn(name string, cred credential, server string) {
 		what := fmt.Sprintf("%s is refused on %s %s (%s)", name, server, req.method, req.version)
 		if status, err := rawRequest(cred, server, r.e.someTool(server), req.version, req.method); err != nil {
 			r.fail(what, err.Error())
-		} else if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		} else if !slices.Contains(statuses, status) {
 			r.fail(what, fmt.Sprintf("answered %d", status))
 		} else {
 			r.pass(what)

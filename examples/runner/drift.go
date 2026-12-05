@@ -116,10 +116,10 @@ func (r *runner) driftStep(d *driftWalk, step driftStep, cred credential, versio
 		r.pass(what)
 	}
 	for _, tool := range step.Permitted {
-		r.checkCall(fmt.Sprintf("%s: %s works", prefix, tool), s, version, d.Server, tool, d.Arguments[tool], "permitted")
+		r.checkCall(fmt.Sprintf("%s: %s works", prefix, tool), d.Caller, s, version, d.Server, tool, d.Arguments[tool], "permitted")
 	}
 	for _, tool := range step.Refused {
-		r.checkCall(fmt.Sprintf("%s: %s is refused", prefix, tool), s, version, d.Server, tool, d.Arguments[tool], "refused")
+		r.checkCall(fmt.Sprintf("%s: %s is refused", prefix, tool), d.Caller, s, version, d.Server, tool, d.Arguments[tool], "refused")
 	}
 }
 

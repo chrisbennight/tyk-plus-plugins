@@ -15,7 +15,8 @@ The upstream can then check who the user is and that the token was meant for it,
    - `scope`, when one is configured for the proxy.
 
    The gateway authenticates with its own client ID and secret, sent with HTTP Basic authentication.
-4. The issued token replaces the request's `Authorization` header and the request is forwarded.
+4. When the proxy has a scope configured, the gateway checks that the scope the reply reports is no wider than the scope it requested (see [Checking the issued scope](#checking-the-issued-scope)).
+5. The issued token replaces the request's `Authorization` header and the request is forwarded.
 
 Every forwarded request is covered, in both supported protocol versions: tool calls the rules permit, the handshakes, `tools/list` and every other method, notifications, and the event stream and session teardown of protocol `2025-11-25`. Code Mode tools are answered by the plug-in itself and never reach an upstream, so they need no exchange. A program's tool calls come back through the gateway as the caller and are exchanged like direct calls.
 
@@ -45,6 +46,7 @@ The gateway never forwards a request it has no exchanged token for, and never fa
 - an `expires_in` of zero or less;
 - a token identical to the caller's own, as a faulty provider or adapter might return;
 - an `issued_token_type` other than an access token or a JWT;
+- on a proxy with a scope configured, a `scope` that is not a JSON string (see [Checking the issued scope](#checking-the-issued-scope));
 - a token that cannot be sent in an `Authorization: Bearer` header;
 - the caller's own token, or the issued token's own lifetime, running out while the exchange is under way.
 
@@ -57,10 +59,11 @@ The request is then answered according to what happened, so a caller can tell a 
 | The caller's own token expired before the issued token could be used, whatever else went wrong | `caller_expired` | 401, with `WWW-Authenticate: Bearer error="invalid_token"` | `-32003 The caller's token expired` |
 | No answer: a network error, `EXCHANGE_TIMEOUT` exceeded, or a reply cut off while it was read | `unavailable` | 503 | `-32603 Upstream credentials unavailable` |
 | HTTP 5xx, 429 or 408, or an `error` of `temporarily_unavailable` or `server_error` at any status outside 200–299 | `unavailable` | 503 | as above |
-| The issued token's own lifetime ran out before it could be used, because the reply was slow | `unavailable` | 503 | as above |
+| A reply that is otherwise usable, but whose issued token's own lifetime ran out before it could be used, because the reply was slow | `unavailable` | 503 | as above |
 | A redirect or other status from 300 to 399, HTTP 401, or an `error` of `invalid_client`, `unauthorized_client` or `unsupported_grant_type`: the provider rejects the gateway's own client, not the caller | `misconfigured` | 503 | as above |
 | Any other status from 400 to 499, whatever its `error` code, an unknown code, or none | `refused` | 403 | `-32002 The identity provider refused credentials for this caller` |
 | A reply with a status in 200–299 that cannot be used, as listed above | `invalid_reply` | 502 | `-32603 Upstream credentials unavailable` |
+| On a proxy with a scope configured, a reply with a status in 200–299 whose `scope` holds a value the gateway did not request (see [Checking the issued scope](#checking-the-issued-scope)) | `scope_wider` | 502 | as above |
 
 Notifications, and the event stream and session teardown requests of protocol `2025-11-25`, carry no ID and get the status alone. A Code Mode program's call that fails this way sees the same JSON-RPC error.
 
@@ -74,17 +77,41 @@ Whether the request is refused never depends on the provider's `error` code: eve
 
 **Known limit.** Some set-up problems therefore reach callers as `refused` (403): Keycloak's `invalid_request` when standard token exchange is not enabled for the gateway's client, its `access_denied` for a missing audience, an `invalid_scope` for a scope the client may not request, and authentik's `invalid_target` for a `resource` parameter. The log records the provider's code, so the cause is still visible. Likewise Keycloak answers `invalid_request` when the user's session has ended at the provider, which reaches the caller as 403 although signing in again would help; the code alone cannot tell this case apart.
 
-Each failure is logged with the proxy, its kind, the HTTP status and the identity provider's `error` code when it is one of the registered OAuth codes, such as `invalid_request` or `invalid_target`; any other value is logged as `other`. Tokens, the client secret and the provider's `error_description` are never logged, because providers may echo request details back in them. When a reply has no `error` code, as an empty `502` from an intermediary does, the status alone identifies the failure. A request whose own caller gives up while it waits is not forwarded, and giving up is not logged as a failure. The exchange itself goes on for any other request waiting for it, and is logged if the identity provider then fails. A failed exchange is logged once with the provider's answer, however many requests waited for it; a request that then finds its caller's token expired, or the issued token's lifetime used up, logs `caller_expired` or `unavailable` as well, with no HTTP status, as its own outcome. The logged kinds were `configuration`, `unreachable`, `rejected`, `malformed` and `expired` before this release; alerts on those names need updating.
+Each failure is logged with the proxy, its kind, the HTTP status and the identity provider's `error` code when it is one of the registered OAuth codes, such as `invalid_request` or `invalid_target`; any other value is logged as `other`. Tokens, the client secret and the provider's `error_description` are never logged, because providers may echo request details back in them. When a reply has no `error` code, as an empty `502` from an intermediary does, the status alone identifies the failure. A request whose own caller gives up while it waits is not forwarded, and giving up is not logged as a failure. The exchange itself goes on for any other request waiting for it, and is logged if the identity provider then fails. A failed exchange is logged once with the provider's answer, however many requests waited for it; a request that then finds its caller's token expired, or the issued token's lifetime used up, logs `caller_expired` or `unavailable` as well, with no HTTP status, as its own outcome. A `scope_wider` failure also logs `unrequested_scope_values`, the number of scope values the gateway did not request. The values themselves are never logged, because a faulty provider could echo a credential into the scope. To find which scope caused it, compare the proxy's configured scope with the scopes your identity provider grants to the gateway's client, such as Keycloak's default client scopes. The logged kinds were `configuration`, `unreachable`, `rejected`, `malformed` and `expired` before this release; alerts on those names need updating.
 
 A proxy with exchange on refuses its requests with HTTP 503 and `-32603 Upstream credentials unavailable`, and the reason in the log, when the exchange settings are invalid, when Tyk still strips credentials on it, reads the caller's token from somewhere other than the `Authorization` header, or reaches the upstream over plain `http` (see [Turning it on for a proxy](#turning-it-on-for-a-proxy)), or when Tyk itself is configured to set the upstream's credential: Tyk upstream authentication, or an `Authorization` header added to or removed from every request through `transformRequestHeaders`. Each could replace, contradict or drop the exchanged token. Requests on proxies without exchange are unaffected, as long as Tyk strips credentials there, as it does by default.
 
+## Checking the issued scope
+
+Token exchange does not by itself narrow anything: the identity provider decides what to issue, and `scope` values mean whatever the provider and upstream make them mean ([RFC 8693 section 2.1](https://www.rfc-editor.org/rfc/rfc8693#section-2.1)). Some providers can issue scopes the request did not ask for. The gateway does not read the issued token, but the reply must report the granted scope whenever it differs from the requested one ([RFC 8693 section 2.2.1](https://www.rfc-editor.org/rfc/rfc8693#section-2.2.1)), so on a proxy with a scope configured the gateway compares the two:
+
+| Reply's `scope` | Result |
+| --- | --- |
+| absent | used: the granted scope is the requested one |
+| the requested values or fewer, in any order, including `""` (nothing granted) | used |
+| any value the gateway did not request | refused, with the kind `scope_wider` and HTTP 502 |
+| not a JSON string, such as `null` or an array | refused, with the kind `invalid_reply` and HTTP 502 |
+
+Scope values are compared exactly and are case-sensitive. Only spaces separate them, so a value joined to another by a tab or other whitespace matches nothing requested, and the reply is refused. A refused reply fails the exchange like any other failure: the request is not forwarded, and nothing is cached. It counts as an unusable reply from the identity provider, so the caller gets the same answer as an `invalid_reply`, HTTP 502, as listed in [When the exchange fails](#when-the-exchange-fails), and the log keeps the kind `scope_wider` to show the cause.
+
+The check has limits:
+
+- **Only on proxies with a scope configured.** Without one there is nothing to compare with, and the issued token carries whatever scope the provider chose. The gateway logs a warning at startup for each exchange proxy without a scope. To limit what the upstream receives, configure a scope, and also turn on whatever narrowing your provider offers.
+- **It trusts the reply.** A provider or adapter that issues a wider scope and leaves `scope` out of its reply is not caught, because an absent `scope` means the request was granted as sent.
+- **An empty grant is narrower only if the upstream agrees.** The gateway accepts `""` as narrower than the request; the upstream must refuse a token without the scope a call needs.
+
+Providers differ:
+
+- **Keycloak** adds the requesting client's default client scopes to every exchange, whether requested or not, and reports them in `scope`: a request for `optional-scope2` can be answered with `default-scope1 optional-scope2` ([Keycloak: scopes and audiences](https://www.keycloak.org/securing-apps/token-exchange)). With Keycloak's default `profile` and `email` scopes, a proxy with a scope configured refuses every exchange until you add them to that scope, for example `governed=https://mcp.example.com/mcp profile email tools:read`. Requesting a default scope changes nothing at Keycloak, since it is granted anyway. Default scopes whose **Include in token scope** switch is off, such as `basic`, `acr`, `roles` and `web-origins`, are not reported ([Keycloak: client scopes](https://github.com/keycloak/keycloak/blob/main/docs/documentation/server_admin/topics/clients/con-client-scopes.adoc)). Keycloak's `downscope-assertion-grant-enforcer` client policy is a different check, which limits the issued scopes to those of the caller's token ([Keycloak: downscoping](https://github.com/keycloak/keycloak/blob/main/docs/documentation/server_admin/topics/clients/con-client-scopes.adoc#downscoping)); it complements this one.
+- **authentik** grants only requested scopes that the issuing provider has scope mappings for, grants none when `scope` is omitted, and always reports `scope` ([authentik: token exchange, scopes](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/token_exchange/#scopes)), so the check does not refuse its replies.
+
 ## Settings
 
-Set these on the gateway. Exchange is off unless `EXCHANGE_PROXIES`, `EXCHANGE_TOKEN_URL` or `EXCHANGE_CLIENT_ID` is set. When it is configured but a setting is missing or invalid, the gateway logs every problem at startup and the affected proxies refuse their requests.
+Set these on the gateway. Exchange is off unless `EXCHANGE_PROXIES`, `EXCHANGE_TOKEN_URL` or `EXCHANGE_CLIENT_ID` is set. When it is configured but a setting is missing or invalid, the gateway logs every problem at startup and every proxy with exchange on refuses the requests it would forward.
 
 | Setting | Meaning |
 | --- | --- |
-| `EXCHANGE_PROXIES` | Each proxy with exchange on, with its upstream's canonical URI and an optional scope: `governed=https://mcp.example.com/mcp`, or `governed=https://mcp.example.com/mcp tools:read tools:write`. Entries are separated by commas, and proxies are named as in `CODEMODE_PROXIES`. The URI must be absolute, with a host and no fragment ([RFC 8707 section 2](https://www.rfc-editor.org/rfc/rfc8707#section-2)). A proxy named with an invalid URI stays on, so its requests are refused rather than forwarded without exchange. An entry whose proxy cannot be read makes every proxy refuse its requests. |
+| `EXCHANGE_PROXIES` | Each proxy with exchange on, with its upstream's canonical URI and an optional scope: `governed=https://mcp.example.com/mcp`, or `governed=https://mcp.example.com/mcp tools:read tools:write`. Entries are separated by commas, and proxies are named as in `CODEMODE_PROXIES`. The URI must be absolute, with a host and no fragment ([RFC 8707 section 2](https://www.rfc-editor.org/rfc/rfc8707#section-2)). Each scope value may use only the characters [RFC 6749 section 3.3](https://www.rfc-editor.org/rfc/rfc6749#section-3.3) allows, and must include any scope your identity provider adds on its own and reports in `scope` (see [Checking the issued scope](#checking-the-issued-scope)). An invalid scope value or URI makes the exchange settings invalid, so every proxy with exchange on refuses the requests it would forward until it is fixed, rather than forwarding them without exchange. An entry whose proxy cannot be read makes every proxy refuse its requests. |
 | `EXCHANGE_TARGET_PARAMETER` | Required, with no default: how the request names the upstream, `audience` or `resource`. Which one works depends on your identity provider; see [Naming the upstream](#naming-the-upstream). The gateway logs the choice at startup. |
 | `EXCHANGE_AUDIENCES` | In `audience` mode, each proxy's audience: the value your identity provider defines for that upstream, such as a client ID: `governed=governed-api`. Entries are separated by commas, and proxies are named as in `EXCHANGE_PROXIES`. Every proxy in `EXCHANGE_PROXIES` needs exactly one non-empty audience, and every entry must name a proxy listed there. An audience may not contain control characters such as tabs or line breaks. In `resource` mode it must be unset or empty. |
 | `EXCHANGE_TOKEN_URL` | The identity provider's token endpoint. It must use `https`; set `EXCHANGE_ALLOW_INSECURE_HTTP=true` to allow `http`, for the token endpoint and for the upstreams of proxies with exchange on, on a local or test network only. A plain-HTTP token endpoint is reached directly, never through a proxy set in the environment. |

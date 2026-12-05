@@ -15,14 +15,15 @@ import (
 // The proxies with token exchange on, on the gateway with Code Mode on.
 // governed3 and governed5 each name their own upstream audience, which the
 // issuer issues tokens for; the issuer answers governed6 too slowly, does not
-// list governed7's resource, and hands back the caller's own token for
-// governed8.
+// list governed7's resource, hands back the caller's own token for governed8,
+// and adds a default scope governed9 does not request, as Keycloak does.
 const (
 	exchangeGateway       = "http://gateway:8080/mcp3/"
 	secondExchangeGateway = "http://gateway:8080/mcp5/"
 	slowExchangeGateway   = "http://gateway:8080/mcp6/"
 	unknownTargetGateway  = "http://gateway:8080/mcp7/"
 	handedBackGateway     = "http://gateway:8080/mcp8/"
+	widerScopeGateway     = "http://gateway:8080/mcp9/"
 )
 
 // unlistedGateway leaves credential stripping off like the exchange proxy,
@@ -442,8 +443,9 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 	// Exchanges that fail for other reasons forward nothing either.
 	// Each is checked against the issuer's answer, so it fails for its own
 	// reason: the gateway gives up on the slow issuer before it answers, and
-	// refuses the token the issuer hands back although the issuer accepted
-	// the exchange.
+	// refuses the token the issuer hands back, and the token whose reported
+	// scope is wider than requested, although the issuer accepted the
+	// exchange.
 	// Each tells the caller what happened: invalid_target can be a decision
 	// about one caller, so it is a refusal; no answer, or the issuer
 	// rejecting the gateway's own client, leaves the credential unavailable;
@@ -455,6 +457,7 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 		{"a resource the issuer does not list", unknownTargetGateway, resourceOf("governed7"), "400 invalid_target", refusedReply},
 		{"an issuer slower than the exchange timeout", slowExchangeGateway, resourceOf("governed6"), noAnswer, unavailableReply},
 		{"the caller's own token handed back", handedBackGateway, resourceOf("governed8"), "200 subject token returned", invalidReply},
+		{"a scope wider than requested", widerScopeGateway, resourceOf("governed9"), "200 scope wider than requested", invalidReply},
 		{"a client secret the issuer refuses", wrongSecretGateway, first, "401 invalid_client", unavailableReply},
 	} {
 		// A fresh caller each time, so no cached token can answer.

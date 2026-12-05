@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/TykTechnologies/tyk/apidef"
@@ -46,6 +48,14 @@ func init() {
 		// The MCP specification asks MCP clients to send resource; this mode
 		// trades that for identity providers that do not accept it.
 		slog.Warn("Token exchange names each upstream with audience instead of resource. The MCP specification asks clients to send resource; each upstream must check that the issued token's aud names it alone")
+	}
+	// Without a requested scope there is nothing to compare the granted
+	// scope with, so the issued token's scope is whatever the provider
+	// chose.
+	for _, proxy := range slices.Sorted(maps.Keys(settings.Proxies)) {
+		if settings.Proxies[proxy].Scope == "" {
+			slog.Warn("Token exchange requests no scope for this proxy, so the issued token's scope is not checked", "proxy", proxy)
+		}
 	}
 }
 

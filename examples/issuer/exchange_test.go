@@ -33,7 +33,8 @@ const exchangeDeck = `{
     "https://notes.example/mcp": {"audience": "notes", "scopes": ["notes:read", "notes:write"]},
     "https://slow.example/mcp": {"delayMilliseconds": 1500},
     "https://private.example/mcp": {"subjects": ["svc-7"]},
-    "https://echo.example/mcp": {"returnSubjectToken": true}
+    "https://echo.example/mcp": {"returnSubjectToken": true},
+    "https://defaults.example/mcp": {"scopes": ["notes:read"], "defaultScopes": ["profile"]}
   }
 }`
 
@@ -466,6 +467,7 @@ func TestDeckTargetsAndGrantsAreChecked(t *testing.T) {
 		"audience naming the gateway":    `"targets":{"https://a.example/mcp":{"audience":"a"}}`,
 		"two scopes in one":              `"targets":{"https://a.example/mcp":{"scopes":["a b"]}}`,
 		"empty scope":                    `"targets":{"https://a.example/mcp":{"scopes":[""]}}`,
+		"bad default scope":              `"targets":{"https://a.example/mcp":{"defaultScopes":["a b"]}}`,
 		"negative delay":                 `"targets":{"https://a.example/mcp":{"delayMilliseconds":-1}}`,
 		"long delay":                     `"targets":{"https://a.example/mcp":{"delayMilliseconds":60001}}`,
 		"unknown target field":           `"targets":{"https://a.example/mcp":{"extra":1}}`,
@@ -525,5 +527,37 @@ func TestExchangeForATargetThatReturnsTheSubjectToken(t *testing.T) {
 	form.Set("subject_token", "not-a-token")
 	if resp, _ := decodeExchange(t, exchange(t, s, form, "gateway", "gw-secret")); resp.Error != "invalid_request" {
 		t.Fatalf("an invalid subject token was answered %+v", resp)
+	}
+}
+
+func TestExchangeAddsTheTargetsDefaultScopes(t *testing.T) {
+	s, _, _ := newExchangeServer(t)
+	for _, c := range []struct{ requested, granted string }{
+		{"notes:read", "notes:read profile"},
+		// Asking for a default scope grants it once.
+		{"profile notes:read", "profile notes:read"},
+		{"", "profile"},
+	} {
+		form := exchangeForm(personToken(t, s, "reviewer"))
+		form.Set("resource", "https://defaults.example/mcp")
+		if c.requested != "" {
+			form.Set("scope", c.requested)
+		}
+		rec := exchange(t, s, form, "gateway", "gw-secret")
+		resp, _ := decodeExchange(t, rec)
+		if rec.Code != http.StatusOK || resp.Scope != c.granted {
+			t.Errorf("requested %q: %d, scope %q, want %q", c.requested, rec.Code, resp.Scope, c.granted)
+			continue
+		}
+		if _, claims, _ := verify(t, s, resp.AccessToken); claims["scope"] != c.granted {
+			t.Errorf("requested %q: token scope %v", c.requested, claims["scope"])
+		}
+	}
+	// A value neither allowed nor a default is still refused.
+	form := exchangeForm(personToken(t, s, "reviewer"))
+	form.Set("resource", "https://defaults.example/mcp")
+	form.Set("scope", "notes:write")
+	if rec := exchange(t, s, form, "gateway", "gw-secret"); rec.Code != http.StatusBadRequest {
+		t.Errorf("an unlisted scope: %d %s", rec.Code, rec.Body)
 	}
 }

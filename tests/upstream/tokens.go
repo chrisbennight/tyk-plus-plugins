@@ -169,12 +169,18 @@ const noAnswer = "no answer"
 // the subject token it was sent.
 const subjectTokenReturned = "200 subject token returned"
 
+// scopeWider is the outcome of an exchange the issuer answered with a scope
+// value the request did not ask for.
+const scopeWider = "200 scope wider than requested"
+
 // exchangeSlot identifies one recorded exchange, and holds the subject token
-// it sent, in memory only, so a reply handing that token back is recognised.
+// it sent, in memory only, so a reply handing that token back is recognised,
+// and the scope it requested, so a wider reply is recognised.
 type exchangeSlot struct {
 	target  string
 	index   int
 	subject string
+	scope   string
 }
 
 type slotKey struct{}
@@ -195,12 +201,20 @@ func newExchangeCounter(issuerURL string) *exchangeCounter {
 		var reply struct {
 			Error       string `json:"error"`
 			AccessToken string `json:"access_token"`
+			Scope       string `json:"scope"`
 		}
 		json.Unmarshal(body, &reply)
 		outcome := strings.TrimSpace(fmt.Sprintf("%d %s", res.StatusCode, reply.Error))
 		if slot, ok := res.Request.Context().Value(slotKey{}).(exchangeSlot); ok && res.StatusCode == http.StatusOK &&
 			reply.AccessToken != "" && reply.AccessToken == slot.subject {
 			outcome = subjectTokenReturned
+		}
+		// Only a request that named a scope can be answered with a wider
+		// one, so a probe expecting this outcome also proves the scope was
+		// sent.
+		if slot, ok := res.Request.Context().Value(slotKey{}).(exchangeSlot); ok && res.StatusCode == http.StatusOK &&
+			reply.AccessToken != "" && slot.scope != "" && widerThan(reply.Scope, slot.scope) {
+			outcome = scopeWider
 		}
 		e.record(res.Request, outcome)
 		return nil
@@ -235,7 +249,7 @@ func (e *exchangeCounter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		target = form.Get("audience")
 	}
 	e.mu.Lock()
-	slot := exchangeSlot{target, len(e.byTarget[target]), form.Get("subject_token")}
+	slot := exchangeSlot{target, len(e.byTarget[target]), form.Get("subject_token"), form.Get("scope")}
 	e.byTarget[target] = append(e.byTarget[target], "")
 	e.mu.Unlock()
 	e.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), slotKey{}, slot)))
@@ -261,4 +275,18 @@ func (e *exchangeCounter) outcomes() map[string][]string {
 		out[target] = slices.Clone(list)
 	}
 	return out
+}
+
+// widerThan reports whether a granted scope holds a value the requested
+// scope does not. Values are separated by single spaces only, empty values
+// from repeated spaces are skipped, and any other whitespace stays part of a
+// value, as the gateway reads them (RFC 6749 section 3.3).
+func widerThan(granted, requested string) bool {
+	asked := strings.Split(requested, " ")
+	for _, value := range strings.Split(granted, " ") {
+		if value != "" && !slices.Contains(asked, value) {
+			return true
+		}
+	}
+	return false
 }

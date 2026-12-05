@@ -735,6 +735,118 @@ func TestPortWithoutHostIsRefused(t *testing.T) {
 	}
 }
 
+// scoped answers each exchange with a token and the given raw scope member,
+// or none when scope is empty.
+func scoped(scope string) func(http.ResponseWriter, url.Values) {
+	return func(w http.ResponseWriter, _ url.Values) {
+		w.Header().Set("Content-Type", "application/json")
+		body := `{"access_token":"issued-token","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":300`
+		if scope != "" {
+			body += `,"scope":` + scope
+		}
+		w.Write([]byte(body + "}"))
+	}
+}
+
+func TestGrantedScopeIsNeverWider(t *testing.T) {
+	// governed requests "tools:read tools:write"; other requests no scope.
+	for _, c := range []struct {
+		name, proxy, scope string
+		kind               string // empty when the token is used
+		unrequested        int
+	}{
+		{"absent, so identical", "governed", ``, "", 0},
+		{"equal", "governed", `"tools:read tools:write"`, "", 0},
+		{"equal in another order", "governed", `"tools:write tools:read"`, "", 0},
+		{"narrower", "governed", `"tools:read"`, "", 0},
+		{"nothing granted", "governed", `""`, "", 0},
+		{"repeated spaces", "governed", `"  tools:read   tools:write "`, "", 0},
+		{"a value repeated", "governed", `"tools:read tools:read"`, "", 0},
+		{"one extra value", "governed", `"tools:read tools:write admin"`, KindScopeWider, 1},
+		{"a provider's default scopes", "governed", `"profile email tools:read"`, KindScopeWider, 2},
+		// Scope values are case-sensitive, so these are different values.
+		{"differs only in case", "governed", `"Tools:Read"`, KindScopeWider, 1},
+		// Only spaces separate values, so a tab makes one unrequested value.
+		{"tab-separated", "governed", `"tools:read\ttools:write"`, KindScopeWider, 1},
+		{"extra value repeated", "governed", `"admin admin"`, KindScopeWider, 1},
+		{"null", "governed", `null`, KindInvalidReply, 0},
+		{"array", "governed", `["tools:read"]`, KindInvalidReply, 0},
+		{"number", "governed", `1`, KindInvalidReply, 0},
+		// Without a requested scope there is nothing to compare with.
+		{"no scope requested", "other", `"admin"`, "", 0},
+		{"no scope requested, non-string scope", "other", `["admin"]`, "", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEndpoint(t, scoped(c.scope))
+			client := New(settings(t, e, nil))
+			token, err := client.Exchange(context.Background(), c.proxy, callerToken, time.Now().Add(time.Hour))
+			if c.kind == "" {
+				if err != nil || token != "issued-token" {
+					t.Fatalf("got %q, %v", token, err)
+				}
+				return
+			}
+			var failure *Error
+			if token != "" || !errors.As(err, &failure) || failure.Kind != c.kind || failure.Unrequested != c.unrequested {
+				t.Fatalf("got %q, %#v", token, err)
+			}
+			// A refusal is never cached.
+			client.Exchange(context.Background(), c.proxy, callerToken, time.Now().Add(time.Hour))
+			if n := e.requests.Load(); n != 2 {
+				t.Fatalf("got %d requests, want 2", n)
+			}
+		})
+	}
+}
+
+func TestWiderScopeLogsOnlyACount(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+	// A faulty provider could echo a credential into the scope, so no
+	// reported value is logged, whatever form it takes.
+	const clientSecret = "short secret/+"
+	e := newEndpoint(t, scoped(`"admin issued-token x`+callerToken+`y `+clientSecret+` `+url.QueryEscape(clientSecret)+`"`))
+	client := New(settings(t, e, map[string]string{"EXCHANGE_CLIENT_SECRET": clientSecret}))
+	_, err := client.Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Kind != KindScopeWider || failure.Unrequested != 6 {
+		t.Fatalf("got %#v", err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "kind=scope_wider") || !strings.Contains(out, "unrequested_scope_values=6") || !strings.Contains(out, "proxy=governed") {
+		t.Errorf("log: %s", out)
+	}
+	for _, leak := range []string{"admin", "issued-token", callerToken, "secret", url.QueryEscape(clientSecret)} {
+		if strings.Contains(out, leak) {
+			t.Errorf("%q was logged: %s", leak, out)
+		}
+	}
+}
+
+func TestConfiguredScopeSyntax(t *testing.T) {
+	load := func(proxies string) (*Settings, error) {
+		env := map[string]string{
+			"EXCHANGE_TOKEN_URL":        "https://idp.example.com/token",
+			"EXCHANGE_CLIENT_ID":        "gateway",
+			"EXCHANGE_CLIENT_SECRET":    "secret",
+			"EXCHANGE_TARGET_PARAMETER": "resource",
+			"EXCHANGE_PROXIES":          proxies,
+		}
+		return Load(func(name string) string { return env[name] })
+	}
+	if s, err := load("governed=https://mcp.example.com/mcp tools:read  profile"); err != nil || s.Proxies["governed"].Scope != "tools:read profile" {
+		t.Fatalf("got %+v, %v", s, err)
+	}
+	for _, scope := range []string{`tools"read`, `tools\read`, "tools:réad"} {
+		s, err := load("governed=https://mcp.example.com/mcp " + scope)
+		if err == nil || !s.On("governed") {
+			t.Errorf("%q: accepted, or the proxy was turned off: %v", scope, err)
+		}
+	}
+}
+
 func TestReplyFor(t *testing.T) {
 	for _, c := range []struct {
 		err       error
@@ -746,6 +858,8 @@ func TestReplyFor(t *testing.T) {
 		{&Error{Kind: KindRefused, Status: 400, Code: "invalid_grant"}, 403, -32002, "The identity provider refused credentials for this caller", ""},
 		{&Error{Kind: KindCallerExpired}, 401, -32003, "The caller's token expired", `Bearer error="invalid_token"`},
 		{&Error{Kind: KindInvalidReply, Status: 200}, 502, -32603, "Upstream credentials unavailable", ""},
+		// A wider scope than requested is an unusable reply too.
+		{&Error{Kind: KindScopeWider, Status: 200, Unrequested: 1}, 502, -32603, "Upstream credentials unavailable", ""},
 		{&Error{Kind: KindUnavailable, Status: 503}, 503, -32603, "Upstream credentials unavailable", ""},
 		{&Error{Kind: KindMisconfigured, Status: 401}, 503, -32603, "Upstream credentials unavailable", ""},
 		// A request its own caller gave up on was not refused by anyone.

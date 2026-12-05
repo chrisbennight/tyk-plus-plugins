@@ -19,6 +19,7 @@ import (
 	"time"
 
 	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 )
 
 // The token-exchange values this client sends and accepts (RFC 8693).
@@ -51,6 +52,9 @@ const (
 	// KindCallerExpired means the caller's own token expired before the
 	// issued token could be used.
 	KindCallerExpired = "caller_expired"
+	// KindScopeWider means the provider reported granting a scope value the
+	// gateway did not request. The caller is answered as for an invalid reply.
+	KindScopeWider = "scope_wider"
 )
 
 // Error explains why an exchange failed. It holds no token, no client secret
@@ -62,6 +66,10 @@ type Error struct {
 	// Code is the provider's OAuth error code when it sent a well-formed
 	// one, and empty otherwise.
 	Code string
+	// Unrequested counts, for a scope_wider failure, the granted scope values
+	// the gateway did not request. The values themselves are never kept: a
+	// faulty provider could echo a credential into the scope, in any form.
+	Unrequested int
 }
 
 func (e *Error) Error() string {
@@ -270,7 +278,11 @@ func (c *Client) failed(proxy string, err error) error {
 	if !errors.As(err, &e) {
 		e = &Error{Kind: KindUnavailable}
 	}
-	slog.Warn("Token exchange failed", "proxy", proxy, "kind", e.Kind, "status", e.Status, "error_code", e.Code)
+	attrs := []any{"proxy", proxy, "kind", e.Kind, "status", e.Status, "error_code", e.Code}
+	if e.Kind == KindScopeWider {
+		attrs = append(attrs, "unrequested_scope_values", e.Unrequested)
+	}
+	slog.Warn("Token exchange failed", attrs...)
 	return e
 }
 
@@ -329,6 +341,10 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 		IssuedTokenType *string          `json:"issued_token_type"`
 		TokenType       *string          `json:"token_type"`
 		ExpiresIn       *json.RawMessage `json:"expires_in"`
+		// Scope is nil when the reply has no scope member, and holds the raw
+		// value otherwise, so a null or non-string scope can be told apart
+		// from an absent one.
+		Scope jsontext.Value `json:"scope"`
 	}
 	// Member names are matched exactly, and a repeated member is refused, so
 	// "ACCESS_TOKEN" is not taken for access_token.
@@ -359,7 +375,39 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 	if *reply.AccessToken == subject {
 		return "", 0, &Error{Kind: KindInvalidReply, Status: res.StatusCode}
 	}
+	// With a scope requested, the reply must report any difference in the
+	// granted scope (RFC 8693 section 2.2.1), so an absent scope means the
+	// request was granted as sent. Without one there is nothing to compare.
+	if target.Scope != "" && reply.Scope != nil {
+		var granted string
+		if reply.Scope.Kind() != '"' || jsonv2.Unmarshal(reply.Scope, &granted) != nil {
+			return "", 0, &Error{Kind: KindInvalidReply, Status: res.StatusCode}
+		}
+		if unrequested := widerScope(target.Scope, granted); len(unrequested) > 0 {
+			return "", 0, &Error{Kind: KindScopeWider, Status: res.StatusCode, Unrequested: len(unrequested)}
+		}
+	}
 	return *reply.AccessToken, lifetime(reply.ExpiresIn), nil
+}
+
+// widerScope returns the granted scope values that were not requested, each
+// once, in the order granted. Scope values are case-sensitive and separated
+// by single spaces (RFC 6749 section 3.3); empty values from repeated spaces
+// are ignored, and any other whitespace stays part of a value, so such a
+// value matches nothing requested.
+func widerScope(requested, granted string) []string {
+	asked := map[string]bool{}
+	for _, value := range strings.Split(requested, " ") {
+		asked[value] = true
+	}
+	var extra []string
+	for _, value := range strings.Split(granted, " ") {
+		if value != "" && !asked[value] {
+			asked[value] = true // report each value once
+			extra = append(extra, value)
+		}
+	}
+	return extra
 }
 
 // refusalKind classifies a reply outside 200-299 by its status and its

@@ -27,9 +27,9 @@ var Unavailable = Reply{Status: http.StatusServiceUnavailable, Code: -32603, Mes
 // the code the gateway uses for its other refusals, and without an
 // insufficient_scope challenge, which would send MCP clients to ask for more
 // scopes. An expired caller token is a 401, the status MCP requires for
-// expired tokens, so the client signs in again. An unusable successful reply
-// is a 502. Everything else, including a request its own caller gave up on,
-// is unavailable.
+// expired tokens, so the client signs in again. An unusable successful reply,
+// including one granting a wider scope than requested, is a 502. Everything
+// else, including a request its own caller gave up on, is unavailable.
 func ReplyFor(err error) Reply {
 	var e *Error
 	if !errors.As(err, &e) {
@@ -42,7 +42,9 @@ func ReplyFor(err error) Reply {
 		// RFC 9110 requires a challenge with every 401, and RFC 6750 names
 		// an expired token invalid_token.
 		return Reply{Status: http.StatusUnauthorized, Code: -32003, Message: "The caller's token expired", Challenge: `Bearer error="invalid_token"`}
-	case KindInvalidReply:
+	case KindInvalidReply, KindScopeWider:
+		// A wider scope than requested is an unusable reply too; its own
+		// kind only keeps the cause visible in the log.
 		return Reply{Status: http.StatusBadGateway, Code: -32603, Message: "Upstream credentials unavailable"}
 	}
 	return Unavailable

@@ -92,7 +92,7 @@ Because how a gateway names servers is a single gateway-wide setting, demonstrat
 
 ### Naming the gateway
 
-The issued token sets the caller as its subject (`sub`). It also names the gateway as the party acting for the caller in the `act` claim, but only when the caller's token allows it: every example person's token includes `"may_act": {"sub": "gateway"}`, permitting the gateway's client to act on their behalf. The issuer then adds `"act": {"iss": "https://issuer.example", "sub": "gateway"}` to the issued token, taking the gateway's identity from the authenticated client rather than from the request. Because `contractor` has no `may_act`, its issued token has no actor and the servers reject it, so `contractor` cannot use either proxy. See the [issuer guide](issuer/README.md#token-exchange) and the [token exchange guide](../gateway/token-exchange.md#naming-the-gateway-in-the-issued-token-optional) for why `act` requires `may_act`.
+The issued token sets the caller as its subject (`sub`). It also names the gateway as the party acting for the caller in the `act` claim, but only when the caller's token allows it: the token of every example person except `contractor` includes `"may_act": {"sub": "gateway"}`, permitting the gateway's client to act on their behalf. The issuer then adds `"act": {"iss": "https://issuer.example", "sub": "gateway"}` to the issued token, taking the gateway's identity from the authenticated client rather than from the request. Because `contractor` has no `may_act`, its issued token has no actor and the servers reject it, so `contractor` cannot use either proxy. See the [issuer guide](issuer/README.md#token-exchange) and the [token exchange guide](../gateway/token-exchange.md#naming-the-gateway-in-the-issued-token-optional) for why `act` requires `may_act`.
 
 Callers identified by a Tyk key have no token to exchange, so both proxies reject them with HTTP 403.
 
@@ -119,7 +119,7 @@ The `tokenExchange` section of `expected.json` lists the two proxies and the aud
 - key callers are rejected with 403, and none of their requests reach the server;
 - `contractor` cannot connect because the server rejects its issued token;
 - when called directly, each server accepts a token issued for it that names the gateway, and rejects with 401 the caller's own token, a token issued for the other server, and a token issued for it without `act`, without running any tool;
-- Code Mode offers `exchanged` to token callers on the first gateway, and never to key callers.
+- `codemode.search` finds the tools of `exchanged` for token callers on the first gateway, and never for key callers.
 
 ## Drift
 

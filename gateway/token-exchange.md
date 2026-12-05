@@ -63,7 +63,7 @@ The request is then answered according to what happened, so a caller can tell a 
 | A redirect or other status from 300 to 399, HTTP 401, or an `error` of `invalid_client`, `unauthorized_client` or `unsupported_grant_type`: the provider rejects the gateway's own client, not the caller | `misconfigured` | 503 | as above |
 | Any other status from 400 to 499, whatever its `error` code, an unknown code, or none | `refused` | 403 | `-32002 The identity provider refused credentials for this caller` |
 | A reply with a status in 200–299 that cannot be used, as listed above | `invalid_reply` | 502 | `-32603 Upstream credentials unavailable` |
-| A reply with a status in 200–299 whose `scope` holds a value the gateway did not request (see [Checking the issued scope](#checking-the-issued-scope)) | `scope_wider` | 502 | as above |
+| On a proxy with a scope configured, a reply with a status in 200–299 whose `scope` holds a value the gateway did not request (see [Checking the issued scope](#checking-the-issued-scope)) | `scope_wider` | 502 | as above |
 
 Notifications, and the event stream and session teardown requests of protocol `2025-11-25`, carry no ID and get the status alone. A Code Mode program's call that fails this way sees the same JSON-RPC error.
 

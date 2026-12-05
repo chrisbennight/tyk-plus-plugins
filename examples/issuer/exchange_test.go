@@ -21,7 +21,8 @@ const exchangeDeck = `{
   "lifetimeSeconds": 600,
   "people": {
     "reviewer": {"groups": ["drift-reviewers"]},
-    "scoped": {"sub": "svc-7"}
+    "scoped": {"sub": "svc-7"},
+    "delegator": {"may_act": {"sub": "gateway"}}
   },
   "clients": {
     "dashboard": {"secret": "s3cret", "redirectURIs": ["https://admin.example/callback"]},
@@ -153,6 +154,9 @@ func TestExchangeIssuesAJWTAccessTokenForTheTarget(t *testing.T) {
 	}
 	if _, ok := claims["groups"]; ok {
 		t.Errorf("the person's other claims were copied: %v", claims)
+	}
+	if _, ok := claims["act"]; ok {
+		t.Errorf("a subject token without may_act gave an actor: %v", claims["act"])
 	}
 
 	again, _ := decodeExchange(t, exchange(t, s, form, "gateway", "gw-secret"))
@@ -559,5 +563,84 @@ func TestExchangeAddsTheTargetsDefaultScopes(t *testing.T) {
 	form.Set("scope", "notes:write")
 	if rec := exchange(t, s, form, "gateway", "gw-secret"); rec.Code != http.StatusBadRequest {
 		t.Errorf("an unlisted scope: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// issuedClaims exchanges a subject token as a client and returns the issued
+// token's claims.
+func issuedClaims(t *testing.T, s *server, subject, client, secret string) map[string]any {
+	t.Helper()
+	rec := exchange(t, s, exchangeForm(subject), client, secret)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("exchange: %d %s", rec.Code, rec.Body)
+	}
+	resp, _ := decodeExchange(t, rec)
+	_, claims, ok := verify(t, s, resp.AccessToken)
+	if !ok {
+		t.Fatal("issued token did not verify against the published key")
+	}
+	return claims
+}
+
+func TestExchangeNamesTheClientAsActorWhenMayActAuthorizesIt(t *testing.T) {
+	s, _, _ := newExchangeServer(t)
+	claims := issuedClaims(t, s, personToken(t, s, "delegator"), "gateway", "gw-secret")
+	act, _ := claims["act"].(map[string]any)
+	if len(act) != 2 || act["iss"] != "https://issuer.example" || act["sub"] != "gateway" {
+		t.Errorf("act = %v, want the issuer and the gateway", claims["act"])
+	}
+	if claims["sub"] != "delegator" {
+		t.Errorf("sub = %v", claims["sub"])
+	}
+	if _, ok := claims["may_act"]; ok {
+		t.Errorf("may_act was copied into the issued token: %v", claims["may_act"])
+	}
+}
+
+func TestExchangeNamesNoActorUnlessMayActNamesTheAuthenticatedClient(t *testing.T) {
+	const base = `"iss": "https://issuer.example", "aud": "governed-mcp", "sub": "delegator", "exp": 1800000600`
+	for name, mayAct := range map[string]string{
+		"another client":            `{"sub": "exchanger"}`,
+		"another issuer":            `{"iss": "https://elsewhere.example", "sub": "gateway"}`,
+		"an empty issuer":           `{"iss": "", "sub": "gateway"}`,
+		"an issuer that is no text": `{"iss": 7, "sub": "gateway"}`,
+		"no sub":                    `{"iss": "https://issuer.example"}`,
+		"an empty sub":              `{"sub": ""}`,
+		"a sub that is no text":     `{"sub": ["gateway"]}`,
+		"a differently cased name":  `{"SUB": "gateway"}`,
+		"text, not an object":       `"gateway"`,
+		"null":                      `null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, _ := newExchangeServer(t)
+			subject := claimsToken(t, s, `{`+base+`, "may_act": `+mayAct+`}`)
+			if claims := issuedClaims(t, s, subject, "gateway", "gw-secret"); claims["act"] != nil {
+				t.Errorf("act = %v, want none", claims["act"])
+			}
+		})
+	}
+	t.Run("the issuer named", func(t *testing.T) {
+		s, _, _ := newExchangeServer(t)
+		subject := claimsToken(t, s, `{`+base+`, "may_act": {"iss": "https://issuer.example", "sub": "gateway"}}`)
+		if act, _ := issuedClaims(t, s, subject, "gateway", "gw-secret")["act"].(map[string]any); act["sub"] != "gateway" {
+			t.Errorf("act = %v, want the gateway", act)
+		}
+	})
+	t.Run("the client that may act, not another", func(t *testing.T) {
+		s, _, _ := newExchangeServer(t)
+		subject := claimsToken(t, s, `{`+base+`, "may_act": {"sub": "exchanger"}}`)
+		if act, _ := issuedClaims(t, s, subject, "exchanger", "ex-secret")["act"].(map[string]any); act["sub"] != "exchanger" {
+			t.Errorf("act = %v, want the exchanger", act)
+		}
+	})
+}
+
+func TestExchangeRefusesASubjectTokenThatAlreadyNamesAnActor(t *testing.T) {
+	s, _, _ := newExchangeServer(t)
+	subject := claimsToken(t, s, `{"iss": "https://issuer.example", "aud": "governed-mcp", "sub": "delegator",
+		"exp": 1800000600, "act": {"sub": "someone"}, "may_act": {"sub": "gateway"}}`)
+	rec := exchange(t, s, exchangeForm(subject), "gateway", "gw-secret")
+	if resp, _ := decodeExchange(t, rec); rec.Code != http.StatusBadRequest || resp.Error != "invalid_request" {
+		t.Fatalf("exchange: %d %s, want 400 invalid_request", rec.Code, rec.Body)
 	}
 }

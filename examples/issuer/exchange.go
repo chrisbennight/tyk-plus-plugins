@@ -16,8 +16,10 @@ import (
 
 // The token-exchange grant (RFC 8693) lets a client, such as the gateway,
 // trade an access token this issuer signed for the gateway's audience for a
-// token issued to one of the deck's targets. It is impersonation only: the
-// issued token names the subject token's sub, and no actor.
+// token issued to one of the deck's targets. The issued token names the
+// subject token's sub. It also names the client as the actor (act, RFC 8693
+// section 4.1) when the subject token authorizes that client to act for its
+// subject with may_act (RFC 8693 section 4.4); otherwise it names no actor.
 
 // The token types the grant accepts and issues (RFC 8693 section 3).
 const (
@@ -56,7 +58,7 @@ func (s *server) exchangeToken(w http.ResponseWriter, r *http.Request, clientID 
 	subject, ok := s.verifySubject(form.Get("subject_token"))
 	// A subject the target does not list is unacceptable by policy, which
 	// RFC 8693 section 2.2.2 also answers with invalid_request.
-	if !ok || (t.Subjects != nil && !slices.Contains(t.Subjects, subject)) {
+	if !ok || (t.Subjects != nil && !slices.Contains(t.Subjects, subject.sub)) {
 		tokenError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -85,10 +87,16 @@ func (s *server) exchangeToken(w http.ResponseWriter, r *http.Request, clientID 
 	// (RFC 9068 section 3), and client_id names the client that requested it
 	// (RFC 8693 section 4.3).
 	now := s.now()
-	claims := map[string]any{"iss": s.deck.Issuer, "sub": subject, "aud": aud, "client_id": clientID,
+	claims := map[string]any{"iss": s.deck.Issuer, "sub": subject.sub, "aud": aud, "client_id": clientID,
 		"iat": now.Unix(), "exp": now.Unix() + s.deck.LifetimeSeconds, "jti": jti}
 	if scope != "" {
 		claims["scope"] = scope
+	}
+	// The actor is the client this request authenticated, never a value the
+	// request names, and only when the subject token's may_act names that
+	// client. The issuer registered every client, so it is act's iss.
+	if subject.mayAct(clientID, s.deck.Issuer) {
+		claims["act"] = map[string]string{"iss": s.deck.Issuer, "sub": clientID}
 	}
 	body, err := json.Marshal(claims)
 	if err != nil {
@@ -132,29 +140,60 @@ func (s *server) target(form url.Values) (string, target, bool) {
 	return "", target{}, false
 }
 
-// verifySubject returns the subject of a subject token this issuer signed
-// with its published key for the deck's audience, which is the gateway's.
-// Any other token, including a valid one for another audience, is
-// unacceptable.
-func (s *server) verifySubject(raw string) (string, bool) {
+// subjectToken is what the issuer uses from a valid subject token.
+type subjectToken struct {
+	sub string
+	// mayActIss and mayActSub are the may_act claim's members, when the
+	// token carries a may_act object whose members are strings.
+	mayActIss, mayActSub string
+	hasMayAct            bool
+}
+
+// mayAct reports whether the subject token authorizes client, registered by
+// issuer, to act for its subject. A may_act without iss names a party known to
+// the subject token's issuer, which is this issuer.
+func (t subjectToken) mayAct(client, issuer string) bool {
+	return t.hasMayAct && t.mayActSub == client && (t.mayActIss == "" || t.mayActIss == issuer)
+}
+
+// verifySubject returns a subject token this issuer signed with its published
+// key for the deck's audience, which is the gateway's. Any other token,
+// including a valid one for another audience, is unacceptable. So is a token
+// that already names an actor: the issuer does not carry a chain of actors
+// forward, and must not drop one it was given.
+func (s *server) verifySubject(raw string) (subjectToken, bool) {
 	token, err := jwt.ParseSigned(raw, []jose.SignatureAlgorithm{jose.RS256})
 	if err != nil || len(token.Headers) != 1 || token.Headers[0].KeyID != s.keyID {
-		return "", false
+		return subjectToken{}, false
 	}
 	var claims jwt.Claims
-	if err := token.Claims(&s.published.PublicKey, &claims); err != nil {
-		return "", false
+	// Read by exact name, as every other claim is.
+	var others map[string]json.RawMessage
+	if err := token.Claims(&s.published.PublicKey, &claims, &others); err != nil {
+		return subjectToken{}, false
 	}
+	_, hasAct := others["act"]
 	now := s.now()
 	// The current time must be before exp (RFC 7519 section 4.1.4).
-	if claims.Subject == "" || claims.Expiry == nil || !now.Before(claims.Expiry.Time()) {
-		return "", false
+	if claims.Subject == "" || claims.Expiry == nil || !now.Before(claims.Expiry.Time()) || hasAct {
+		return subjectToken{}, false
 	}
 	expected := jwt.Expected{Issuer: s.deck.Issuer, AnyAudience: jwt.Audience{s.deck.Audience}, Time: now}
 	if claims.ValidateWithLeeway(expected, 0) != nil {
-		return "", false
+		return subjectToken{}, false
 	}
-	return claims.Subject, true
+	subject := subjectToken{sub: claims.Subject}
+	// A may_act that is not an object whose sub, and iss if present, are
+	// non-empty strings authorizes no one.
+	var mayAct map[string]any
+	if json.Unmarshal(others["may_act"], &mayAct) == nil && mayAct != nil {
+		sub, subOK := mayAct["sub"].(string)
+		iss, issOK := mayAct["iss"].(string)
+		if _, present := mayAct["iss"]; subOK && sub != "" && (!present || (issOK && iss != "")) {
+			subject.hasMayAct, subject.mayActSub, subject.mayActIss = true, sub, iss
+		}
+	}
+	return subject, true
 }
 
 // grantedScope returns the scope to grant: exactly the requested scope values,

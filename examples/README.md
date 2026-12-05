@@ -2,9 +2,9 @@
 
 A complete local deployment for trying the gateway's authorization and for checking other gateways, MCP servers and MCP clients against a known-good reference:
 
-- the gateway, with one proxy per mock server;
+- the gateway, with one proxy per mock server, and a second gateway that shows token exchange in its other mode;
 - an example policy;
-- five mock MCP servers written with FastMCP;
+- seven mock MCP servers written with FastMCP;
 - a token issuer and a deck of example people;
 - a Code Mode sandbox host;
 - a runner that checks every expected outcome;
@@ -27,12 +27,12 @@ docker compose run --build --rm runner
 
 `up` starts these services:
 
-- `gateway`, Redis and the token `issuer`;
+- `gateway`, `gateway-audience`, Redis and the token `issuer`;
 - the Code Mode sandbox host, `sandbox` and `sandbox-launcher`, with certificates `sandbox-certs` makes for it;
-- the mock servers `directory`, `payments`, `notes`, `older` and `changing`;
+- the mock servers `directory`, `payments`, `notes`, `older`, `changing`, `exchanged` and `exchanged-audience`;
 - `policy`, which publishes the example policy set into the gateway's store and exits.
 
-The runner checks every row of [`expected.json`](expected.json) with clients of both supported protocol versions. It confirms what the client sees, whether the call reached the server, and that each client used the protocol version it should. It also checks each caller's tool list on each server against `listed`: a caller is shown the approved tools it could call with some arguments, and no others. It runs the Code Mode programs in [Code Mode](#code-mode). It sets `changing` to version 0 first, and at the end walks it through each of its versions, as [Drift](#drift) describes, leaving it at version 0 again. It ends by printing how many checks passed and failed, and exits non-zero on any failure.
+The runner checks every row of [`expected.json`](expected.json) with clients of both supported protocol versions. It confirms what the client sees, whether the call reached the server, and that each client used the protocol version it should. It also checks each caller's tool list on each server against `listed`: a caller is shown the approved tools it could call with some arguments, and no others. It runs the Code Mode programs in [Code Mode](#code-mode) and the checks in [Token exchange](#token-exchange). It sets `changing` to version 0 first, and at the end walks it through each of its versions, as [Drift](#drift) describes, leaving it at version 0 again. It ends by printing how many checks passed and failed, and exits non-zero on any failure.
 
 Code Mode programs run on a sandbox host that uses gVisor. On a machine where gVisor cannot run, use the development backend instead; it runs the launcher privileged, so use it only on your own machine:
 
@@ -42,13 +42,13 @@ export SANDBOX_BACKEND=runc COMPOSE_FILE=compose.yaml:../sandbox/compose.runc.ya
 
 The gateway and the sandbox host trust each other through certificates `sandbox-certs` makes, which last a day and are kept until then. Once they have expired, make new ones and restart both with them: `docker compose up -d --force-recreate sandbox-certs gateway sandbox`.
 
-The gateway listens on `127.0.0.1:8080` (`GATEWAY_PORT`) and the issuer on `127.0.0.1:8090` (`ISSUER_PORT`). Stop everything with `docker compose down -v`.
+The gateway listens on `127.0.0.1:8080` (`GATEWAY_PORT`), the second gateway on `127.0.0.1:8081` (`GATEWAY_AUDIENCE_PORT`), and the issuer on `127.0.0.1:8090` (`ISSUER_PORT`). Stop everything with `docker compose down -v`.
 
 To start only some parts, name them, for example `docker compose up -d notes` or `docker compose up -d gateway directory`. Compose reads every service's settings even when starting one, so set the three secrets first; any values do when the gateway is not among the parts.
 
 ## What each server shows
 
-Each server is behind its own proxy at `http://127.0.0.1:8080/<server>/`. The `why` field of each row in `expected.json` explains its outcome.
+Each server is behind its own proxy at `http://127.0.0.1:8080/<server>/`, except `exchanged-audience`, which is at `http://127.0.0.1:8081/exchanged-audience/`. The `why` field of each row in `expected.json` explains its outcome.
 
 | Server | Tools | What it shows |
 | --- | --- | --- |
@@ -57,12 +57,13 @@ Each server is behind its own proxy at `http://127.0.0.1:8080/<server>/`. The `w
 | `notes` | `search` (no annotations); `purge` (claims read-only but deletes); `export` (described only by `_meta`); `archive` (never approved) | Missing or false declarations. No annotation gives no read-only access, and a false claim grants nothing. `_meta` counts only once an operator records it as facts. A tool that was never approved is refused like one that does not exist. A scope grants `search`. |
 | `older` | The `directory` tools on FastMCP 2, which speaks only protocol `2025-11-25`, with sessions and streamed replies | A newer client falls back to the older protocol. |
 | `changing` | `lookup` (read-only), `update` (writes) and `report` (read-only), and server instructions, at version 0 | Drift. The server can switch to versions that change what it declares; see [Drift](#drift). |
+| `exchanged`, `exchanged-audience` | The `directory` tools | Token exchange. The server receives a token issued for it alone, naming the caller and the gateway, instead of the caller's own token, and checks it; see [Token exchange](#token-exchange). |
 
-Every server reports, outside MCP at `GET /requests`, how many MCP POST requests it received (the streams clients open for notifications are not counted), how many tool calls it ran, and the last call's arguments. It also refuses any request that still carries a caller's credential.
+Every server reports, outside MCP at `GET /requests`, how many MCP POST requests it received (the streams clients open for notifications are not counted), how many tool calls it ran, and the last call's arguments. It also refuses any request that still carries a caller's credential, except that `exchanged` and `exchanged-audience` accept the token the gateway obtained for them.
 
 ## Code Mode
 
-Code Mode is on for `directory`, `payments` and `notes`. A caller may run programs when a rule grants it the Code Mode tools: here administrators, through their grant of every tool, and analysts, through `analyst-code-mode`. Those callers see the four Code Mode tools in their tool lists on those proxies.
+Code Mode is on for `directory`, `payments`, `notes`, `exchanged` and `exchanged-audience`. A caller may run programs when a rule grants it the Code Mode tools: here administrators, through their grant of every tool, and analysts, through `analyst-code-mode`. Those callers see the four Code Mode tools in their tool lists on those proxies.
 
 A program's tool calls go back through the gateway as the caller who ran it, so each call gets exactly the outcome the caller's direct call gets. The `codeMode` section of `expected.json` lists programs whose calls span two servers. Each call repeats a row of `calls` for the same caller, and the runner checks that permitted calls run on their server and refused ones are refused exactly as direct calls are, without reaching it. A caller no rule grants Code Mode is refused `codemode.execute` itself.
 
@@ -75,6 +76,50 @@ return [balance.content[0].text, people.content[0].text];
 ```
 
 See the [Code Mode guide](../gateway/code-mode.md) for writing programs and the limits.
+
+## Token exchange
+
+Normally, the gateway strips the caller's credential before forwarding a request, so the server does not know who called. When token exchange is enabled for a proxy, the gateway instead exchanges the caller's token at the issuer for a new token issued only for that proxy's server, and forwards the new token. The server can then verify the caller's identity and confirm the token was meant for it, without ever seeing the token the caller sent to the gateway. See the [token exchange guide](../gateway/token-exchange.md) for the gateway's side.
+
+Two proxies demonstrate this, each in front of its own copy of the `directory` tools:
+
+| Proxy | Gateway | How the gateway names the server to the issuer | The issued token's `aud` |
+| --- | --- | --- | --- |
+| `exchanged` | `gateway`, port 8080 | By its resource URI (`EXCHANGE_TARGET_PARAMETER=resource`), as the MCP specification expects | `http://exchanged:8000/mcp` |
+| `exchanged-audience` | `gateway-audience`, port 8081 | By its audience name (`EXCHANGE_TARGET_PARAMETER=audience`), as most identity providers require | `exchanged-audience` |
+
+Because how a gateway names servers is a single gateway-wide setting, demonstrating both options requires two gateways. Both share Redis, the policy set, and the sandbox host. Each gateway loads only its own exchange proxy, because any proxy with credential stripping disabled refuses all requests if the gateway does not perform token exchange for it. The settings are defined in [`compose.yaml`](compose.yaml): `EXCHANGE_PROXIES`, `EXCHANGE_TARGET_PARAMETER`, `EXCHANGE_AUDIENCES`, `EXCHANGE_TOKEN_URL`, `EXCHANGE_CLIENT_ID`, and `EXCHANGE_CLIENT_SECRET_FILE`, along with `EXCHANGE_ALLOW_INSECURE_HTTP` because this network uses plain HTTP. Both proxies' API definitions set `stripAuthorizationData` to `false`, as token exchange requires.
+
+### Naming the gateway
+
+The issued token sets the caller as its subject (`sub`). It also names the gateway as the party acting for the caller in the `act` claim, but only when the caller's token allows it: every example person's token includes `"may_act": {"sub": "gateway"}`, permitting the gateway's client to act on their behalf. The issuer then adds `"act": {"iss": "https://issuer.example", "sub": "gateway"}` to the issued token, taking the gateway's identity from the authenticated client rather than from the request. Because `contractor` has no `may_act`, its issued token has no actor and the servers reject it, so `contractor` cannot use either proxy. See the [issuer guide](issuer/README.md#token-exchange) and the [token exchange guide](../gateway/token-exchange.md#naming-the-gateway-in-the-issued-token-optional) for why `act` requires `may_act`.
+
+Callers identified by a Tyk key have no token to exchange, so both proxies reject them with HTTP 403.
+
+### The server's checks
+
+The gateway forwards the issued token unchanged without reading it. Token exchange depends on the server: it must reject any token not issued for it ([MCP authorization, Token Handling](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#token-handling)). Each example server in [`servers/server.py`](servers/server.py) uses FastMCP's `JWTVerifier` and adds the checks it omits. Follow this pattern in your own server to verify:
+
+- the signature, using the issuer's published keys;
+- `iss`, matching the issuer;
+- `aud`, matching the server's own resource URI or audience name exactly;
+- `exp`, which must be present and in the future;
+- the `typ` header, which must be `at+jwt` so a sign-in ID token cannot be used as an access token ([RFC 9068 section 4](https://www.rfc-editor.org/rfc/rfc9068#section-4));
+- `act`, which must name the gateway's client at this issuer.
+
+A rejected token returns HTTP 401 with a `Bearer` challenge, as MCP requires. If your identity provider cannot add `act`, check the RFC 9068 `client_id` claim instead, which identifies the client that requested the token; see the [token exchange guide](../gateway/token-exchange.md#the-provider-does-not-add-act) for what that check does and does not show.
+
+`act` shows who obtained a token, not the route a request took. Anyone holding an issued token can call the server directly until it expires, so a real server should also accept connections only from the gateway. The example servers do not publish OAuth discovery data because only the gateway calls them; a server that MCP clients sign in to directly requires it.
+
+### What the runner checks
+
+The `tokenExchange` section of `expected.json` lists the two proxies and the audience each server expects. In addition to the standard `calls`, `listed`, and `codeMode` rows that every proxy has, the runner verifies that:
+
+- every permitted call reaches the server with a token naming the caller, the server's audience, and the gateway as `act` and `client_id`, both directly and from Code Mode programs;
+- key callers are rejected with 403, and none of their requests reach the server;
+- `contractor` cannot connect because the server rejects its issued token;
+- when called directly, each server accepts a token issued for it that names the gateway, and rejects with 401 the caller's own token, a token issued for the other server, and a token issued for it without `act`, without running any tool;
+- Code Mode offers `exchanged` to token callers on the first gateway, and never to key callers.
 
 ## Drift
 
@@ -130,10 +175,11 @@ Approving a change makes a new policy set active, so the runner's expectations n
 | `admin` | Token | Role `admin` |
 | `finance` | Token | Group `finance`, no role |
 | `scoped` | Token | Scopes `notes:read payments:read`, as one space-separated string, and no role |
+| `contractor` | Token | Role `analyst`, without `may_act`, so it cannot use the proxies with token exchange on |
 | `indexer` | Key | Role `analyst` |
 | `deployer` | Key | Role `admin` |
 
-- **People** are in the issuer's deck, [`callers/people.json`](callers/people.json). See the [issuer guide](issuer/README.md).
+- **People** are in the issuer's deck, [`callers/people.json`](callers/people.json). See the [issuer guide](issuer/README.md). Every person except `contractor` has a `may_act` claim naming the gateway; see [Token exchange](#token-exchange).
 - **Services** are Tyk keys whose metadata is in [`callers/keys.json`](callers/keys.json). The runner creates the keys through Tyk's control API.
 - **Refused callers.** The runner also checks nine callers that must be refused: no credential, an expired token, a token for another audience, a token without a subject, a token signed with an unpublished key, a token whose roles claim has the wrong shape, a key without metadata, a valid key with a valid token, and an unknown key with a valid token. On every proxy, each must fail to connect in both protocol versions and be refused on the methods a client sends first, with no request reaching a server. Those methods are `initialize`, `notifications/initialized`, `server/discover`, `tools/list` and `tools/call`.
 - **Every refusal looks the same.** Every refused tool call must return the same JSON-RPC error, so a caller cannot tell a tool it may not call from one that was never approved or does not exist.
@@ -185,6 +231,6 @@ Check in each client:
 
 | To check | Do this |
 | --- | --- |
-| Another gateway | Configure it with an equivalent policy. Run the runner against it with `GATEWAY_URL`, and set `EXAMPLE_INDEXER_KEY` and `EXAMPLE_DEPLOYER_KEY` to credentials your gateway accepts for those callers, and `EXAMPLE_KEY_WITHOUT_METADATA_KEY` to a key it recognizes that carries no identity. `expected.json` states every outcome without naming Cedar. |
+| Another gateway | Configure it with an equivalent policy. Run the runner against it with `GATEWAY_URL`, and with `AUDIENCE_GATEWAY_URL` for the proxy that names its server by audience, and set `EXAMPLE_INDEXER_KEY` and `EXAMPLE_DEPLOYER_KEY` to credentials your gateway accepts for those callers, and `EXAMPLE_KEY_WITHOUT_METADATA_KEY` to a key it recognizes that carries no identity. `expected.json` states every outcome without naming Cedar. |
 | Another MCP server | Replace a mock server's service in `compose.yaml` and point that proxy's API definition in `gateway/apps/` at it. In `policy/approved_tools.json`, set that proxy's `upstream` to the same URL and approve the new server's tools, copying each definition exactly from its `tools/list`; the gateway refuses every call while the two URLs differ, and hides any tool whose definition differs. The runner also reads each mock's `GET /requests` report to see what arrived, and switches `changing` through `POST /version`, so to use the runner, the replacement must serve the same report, and a replacement for `changing` the same versions; otherwise check it with a client. |
 | Another MCP client | Connect it to `http://127.0.0.1:8080/<server>/` with a key in `X-API-Key` or a token in `Authorization: Bearer`, and compare what it shows with `expected.json`. |

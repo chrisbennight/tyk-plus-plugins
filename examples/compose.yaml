@@ -1,4 +1,4 @@
-# The examples: the gateway with the example policy, five mock MCP servers, a
+# The examples: two gateways with the example policy, seven mock MCP servers, a
 # token issuer, a Code Mode sandbox host and a runner. Every service starts on its own; services find
 # each other only through the URLs configured here. See README.md.
 name: tyk-plus-examples
@@ -15,41 +15,56 @@ services:
   gateway:
     <<: *gateway-image
     environment:
-      CEDAR_REFRESH_INTERVAL: 2s
-      CEDAR_STATUS_FILE: /opt/tyk-gateway/cedar-status/status.json
-      # Changes the gateway sees an upstream make wait here for review. A fixed
-      # name keeps one file per tool there however often the gateway is
-      # recreated.
-      CEDAR_PENDING_DIR: /opt/tyk-gateway/cedar-pending
+      <<: &gateway-environment
+        CEDAR_REFRESH_INTERVAL: 2s
+        CEDAR_STATUS_FILE: /opt/tyk-gateway/cedar-status/status.json
+        # Changes the gateway sees an upstream make wait here for review. A fixed
+        # name keeps one file per tool there however often the gateway is
+        # recreated.
+        CEDAR_PENDING_DIR: /opt/tyk-gateway/cedar-pending
+        CODEMODE_SANDBOX_ADDRESS: sandbox:8443
+        CODEMODE_SANDBOX_SERVER_NAME: sandbox
+        CODEMODE_BACKENDS: ${SANDBOX_BACKEND:-gvisor}
+        CODEMODE_TLS_CERT: /etc/codemode/client.pem
+        CODEMODE_TLS_KEY: /etc/codemode/client-key.pem
+        CODEMODE_TLS_CA: /etc/codemode/client-ca.pem
+        # Plain HTTP is acceptable only because the issuer is on this local network.
+        MCP_TOKEN_JWKS_URL: http://issuer:8000/jwks
+        MCP_TOKEN_ISSUER: https://issuer.example
+        MCP_TOKEN_AUDIENCE: examples-gateway
+        # Token exchange at the example issuer, as its client "gateway". Plain
+        # HTTP, to the issuer and to the upstreams, is acceptable only on this
+        # local network. EXCHANGE_PROXIES and the way each gateway names the
+        # upstream are set per gateway.
+        EXCHANGE_TOKEN_URL: http://issuer:8000/oauth/token
+        EXCHANGE_CLIENT_ID: gateway
+        EXCHANGE_CLIENT_SECRET_FILE: /etc/exchange/client-secret
+        EXCHANGE_ALLOW_INSECURE_HTTP: "true"
+        TYK_GW_SECRET: ${TYK_GW_SECRET:?Set a random local gateway admin secret}
+        TYK_GW_NODESECRET: ${TYK_GW_NODESECRET:?Set a random secret shared by gateways that use the same Redis}
+        SESSION_BINDING_KEY: ${SESSION_BINDING_KEY:?Set a random key for MCP sessions}
+        SESSION_BINDING_PREVIOUS_KEY: ${SESSION_BINDING_PREVIOUS_KEY:-}
       CEDAR_GATEWAY_ID: examples-gateway
-      # Code Mode on three proxies, with runs on the sandbox host below.
-      CODEMODE_SANDBOX_ADDRESS: sandbox:8443
-      CODEMODE_SANDBOX_SERVER_NAME: sandbox
-      CODEMODE_PROXIES: directory=/directory/,payments=/payments/,notes=/notes/
-      CODEMODE_BACKENDS: ${SANDBOX_BACKEND:-gvisor}
-      CODEMODE_TLS_CERT: /etc/codemode/client.pem
-      CODEMODE_TLS_KEY: /etc/codemode/client-key.pem
-      CODEMODE_TLS_CA: /etc/codemode/client-ca.pem
-      # Plain HTTP is acceptable only because the issuer is on this local network.
-      MCP_TOKEN_JWKS_URL: http://issuer:8000/jwks
-      MCP_TOKEN_ISSUER: https://issuer.example
-      MCP_TOKEN_AUDIENCE: examples-gateway
-      TYK_GW_SECRET: ${TYK_GW_SECRET:?Set a random local gateway admin secret}
-      TYK_GW_NODESECRET: ${TYK_GW_NODESECRET:?Set a random secret shared by gateways that use the same Redis}
-      SESSION_BINDING_KEY: ${SESSION_BINDING_KEY:?Set a random key for MCP sessions}
-      SESSION_BINDING_PREVIOUS_KEY: ${SESSION_BINDING_PREVIOUS_KEY:-}
+      # Code Mode on four proxies, with runs on the sandbox host below.
+      CODEMODE_PROXIES: directory=/directory/,payments=/payments/,notes=/notes/,exchanged=/exchanged/
+      # This gateway names each upstream by its resource URI, as the MCP
+      # specification asks.
+      EXCHANGE_PROXIES: exchanged=http://exchanged:8000/mcp
+      EXCHANGE_TARGET_PARAMETER: resource
+      EXCHANGE_AUDIENCES: ""
     volumes:
       # These replace the image's own API definitions and token policy, so only
       # the example proxies load.
       - ./gateway/apps:/opt/tyk-gateway/mcp-apps:ro
       - ./gateway/policies:/opt/tyk-gateway/policies:ro
+      - ./gateway/exchange-client-secret:/etc/exchange/client-secret:ro
       - policy-store:/opt/tyk-gateway/cedar:ro
       - pending:/opt/tyk-gateway/cedar-pending
       - sandbox-tls:/etc/codemode:ro
     ports:
       - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     networks: [default, gateway-store]
-    depends_on:
+    depends_on: &gateway-depends-on
       # Runs report unavailable until the sandbox host is up, so starting the
       # gateway alone needs only the certificates.
       sandbox-certs:
@@ -59,13 +74,41 @@ services:
       policy:
         condition: service_completed_successfully
     # Healthy while Tyk is ready and the gateway enforces a policy set.
-    healthcheck:
+    healthcheck: &gateway-healthcheck
       test: ["CMD", "/opt/tyk-gateway/bin/cedar-policy", "health"]
       interval: 10s
       timeout: 5s
       retries: 3
       start_period: 60s
       start_interval: 1s
+
+  # A second gateway, sharing Redis, the policy set and the sandbox host, that
+  # names each upstream to the issuer by its audience name, as most identity
+  # providers need. How a gateway names upstreams is one setting for the whole
+  # gateway, so showing both ways takes two gateways. It loads only the proxy
+  # it serves: a proxy with credential stripping off that a gateway does not
+  # exchange for refuses every request.
+  gateway-audience:
+    <<: *gateway-image
+    environment:
+      <<: *gateway-environment
+      CEDAR_GATEWAY_ID: examples-gateway-audience
+      CODEMODE_PROXIES: exchanged-audience=/exchanged-audience/
+      EXCHANGE_PROXIES: exchanged-audience=http://exchanged-audience:8000/mcp
+      EXCHANGE_TARGET_PARAMETER: audience
+      EXCHANGE_AUDIENCES: exchanged-audience=exchanged-audience
+    volumes:
+      - ./gateway/apps-audience:/opt/tyk-gateway/mcp-apps:ro
+      - ./gateway/policies:/opt/tyk-gateway/policies:ro
+      - ./gateway/exchange-client-secret:/etc/exchange/client-secret:ro
+      - policy-store:/opt/tyk-gateway/cedar:ro
+      - pending:/opt/tyk-gateway/cedar-pending
+      - sandbox-tls:/etc/codemode:ro
+    ports:
+      - "127.0.0.1:${GATEWAY_AUDIENCE_PORT:-8081}:8080"
+    networks: [default, gateway-store]
+    depends_on: *gateway-depends-on
+    healthcheck: *gateway-healthcheck
 
   # Publishes the example policy set into the store the gateway reads, with the
   # same validation the gateway applies, then exits.
@@ -138,6 +181,9 @@ services:
     environment:
       ISSUER_DECK: /callers/people.json
       ISSUER_KEY_FILE: /key/issuer.pem
+      # Serves the OAuth token endpoint, which the gateways use for token
+      # exchange as the deck's client "gateway".
+      ISSUER_PUBLIC_URL: http://127.0.0.1:${ISSUER_PORT:-8090}
     volumes:
       - ./callers:/callers:ro
       - issuer-key:/key
@@ -181,6 +227,25 @@ services:
       UPSTREAM_SESSIONS: "1"
       UPSTREAM_STREAM: "1"
 
+  # The directory tools behind the two proxies with token exchange on. Each
+  # accepts only a token the example issuer issued for it, naming the gateway
+  # as the party acting for the caller: exchanged by its resource URI, and
+  # exchanged-audience by its audience name.
+  exchanged:
+    build: ./servers
+    environment: &exchanged-server
+      SERVER: directory
+      TOKEN_JWKS_URL: http://issuer:8000/jwks
+      TOKEN_ISSUER: https://issuer.example
+      TOKEN_ACTOR: gateway
+      TOKEN_AUDIENCE: http://exchanged:8000/mcp
+
+  exchanged-audience:
+    build: ./servers
+    environment:
+      <<: *exchanged-server
+      TOKEN_AUDIENCE: exchanged-audience
+
   # Runs expected.json against the gateway, or prints credentials for clients.
   # It starts only when asked: docker compose run --build --rm runner
   runner:
@@ -192,6 +257,7 @@ services:
       TYK_GW_SECRET: ${TYK_GW_SECRET:?Set a random local gateway admin secret}
       # Set these in your shell to check another gateway; see README.md.
       GATEWAY_URL: ${GATEWAY_URL:-}
+      AUDIENCE_GATEWAY_URL: ${AUDIENCE_GATEWAY_URL:-}
       SERVER_URL: ${SERVER_URL:-}
       CONTROL_URL: ${CONTROL_URL:-}
       EXAMPLE_INDEXER_KEY: ${EXAMPLE_INDEXER_KEY:-}

@@ -9,7 +9,7 @@ Tyk Plus Plugins brings policy-based Cedar authorization, upstream drift review,
 
 [Waygate](https://github.com/chrisbennight/waygate) provides working examples of the behavior brought to Tyk here. The [initial capability epic](https://github.com/chrisbennight/tyk-plus-plugins/issues/1) tracks the roadmap.
 
-**[Try the 5-server lab](examples/README.md)** ·
+**[Try the example lab](examples/README.md)** ·
 **[Cedar policy & drift guide](gateway/policy/README.md)** ·
 **[Drift review dashboard](admin/README.md)** ·
 **[Code Mode](gateway/code-mode.md)** ·
@@ -67,9 +67,9 @@ flowchart LR
   Pending --> Admin
 ```
 
-## Quick start: run the 5-server lab
+## Quick start: run the example lab
 
-To see the gateway working with an example policy, a local token issuer, five FastMCP mock servers (`directory`, `payments`, `notes`, `older`, and `changing`), the Code Mode sandbox host, and configurations for Claude Code and Codex, run the [examples](examples/README.md):
+Run the [examples](examples/README.md) to see the gateway working with an example policy, a local token issuer, seven FastMCP mock servers (`directory`, `payments`, `notes`, `older`, `changing`, `exchanged`, and `exchanged-audience`), two gateways showing both token exchange modes, the Code Mode sandbox host, and configurations for Claude Code and Codex:
 
 ```sh
 cd examples
@@ -80,7 +80,7 @@ docker compose up --build -d
 docker compose run --build --rm runner
 ```
 
-The runner checks every expected outcome in [`examples/expected.json`](examples/expected.json) across both supported MCP protocol versions, including permitted calls, refusals, per-caller `tools/list` filtering, multi-server Code Mode programs, and a 10-step upstream drift walk-through. Code Mode in the lab uses the production gVisor sandbox backend by default; on a development machine where gVisor cannot run, see [`examples/README.md`](examples/README.md#run) for the development `runc` override.
+The runner checks every expected outcome in [`examples/expected.json`](examples/expected.json) across both supported MCP protocol versions: permitted calls, refusals, per-caller `tools/list` filtering, multi-server Code Mode programs, token exchange with servers that check the received token, and a 10-step upstream drift walk-through. By default, Code Mode in the lab uses the production gVisor sandbox backend. If gVisor cannot run on your development machine, see [`examples/README.md`](examples/README.md#run) for the development `runc` override.
 
 Stop the lab with `docker compose down -v` (and if you exported `SANDBOX_BACKEND` or `COMPOSE_FILE` for the development backend, run `unset SANDBOX_BACKEND COMPOSE_FILE` before starting other Compose stacks in the same shell).
 

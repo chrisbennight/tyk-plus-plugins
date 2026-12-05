@@ -1,0 +1,326 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// tokenProblem describes what is wrong with the token a server behind a proxy
+// with token exchange on saw on a caller's permitted call, or returns "" when
+// it is right or the proxy has no exchange. The token must name the caller as
+// its subject, the proxy's audience, the gateway as the client that obtained
+// it, and the gateway as the party acting for the caller.
+func (r *runner) tokenProblem(caller, server string, o observed) string {
+	x := r.e.expected.TokenExchange
+	if !r.e.exchanges(server) {
+		return ""
+	}
+	id, err := r.e.identity(caller)
+	if err != nil {
+		return err.Error()
+	}
+	t := o.Token
+	switch {
+	case t == nil:
+		return "the server reported no token"
+	case t.Sub != id.Subject:
+		return fmt.Sprintf("the server's token names %q, not the caller %q", t.Sub, id.Subject)
+	case t.Aud != x.Proxies[server].Audience:
+		return fmt.Sprintf("the server's token was issued for %v, not %q", t.Aud, x.Proxies[server].Audience)
+	case t.ClientID != x.Actor:
+		return fmt.Sprintf("the server's token was obtained by %q, not the gateway %q", t.ClientID, x.Actor)
+	case t.Act == nil || t.Act.Sub != x.Actor || t.Act.Iss != r.e.deck.Issuer:
+		return fmt.Sprintf("the server's token does not name the gateway %q as the party acting for the caller", x.Actor)
+	}
+	return ""
+}
+
+// tokenExchange checks the proxies with token exchange on, beyond the calls
+// and tool lists every proxy has: key callers are refused, a person whose
+// token does not authorize the gateway gets nothing from the server, the
+// servers refuse every token but one issued for them that names the gateway,
+// and codemode.search finds these proxies' tools for token callers only.
+func (r *runner) tokenExchange() {
+	x := r.e.expected.TokenExchange
+	if x == nil {
+		return
+	}
+	proxies := sortedKeys(x.Proxies)
+	for _, proxy := range proxies {
+		// A key caller has no token to exchange.
+		for _, name := range sortedKeys(r.e.keys) {
+			cred, err := r.creds.of(name)
+			if err != nil {
+				fail(err)
+			}
+			r.refusedOn(name+" (a key caller)", cred, proxy, http.StatusForbidden)
+		}
+		for _, person := range x.WithoutMayAct {
+			r.withoutMayAct(person, proxy)
+		}
+		r.serverChecksTokens(proxy, proxies)
+	}
+	r.codeModeSearch()
+}
+
+// withoutMayAct checks that a person whose token does not authorize the gateway
+// to act for them cannot use a proxy with token exchange on: the issuer names
+// no actor in the token it issues, and the server refuses that token without
+// running anything.
+func (r *runner) withoutMayAct(person, proxy string) {
+	cred, err := r.creds.of(person)
+	if err != nil {
+		fail(err)
+	}
+	for _, version := range versions {
+		what := fmt.Sprintf("%s, whose token does not authorize the gateway to act for them, is refused by the server behind %s with a %s client", person, proxy, version)
+		before, err := observe(proxy)
+		if err != nil {
+			r.fail(what, err.Error())
+			continue
+		}
+		s, connectErr := connect(cred, version, proxy, nil)
+		if connectErr == nil {
+			s.Close()
+		}
+		after, err := observe(proxy)
+		switch {
+		case err != nil:
+			r.fail(what, err.Error())
+		case connectErr == nil:
+			r.fail(what, "connected")
+		case after.Refused == before.Refused:
+			r.fail(what, "the server refused no token, so something else stopped the connection: "+connectErr.Error())
+		case after.Calls != before.Calls:
+			r.fail(what, fmt.Sprintf("the server ran %d tool calls", after.Calls-before.Calls))
+		default:
+			r.pass(what)
+		}
+	}
+}
+
+// serverChecksTokens presents tokens to the server behind a proxy directly,
+// as anyone who could reach it might. It must accept a token issued for it
+// that names the gateway as the actor, and refuse with 401 the caller's own
+// token, a token issued for another exchange proxy's server, and a token
+// issued for it that names no actor. Each refused token differs from the
+// accepted one in one way, so each refusal shows one check working.
+func (r *runner) serverChecksTokens(proxy string, proxies []string) {
+	x := r.e.expected.TokenExchange
+	own, err := r.creds.of(x.Caller)
+	if err != nil {
+		fail(err)
+	}
+	ownToken := strings.TrimPrefix(own["Authorization"], "Bearer ")
+	type attempt struct {
+		what   string
+		token  func() (string, error)
+		status int
+	}
+	attempts := []attempt{
+		{fmt.Sprintf("a token issued for %s's server, naming the gateway as the actor", proxy),
+			func() (string, error) { return r.exchangeAt(ownToken, proxy) }, http.StatusOK},
+		{fmt.Sprintf("%s's own token, issued for the gateway", x.Caller),
+			func() (string, error) { return ownToken, nil }, http.StatusUnauthorized},
+	}
+	for _, other := range proxies {
+		if other != proxy {
+			attempts = append(attempts, attempt{fmt.Sprintf("a token issued for %s's server instead", other),
+				func() (string, error) { return r.exchangeAt(ownToken, other) }, http.StatusUnauthorized})
+		}
+	}
+	for _, person := range x.WithoutMayAct {
+		attempts = append(attempts, attempt{fmt.Sprintf("a token issued for %s's server for %s, naming no actor", proxy, person),
+			func() (string, error) {
+				cred, err := r.creds.of(person)
+				if err != nil {
+					return "", err
+				}
+				return r.exchangeAt(strings.TrimPrefix(cred["Authorization"], "Bearer "), proxy)
+			}, http.StatusUnauthorized})
+	}
+	for _, a := range attempts {
+		what := fmt.Sprintf("the server behind %s answers %d to %s, sent to it directly", proxy, a.status, a.what)
+		token, err := a.token()
+		if err != nil {
+			r.fail(what, err.Error())
+			continue
+		}
+		before, err := observe(proxy)
+		if err != nil {
+			r.fail(what, err.Error())
+			continue
+		}
+		status, challenge, err := initializeDirectly(proxy, token)
+		after, observeErr := observe(proxy)
+		refused := 0
+		if status == http.StatusUnauthorized {
+			refused = 1
+		}
+		switch {
+		case err != nil:
+			r.fail(what, err.Error())
+		case observeErr != nil:
+			r.fail(what, observeErr.Error())
+		case status != a.status:
+			r.fail(what, fmt.Sprintf("answered %d", status))
+		case status == http.StatusUnauthorized && !strings.HasPrefix(challenge, "Bearer "):
+			r.fail(what, fmt.Sprintf("a 401 must carry a Bearer challenge, not %q", challenge))
+		case after.Refused-before.Refused != refused:
+			r.fail(what, fmt.Sprintf("the server counted %d refused tokens", after.Refused-before.Refused))
+		case after.Calls != before.Calls:
+			r.fail(what, fmt.Sprintf("the server ran %d tool calls", after.Calls-before.Calls))
+		default:
+			r.pass(what)
+		}
+	}
+}
+
+// exchangeAt obtains a token for a proxy's server from the issuer, as the
+// gateway's client, the way the gateway serving that proxy names it.
+func (r *runner) exchangeAt(subjectToken, proxy string) (string, error) {
+	x := r.e.expected.TokenExchange
+	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "subject_token": {subjectToken},
+		"subject_token_type": {"urn:ietf:params:oauth:token-type:access_token"}}
+	if p := x.Proxies[proxy]; p.ByAudience {
+		form.Set("audience", p.Audience)
+	} else {
+		form.Set("resource", p.Audience)
+	}
+	req, _ := http.NewRequest(http.MethodPost, setting("ISSUER_URL", "http://issuer:8000")+"/oauth/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth(url.QueryEscape(x.Actor), url.QueryEscape(r.e.deck.Clients[x.Actor].Secret))
+	res, err := httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	var issued struct {
+		AccessToken string `json:"access_token"`
+		Error       string `json:"error"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&issued); err != nil || res.StatusCode != http.StatusOK || issued.AccessToken == "" {
+		return "", fmt.Errorf("the issuer did not exchange the token for %s: %s %s", proxy, res.Status, issued.Error)
+	}
+	return issued.AccessToken, nil
+}
+
+// initializeDirectly sends an initialize request with a bearer token straight
+// to a mock server, not through the gateway, and returns the status and any
+// WWW-Authenticate challenge.
+func initializeDirectly(server, token string) (int, string, error) {
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
+		"protocolVersion": versions[0], "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "examples-runner", "version": "1"}}})
+	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf(setting("SERVER_URL", "http://%s:8000"), server)+"/mcp", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := httpClient.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	res.Body.Close()
+	return res.StatusCode, res.Header.Get("WWW-Authenticate"), nil
+}
+
+// codeModeSearch checks that codemode.search finds a token caller the tools
+// of the proxies with token exchange on that share its gateway, and never
+// finds them for a key caller, who could not call them.
+func (r *runner) codeModeSearch() {
+	cm := r.e.expected.CodeMode
+	if cm == nil {
+		return
+	}
+	// Search on a proxy without exchange, on the default gateway.
+	var on string
+	for _, proxy := range cm.Proxies {
+		if !r.e.exchanges(proxy) && gateways[proxy] == gateways[cm.Proxies[0]] {
+			on = proxy
+			break
+		}
+	}
+	for _, caller := range []string{r.e.expected.TokenExchange.Caller, r.firstKeyCaller()} {
+		if caller == "" {
+			continue
+		}
+		cred, err := r.creds.of(caller)
+		if err != nil {
+			fail(err)
+		}
+		for _, version := range versions {
+			for _, proxy := range sortedKeys(r.e.expected.TokenExchange.Proxies) {
+				if gateways[proxy] != gateways[on] {
+					continue
+				}
+				found := !r.e.isKey(caller)
+				what := fmt.Sprintf("codemode.search on %s %s %s's tools for %s with a %s client", on, map[bool]string{true: "finds", false: "does not find"}[found], proxy, caller, version)
+				session, err := r.session(caller, cred, version, on)
+				if err != nil {
+					r.fail(what, "could not connect: "+err.Error())
+					continue
+				}
+				proxies, err := searchProxies(session)
+				switch {
+				case err != nil:
+					r.fail(what, err.Error())
+				case slices.Contains(proxies, proxy) != found:
+					r.fail(what, fmt.Sprintf("it found tools on %v", proxies))
+				default:
+					r.pass(what)
+				}
+			}
+		}
+	}
+}
+
+func (r *runner) firstKeyCaller() string {
+	if keys := sortedKeys(r.e.keys); len(keys) > 0 {
+		return keys[0]
+	}
+	return ""
+}
+
+// searchProxies returns, sorted, the proxies of every tool codemode.search
+// finds for a session's caller, page by page.
+func searchProxies(session *mcp.ClientSession) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var proxies []string
+	args := map[string]any{}
+	for range 100 {
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "codemode.search", Arguments: args})
+		if err != nil {
+			return nil, fmt.Errorf("codemode.search failed: %w", err)
+		}
+		var page struct {
+			Tools []struct {
+				Proxy string `json:"proxy"`
+			} `json:"tools"`
+			NextCursor string `json:"nextCursor"`
+		}
+		raw, _ := json.Marshal(res.StructuredContent)
+		if json.Unmarshal(raw, &page) != nil || res.IsError {
+			return nil, fmt.Errorf("codemode.search answered %s", raw)
+		}
+		for _, t := range page.Tools {
+			if !slices.Contains(proxies, t.Proxy) {
+				proxies = append(proxies, t.Proxy)
+			}
+		}
+		if page.NextCursor == "" {
+			slices.Sort(proxies)
+			return proxies, nil
+		}
+		args = map[string]any{"cursor": page.NextCursor}
+	}
+	return nil, fmt.Errorf("codemode.search did not finish within 100 pages")
+}

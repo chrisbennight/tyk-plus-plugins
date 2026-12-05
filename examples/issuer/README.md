@@ -81,7 +81,7 @@ A client's ID must differ from the deck's `audience`, so a client's ID token, wh
 
 ## Token exchange
 
-The token endpoint also supports the token-exchange grant ([RFC 8693](https://www.rfc-editor.org/rfc/rfc8693)), so the gateway's token exchange can be tested end to end. A client trades a person's token, signed by this issuer for the deck's `audience` (the gateway's), for a token issued to a target service. It is impersonation only: the issued token names the person and no actor.
+The token endpoint also supports the token-exchange grant ([RFC 8693](https://www.rfc-editor.org/rfc/rfc8693)), so the gateway's token exchange can be tested end to end. A client trades a person's token, signed by this issuer for the deck's `audience` (the gateway's), for a token issued to a target service. The issued token names the person. It names the client as the actor only when the person's token allows it; see [Naming the client as the actor](#naming-the-client-as-the-actor).
 
 List the targets under `targets`, keyed by resource URI, and give the exchanging client the grant:
 
@@ -105,7 +105,7 @@ List the targets under `targets`, keyed by resource URI, and give the exchanging
 
 A request is a `POST /oauth/token` with `grant_type=urn:ietf:params:oauth:grant-type:token-exchange`, `subject_token`, `subject_token_type` (`urn:ietf:params:oauth:token-type:access_token` or `urn:ietf:params:oauth:token-type:jwt`), one target, and optionally `scope` and `requested_token_type=urn:ietf:params:oauth:token-type:access_token`. The gateway names the target with `resource`, as the [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#resource-parameter-implementation) requires, or, in its `audience` mode, with `audience` set to the target's name. Resource URIs are compared exactly.
 
-A successful response carries `access_token`, `issued_token_type` (`urn:ietf:params:oauth:token-type:access_token`), `token_type` (`Bearer`), `expires_in` and, when a scope was requested or the target has `defaultScopes`, `scope` ([RFC 8693 section 2.2.1](https://www.rfc-editor.org/rfc/rfc8693#section-2.2.1)). The issued token follows the JWT access token profile: `typ` is `at+jwt`; `iss` is the deck's `issuer`; `aud` is the value the request named the target by: its resource URI, or its audience name, as providers that take a client ID as the audience put that client ID in `aud`; `sub` is the subject token's `sub`; `client_id` is the exchanging client; and it carries `iat`, `exp` (the deck's `lifetimeSeconds` later), a unique `jti` and, if any was granted, `scope`. It carries none of the person's other claims, and its lifetime does not depend on the subject token's.
+A successful response carries `access_token`, `issued_token_type` (`urn:ietf:params:oauth:token-type:access_token`), `token_type` (`Bearer`), `expires_in` and, when a scope was requested or the target has `defaultScopes`, `scope` ([RFC 8693 section 2.2.1](https://www.rfc-editor.org/rfc/rfc8693#section-2.2.1)). The issued token follows the JWT access token profile: `typ` is `at+jwt`; `iss` is the deck's `issuer`; `aud` is the value the request named the target by: its resource URI, or its audience name, as providers that take a client ID as the audience put that client ID in `aud`; `sub` is the subject token's `sub`; `client_id` is the exchanging client; and it carries `iat`, `exp` (the deck's `lifetimeSeconds` later), a unique `jti`, if any was granted, `scope`, and, as [Naming the client as the actor](#naming-the-client-as-the-actor) describes, `act`. It carries none of the person's other claims, `may_act` included, and its lifetime does not depend on the subject token's.
 
 Each refusal uses the error code the standards give, so a test can trigger it on purpose:
 
@@ -113,7 +113,7 @@ Each refusal uses the error code the standards give, so a test can trigger it on
 | --- | --- |
 | `401 invalid_client` | a wrong or missing client secret, or a malformed HTTP Basic header; after an HTTP Basic attempt the response also carries `WWW-Authenticate: Basic` |
 | `400 unauthorized_client` | the grant from a client whose `grants` do not include it |
-| `400 invalid_request` | HTTP Basic together with `client_secret` in the form; a missing `subject_token` or `subject_token_type`; an unsupported `subject_token_type` or `requested_token_type`; any `actor_token` or `actor_token_type`; any parameter other than `resource` and `audience` sent twice; or a subject token that is not a valid token from this issuer for the deck's `audience`: expired, not yet valid, signed with `?key=unpublished`, from another issuer, for another audience, without `sub` or `exp`, or not `RS256`; or a subject the target's `subjects` does not list |
+| `400 invalid_request` | HTTP Basic together with `client_secret` in the form; a missing `subject_token` or `subject_token_type`; an unsupported `subject_token_type` or `requested_token_type`; any `actor_token` or `actor_token_type`; any parameter other than `resource` and `audience` sent twice; or a subject token that is not a valid token from this issuer for the deck's `audience`: expired, not yet valid, signed with `?key=unpublished`, from another issuer, for another audience, without `sub` or `exp`, not `RS256`, or already carrying `act`; or a subject the target's `subjects` does not list |
 | `400 invalid_target` | no target, more than one (including `resource` with `audience`), a resource that is not an absolute URI without a fragment, or a resource or audience the deck does not list |
 | `400 invalid_scope` | a scope value the target lists in neither `scopes` nor `defaultScopes` |
 | a slow answer | a target with `delayMilliseconds` |
@@ -121,3 +121,19 @@ Each refusal uses the error code the standards give, so a test can trigger it on
 | a scope wider than requested | a `scope` that leaves out one of the target's `defaultScopes` |
 
 RFC 8693 requires `invalid_request` for a subject or actor token that is invalid or unacceptable by policy ([section 2.2.2](https://www.rfc-editor.org/rfc/rfc8693#section-2.2.2)), so this grant never answers `invalid_grant`. The issuer accepts no actor tokens, so any is unacceptable by policy.
+
+### Naming the client as the actor
+
+An issued token can also use the `act` claim ([RFC 8693 section 4.1](https://www.rfc-editor.org/rfc/rfc8693#section-4.1)) to name the client that obtained it as the party acting for the person. A receiving server can then require that the gateway obtained the token. The issuer adds `act` only when the person's own token allows it with a `may_act` claim ([RFC 8693 section 4.4](https://www.rfc-editor.org/rfc/rfc8693#section-4.4)) naming that client. Because a person in the deck can carry any claim, `may_act` needs no other setting:
+
+```json
+"people": {
+  "analyst": {"roles": ["analyst"], "may_act": {"sub": "gateway"}}
+}
+```
+
+During an exchange, the issued token includes `"act": {"iss": "<the deck's issuer>", "sub": "<client ID>"}` when the subject token's `may_act` is an object whose `sub` is the ID of the client that authenticated the request and whose `iss`, if present, is the deck's `issuer`. The client named is always the one the issuer authenticated, never a value from the request. Otherwise, including when `may_act` is missing, names another client or issuer, or is not an object of non-empty strings, the token is issued without `act`. Names are compared exactly, so `SUB` is not `sub`.
+
+If a subject token already has `act`, the issuer refuses it with `invalid_request`: it does not pass a chain of actors forward and must not silently drop one.
+
+Requiring `may_act` before adding `act` follows [draft-mcguinness-oauth-actor-profile](https://datatracker.ietf.org/doc/html/draft-mcguinness-oauth-actor-profile-01) (an Internet-Draft, not yet a standard). Without an actor token, that draft allows a new actor only when the subject token's `may_act` names the confidential client that authenticated the request, and states that an issuer must not add `act` just because the token's subject and client differ. Every client in the deck has a secret, so every client is confidential.

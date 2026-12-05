@@ -53,7 +53,7 @@ func (r *runner) codeMode() {
 				continue
 			}
 			if p.Expect == "refused" {
-				r.checkCall(what+": refused", session, version, p.Server, "codemode.execute", map[string]any{"source": program, "input": map[string]any{"calls": []call{}}}, "refused")
+				r.checkCall(what+": refused", p.Caller, session, version, p.Server, "codemode.execute", map[string]any{"source": program, "input": map[string]any{"calls": []call{}}}, "refused")
 				continue
 			}
 			r.runProgram(what, session, p)
@@ -142,7 +142,15 @@ func (r *runner) runProgram(what string, session *mcp.ClientSession, p codeProgr
 		case called && (o.Tool == nil || *o.Tool != c.Tool || !sameJSON(o.Arguments, c.Arguments)):
 			r.fail(reachWhat, fmt.Sprintf("its last call was not %s %s", c.Tool, arguments(c.Arguments)))
 		default:
-			r.pass(reachWhat)
+			problem := ""
+			if called {
+				problem = r.tokenProblem(p.Caller, server, o)
+			}
+			if problem != "" {
+				r.fail(reachWhat, problem)
+			} else {
+				r.pass(reachWhat)
+			}
 		}
 	}
 }

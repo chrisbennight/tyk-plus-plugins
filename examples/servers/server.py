@@ -12,6 +12,14 @@ check can prove that a refused call never reached the server.
 UPSTREAM_STREAM set to any value selects streamed replies; UPSTREAM_SESSIONS
 selects the older protocol's sessions.
 
+TOKEN_AUDIENCE turns on token checks, for a server behind a proxy with token
+exchange on: every MCP request must carry a token the example issuer
+(TOKEN_ISSUER, keys at TOKEN_JWKS_URL) issued for TOKEN_AUDIENCE, naming the
+gateway's client TOKEN_ACTOR as the party acting for the caller. Any other
+request gets HTTP 401, and GET /requests also reports how many were refused
+and the claims of the token on the last tool call. Without TOKEN_AUDIENCE,
+the server refuses any request that still carries a caller's credential.
+
 The changing server declares a different tool list or instructions at each
 version in VERSIONS. Outside MCP, GET /version reports the version and
 POST /version with {"version": N} switches to it and tells connected clients
@@ -30,13 +38,57 @@ READ_ONLY = {"readOnlyHint": True}
 WRITES = {"readOnlyHint": False}
 
 observed = {"requests": 0, "calls": 0, "protocolVersion": "", "tool": None, "arguments": None}
-mcp = FastMCP(SERVER)
+TOKEN_AUDIENCE = os.environ.get("TOKEN_AUDIENCE", "")
+if TOKEN_AUDIENCE:
+    observed.update(refused=0, token=None)
+
+
+def exchanged_token_verifier():
+    """A verifier for tokens the gateway obtained by token exchange.
+
+    FastMCP's JWTVerifier checks the signature with the issuer's published
+    keys, the issuer, the audience, and the expiry when the token has one. A
+    resource server must also refuse a token that is not a JWT access token or
+    has no expiry (RFC 9068 section 4), so these are checked here too. The
+    token must also name the gateway as the party acting for the caller: the
+    outermost act claim (RFC 8693 section 4.1), from this issuer.
+    """
+    from fastmcp.server.auth.providers.jwt import JWTVerifier
+    from fastmcp.utilities.auth import decode_jwt_header
+
+    issuer, actor = os.environ["TOKEN_ISSUER"], os.environ["TOKEN_ACTOR"]
+
+    class ExchangedTokenVerifier(JWTVerifier):
+        async def load_access_token(self, token):
+            try:
+                typ = decode_jwt_header(token).get("typ")
+            except ValueError:
+                return None
+            if not isinstance(typ, str) or typ.lower() not in ("at+jwt", "application/at+jwt"):
+                return None
+            access = await super().load_access_token(token)
+            if access is None:
+                return None
+            act = access.claims.get("act")
+            if "exp" not in access.claims or not isinstance(act, dict) or act.get("iss") != issuer or act.get("sub") != actor:
+                return None
+            return access
+
+    return ExchangedTokenVerifier(jwks_uri=os.environ["TOKEN_JWKS_URL"], issuer=issuer, audience=TOKEN_AUDIENCE)
+
+
+mcp = FastMCP(SERVER, auth=exchanged_token_verifier() if TOKEN_AUDIENCE else None)
 
 
 def record(tool, **arguments):
     observed["calls"] += 1
     observed["tool"] = tool
     observed["arguments"] = arguments
+    if TOKEN_AUDIENCE:
+        from fastmcp.server.dependencies import get_access_token
+
+        claims = get_access_token().claims
+        observed["token"] = {name: claims.get(name) for name in ("sub", "aud", "act", "client_id")}
 
 
 def directory():
@@ -259,10 +311,13 @@ async def requests(_):
 
 
 class Observe:
-    """Counts MCP requests and refuses any that still carry a caller's credential.
+    """Counts MCP requests, and refuses any that carry a credential they should not.
 
     Only POST requests are counted: every call is one, while the streams a
-    client keeps open for notifications come and go on their own.
+    client keeps open for notifications come and go on their own. A server
+    that checks tokens accepts one in Authorization and counts the requests it
+    refuses; any other server refuses a request that still carries a caller's
+    credential, which the gateway should have removed.
     """
 
     def __init__(self, app):
@@ -274,11 +329,23 @@ class Observe:
             if scope["method"] == "POST":
                 observed["requests"] += 1
                 observed["protocolVersion"] = headers.get("mcp-protocol-version", "")
-            if "authorization" in headers or "x-api-key" in headers:
+            if "x-api-key" in headers or ("authorization" in headers and not TOKEN_AUDIENCE):
                 response = JSONResponse({"error": "a caller credential reached the upstream"}, status_code=400)
                 await response(scope, receive, send)
                 return
+            if TOKEN_AUDIENCE:
+                await self.app(scope, receive, self.counting_refusals(send))
+                return
         await self.app(scope, receive, send)
+
+    @staticmethod
+    def counting_refusals(send):
+        async def wrapped(message):
+            if message["type"] == "http.response.start" and message["status"] == 401:
+                observed["refused"] += 1
+            await send(message)
+
+        return wrapped
 
 
 app = mcp.http_app(

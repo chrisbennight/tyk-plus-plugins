@@ -66,8 +66,8 @@ type Error struct {
 	// Unrequested holds, for a scope_wider failure, the granted scope values
 	// the gateway did not request, up to maxLoggedScopes values of valid
 	// scope syntax and at most maxLoggedScopeBytes each. Omitted counts the
-	// unrequested values left out of it, including any value equal to the
-	// issued or the caller's token.
+	// unrequested values left out of it, including any value containing the
+	// issued token, the caller's token or the client secret.
 	Unrequested []string
 	Omitted     int
 }
@@ -340,11 +340,10 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 		if unrequested := widerScope(target.Scope, granted); len(unrequested) > 0 {
 			e := &Error{Kind: KindScopeWider, Status: res.StatusCode}
 			for _, value := range unrequested {
-				// A faulty provider could echo a token into the scope, and a
-				// short token passes the other bounds, so neither token is
-				// ever logged as a scope value.
-				isToken := value == *reply.AccessToken || value == subject
-				if !isToken && len(e.Unrequested) < maxLoggedScopes && len(value) <= maxLoggedScopeBytes && scopeToken.MatchString(value) {
+				// A faulty provider could echo a credential into the scope,
+				// and a short one passes the other bounds, so no value
+				// holding any credential of this exchange is logged.
+				if !holdsCredential(value, *reply.AccessToken, subject, c.settings.ClientSecret) && len(e.Unrequested) < maxLoggedScopes && len(value) <= maxLoggedScopeBytes && scopeToken.MatchString(value) {
 					e.Unrequested = append(e.Unrequested, value)
 				} else {
 					e.Omitted++
@@ -354,6 +353,16 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 		}
 	}
 	return *reply.AccessToken, lifetime(reply.ExpiresIn), nil
+}
+
+// holdsCredential reports whether value contains any of the credentials.
+func holdsCredential(value string, credentials ...string) bool {
+	for _, credential := range credentials {
+		if credential != "" && strings.Contains(value, credential) {
+			return true
+		}
+	}
+	return false
 }
 
 // widerScope returns the granted scope values that were not requested, each

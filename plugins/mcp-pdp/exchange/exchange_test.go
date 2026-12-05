@@ -689,13 +689,14 @@ func TestWiderScopeLogsBoundedValues(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(previous)
-	// Twelve short values, one too long to log, and one that is not a scope
-	// value: ten are logged and the rest counted.
-	var values []string
+	// One value too long to log, twelve short ones, and one that is not a
+	// scope value: ten are logged and the rest counted. The long value comes
+	// first, so only the length limit keeps it out.
+	values := []string{strings.Repeat("x", maxLoggedScopeBytes+1)}
 	for i := range 12 {
 		values = append(values, fmt.Sprintf("extra%d", i))
 	}
-	values = append(values, strings.Repeat("x", maxLoggedScopeBytes+1), `quote"d`)
+	values = append(values, `quote"d`)
 	reply, _ := json.Marshal(strings.Join(values, " "))
 	e := newEndpoint(t, scoped(string(reply)))
 	_, err := New(settings(t, e, nil)).Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
@@ -732,20 +733,23 @@ func TestConfiguredScopeSyntax(t *testing.T) {
 	}
 }
 
-func TestWiderScopeNeverLogsATokenAsAScope(t *testing.T) {
+func TestWiderScopeNeverLogsACredentialAsAScope(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(previous)
-	// The issued token and the caller's token are both short enough, and of
-	// valid scope syntax, to pass the other bounds.
-	e := newEndpoint(t, scoped(`"issued-token `+callerToken+` admin"`))
-	_, err := New(settings(t, e, nil)).Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
+	// The issued token, the caller's token and the client secret are all
+	// short enough, and of valid scope syntax, to pass the other bounds,
+	// whether echoed alone or inside a longer value.
+	const clientSecret = "short-secret"
+	e := newEndpoint(t, scoped(`"issued-token x`+callerToken+`y `+clientSecret+` admin"`))
+	client := New(settings(t, e, map[string]string{"EXCHANGE_CLIENT_SECRET": clientSecret}))
+	_, err := client.Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
 	var failure *Error
-	if !errors.As(err, &failure) || strings.Join(failure.Unrequested, " ") != "admin" || failure.Omitted != 2 {
+	if !errors.As(err, &failure) || strings.Join(failure.Unrequested, " ") != "admin" || failure.Omitted != 3 {
 		t.Fatalf("got %#v", err)
 	}
-	if out := logs.String(); strings.Contains(out, "issued-token") || strings.Contains(out, callerToken) {
-		t.Errorf("a token was logged: %s", out)
+	if out := logs.String(); strings.Contains(out, "issued-token") || strings.Contains(out, callerToken) || strings.Contains(out, clientSecret) {
+		t.Errorf("a credential was logged: %s", out)
 	}
 }

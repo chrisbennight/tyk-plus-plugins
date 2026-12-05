@@ -213,7 +213,7 @@ func newExchangeCounter(issuerURL string) *exchangeCounter {
 		// one, so a probe expecting this outcome also proves the scope was
 		// sent.
 		if slot, ok := res.Request.Context().Value(slotKey{}).(exchangeSlot); ok && res.StatusCode == http.StatusOK &&
-			slot.scope != "" && widerThan(reply.Scope, slot.scope) {
+			reply.AccessToken != "" && slot.scope != "" && widerThan(reply.Scope, slot.scope) {
 			outcome = scopeWider
 		}
 		e.record(res.Request, outcome)

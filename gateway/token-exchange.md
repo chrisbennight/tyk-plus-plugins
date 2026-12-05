@@ -69,7 +69,7 @@ Token exchange does not by itself narrow anything: the identity provider decides
 | any value the gateway did not request | refused, with the kind `scope_wider` |
 | not a JSON string, such as `null` or an array | refused, as a malformed reply |
 
-Scope values are compared exactly and are case-sensitive. Only spaces separate them, so a value joined to another by a tab or other whitespace matches nothing requested, and the reply is refused. A refused reply fails the exchange like any other failure: the request is not forwarded, and nothing is cached. It counts as an unusable reply from the identity provider, so the caller gets the same answer as for the other unusable replies listed in [When the exchange fails](#when-the-exchange-fails), and the log keeps the kind `scope_wider` to show the cause.
+Scope values are compared exactly and are case-sensitive. Only spaces separate them, so a value joined to another by a tab or other whitespace matches nothing requested, and the reply is refused. A refused reply fails the exchange like any other failure: the request is not forwarded, and nothing is cached. It counts as an unusable reply from the identity provider, so the caller gets the same answer as for the other unusable replies listed in [When the exchange fails](#when-the-exchange-fails), and the log keeps the kind `scope_wider` to show the cause. Today that answer is HTTP 503; [#150](https://github.com/chrisbennight/tyk-plus-plugins/issues/150) plans to answer unusable replies with HTTP 502 instead, and a wider scope will follow that change.
 
 The check has limits:
 

@@ -31,15 +31,26 @@ const (
 // maxResponseBytes bounds what is read from the token endpoint.
 const maxResponseBytes = 64 << 10
 
-// Failure kinds, which the gateway logs and which never carry a token.
+// Failure kinds, which the gateway logs and which never carry a token. Each
+// tells the caller something different: whether to sign in again, wait, or
+// stop asking.
 const (
-	KindConfiguration = "configuration"
-	KindUnreachable   = "unreachable"
-	KindRejected      = "rejected"
-	KindMalformed     = "malformed"
-	// KindExpired means the caller's own token, or the issued token,
-	// expired before the issued token could be used.
-	KindExpired = "expired"
+	// KindMisconfigured means the gateway's own exchange set-up is wrong: its
+	// settings, or a provider rejecting the gateway's client.
+	KindMisconfigured = "misconfigured"
+	// KindUnavailable means the provider gave no usable answer for now: no
+	// answer, a server error, a rate limit, or a reply so slow that the
+	// issued token's own lifetime ran out.
+	KindUnavailable = "unavailable"
+	// KindRefused means the provider understood the request and said no to
+	// this caller, or gave a reason the gateway cannot tell apart from that.
+	KindRefused = "refused"
+	// KindInvalidReply means the provider answered with success but the
+	// reply cannot be used.
+	KindInvalidReply = "invalid_reply"
+	// KindCallerExpired means the caller's own token expired before the
+	// issued token could be used.
+	KindCallerExpired = "caller_expired"
 )
 
 // Error explains why an exchange failed. It holds no token, no client secret
@@ -123,7 +134,11 @@ func New(s *Settings) *Client {
 func (c *Client) Exchange(ctx context.Context, proxy, subject string, subjectExpiry time.Time) (string, error) {
 	target, ok := c.settings.Proxies[proxy]
 	if !ok || subject == "" {
-		return "", c.failed(proxy, &Error{Kind: KindConfiguration})
+		return "", c.failed(proxy, &Error{Kind: KindMisconfigured})
+	}
+	// A request whose caller gave up gets no credential, even a cached one.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
 	}
 	key := cacheKey(c.settings.Parameter, target, subject)
 
@@ -152,32 +167,46 @@ func (c *Client) Exchange(ctx context.Context, proxy, subject string, subjectExp
 	}
 	select {
 	case <-f.done:
-		if shared && f.err == nil && f.once {
+		// When the caller gave up just as the exchange finished, either case
+		// can be chosen; a request whose caller gave up gets no credential.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		token, expires, err := f.token, f.expires, f.err
+		if shared && err == nil && f.once {
 			// A token without a known lifetime is used for one request, so
 			// a request that only waited for it makes its own exchange.
 			sent := c.now()
-			token, lifetime, err := c.request(ctx, target, subject)
+			var lifetime time.Duration
+			token, lifetime, err = c.request(ctx, target, subject)
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return "", ctxErr
 			}
 			if err != nil {
-				return "", c.failed(proxy, err)
+				err = c.failed(proxy, err)
 			}
-			f = &flight{token: token}
-			if lifetime > 0 {
-				f.expires = sent.Add(lifetime)
+			expires = time.Time{}
+			if err == nil && lifetime > 0 {
+				expires = sent.Add(lifetime)
 			}
-		}
-		if f.err != nil {
-			return "", f.err
 		}
 		// The caller's authority ends with its token, even when the token
-		// expired while the exchange was under way.
-		// A slow reply can also use up the issued token's own lifetime.
-		if now := c.now(); !now.Before(subjectExpiry) || (!f.expires.IsZero() && !now.Before(f.expires)) {
-			return "", c.failed(proxy, &Error{Kind: KindExpired})
+		// expired while the exchange was under way. That is reported before
+		// anything else that went wrong, because signing in again is what
+		// helps the caller.
+		now := c.now()
+		if !now.Before(subjectExpiry) {
+			return "", c.failed(proxy, &Error{Kind: KindCallerExpired})
 		}
-		return f.token, nil
+		if err != nil {
+			return "", err
+		}
+		// A slow reply can instead use up the issued token's own lifetime,
+		// which a later exchange may not.
+		if !expires.IsZero() && !now.Before(expires) {
+			return "", c.failed(proxy, &Error{Kind: KindUnavailable})
+		}
+		return token, nil
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
@@ -239,7 +268,7 @@ func (c *Client) store(key [32]byte, token string, expires time.Time) {
 func (c *Client) failed(proxy string, err error) error {
 	var e *Error
 	if !errors.As(err, &e) {
-		e = &Error{Kind: KindUnreachable}
+		e = &Error{Kind: KindUnavailable}
 	}
 	slog.Warn("Token exchange failed", "proxy", proxy, "kind", e.Kind, "status", e.Status, "error_code", e.Code)
 	return e
@@ -265,7 +294,7 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.settings.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", 0, &Error{Kind: KindConfiguration}
+		return "", 0, &Error{Kind: KindMisconfigured}
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -274,19 +303,26 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 	req.SetBasicAuth(url.QueryEscape(c.settings.ClientID), url.QueryEscape(c.settings.ClientSecret))
 	res, err := c.http.Do(req)
 	if err != nil {
-		return "", 0, &Error{Kind: KindUnreachable}
+		return "", 0, &Error{Kind: KindUnavailable}
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
 	if err != nil {
-		return "", 0, &Error{Kind: KindUnreachable, Status: res.StatusCode}
+		return "", 0, &Error{Kind: KindUnavailable, Status: res.StatusCode}
 	}
-	if len(body) > maxResponseBytes {
-		return "", 0, &Error{Kind: KindMalformed, Status: res.StatusCode}
-	}
+	oversized := len(body) > maxResponseBytes
 	if res.StatusCode < 200 || res.StatusCode > 299 {
-		// Any refusal fails, whatever its code.
-		return "", 0, &Error{Kind: KindRejected, Status: res.StatusCode, Code: errorCode(body)}
+		// Any refusal fails, whatever its code; the code only decides what
+		// the caller is told. An oversized body, such as an intermediary's
+		// error page, is not read for a code.
+		code := ""
+		if !oversized {
+			code = errorCode(body)
+		}
+		return "", 0, &Error{Kind: refusalKind(res.StatusCode, code), Status: res.StatusCode, Code: code}
+	}
+	if oversized {
+		return "", 0, &Error{Kind: KindInvalidReply, Status: res.StatusCode}
 	}
 	var reply struct {
 		AccessToken     *string          `json:"access_token"`
@@ -297,28 +333,52 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 	// Member names are matched exactly, and a repeated member is refused, so
 	// "ACCESS_TOKEN" is not taken for access_token.
 	if jsonv2.Unmarshal(body, &reply) != nil || reply.AccessToken == nil || reply.IssuedTokenType == nil || reply.TokenType == nil {
-		return "", 0, &Error{Kind: KindMalformed, Status: res.StatusCode}
+		return "", 0, &Error{Kind: KindInvalidReply, Status: res.StatusCode}
 	}
 	// The gateway can only send a bearer token; this also refuses N_A.
 	if !strings.EqualFold(*reply.TokenType, "Bearer") {
-		return "", 0, &Error{Kind: KindMalformed, Status: res.StatusCode}
+		return "", 0, &Error{Kind: KindInvalidReply, Status: res.StatusCode}
 	}
 	if t := *reply.IssuedTokenType; t != accessTokenType && t != jwtTokenType {
-		return "", 0, &Error{Kind: KindMalformed, Status: res.StatusCode}
+		return "", 0, &Error{Kind: KindInvalidReply, Status: res.StatusCode}
 	}
 	// The token goes into a header, so it must be a bearer token's syntax
 	// (RFC 6750 section 2.1).
 	if !bearerToken.MatchString(*reply.AccessToken) {
-		return "", 0, &Error{Kind: KindMalformed, Status: res.StatusCode}
+		return "", 0, &Error{Kind: KindInvalidReply, Status: res.StatusCode}
 	}
 	// A token the provider says has already expired is not used.
 	if reply.ExpiresIn != nil {
 		var seconds float64
 		if json.Unmarshal(*reply.ExpiresIn, &seconds) == nil && seconds <= 0 {
-			return "", 0, &Error{Kind: KindMalformed, Status: res.StatusCode}
+			return "", 0, &Error{Kind: KindInvalidReply, Status: res.StatusCode}
 		}
 	}
+	// A provider, or an adapter in front of it, that hands back the caller's
+	// own token has issued nothing for the upstream.
+	if *reply.AccessToken == subject {
+		return "", 0, &Error{Kind: KindInvalidReply, Status: res.StatusCode}
+	}
 	return *reply.AccessToken, lifetime(reply.ExpiresIn), nil
+}
+
+// refusalKind classifies a reply outside 200-299 by its status and its
+// registered error code; a reply with a status in 200-299 that cannot be
+// used is an invalid reply whatever it holds. A redirect or other status below 400 means the
+// token URL is wrong, and only codes that always concern the gateway's own
+// client count as its set-up being wrong too; codes that providers also use for
+// a decision about one caller, such as invalid_scope, invalid_target and
+// access_denied, count as a refusal, as do an unknown code and no code.
+func refusalKind(status int, code string) string {
+	switch {
+	case status >= 500, status == http.StatusTooManyRequests, status == http.StatusRequestTimeout,
+		code == "temporarily_unavailable", code == "server_error":
+		return KindUnavailable
+	case status < 400, status == http.StatusUnauthorized,
+		code == "invalid_client", code == "unauthorized_client", code == "unsupported_grant_type":
+		return KindMisconfigured
+	}
+	return KindRefused
 }
 
 // proxyFor routes requests to the token endpoint through the environment's

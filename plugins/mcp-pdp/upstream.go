@@ -113,15 +113,9 @@ func upstreamCredential(w http.ResponseWriter, r *http.Request, data map[string]
 	}
 	token, err := exchanger.Exchange(r.Context(), proxy, subject, expiry)
 	if err != nil {
-		// The exchange logged why, without the tokens.
-		unavailable(w, id)
-		return false
-	}
-	// A provider, or an adapter in front of it, that hands back the caller's
-	// own token has issued nothing for the upstream.
-	if token == subject {
-		slog.Warn("Upstream credential unavailable", "proxy", proxy, "method", ctx.GetMCPMethod(r), "reason", "exchange_returned_caller_token")
-		unavailable(w, id)
+		// The exchange logged why, without the tokens. A provider that hands
+		// back the caller's own token is one of the failures it reports.
+		writeReply(w, id, exchange.ReplyFor(err))
 		return false
 	}
 	r.Header.Set("Authorization", "Bearer "+token)
@@ -254,15 +248,25 @@ func conflictingUpstreamAuth(def *oas.OAS) bool {
 
 // unavailable answers a request the gateway cannot forward because it has no
 // credential for the upstream: 503, with a JSON-RPC error when the request
-// has an ID. id comes from Authorize's one reading of the body.
-// Notifications, and the GET and DELETE requests of the older protocol, carry
-// no ID, so they get the status alone.
+// has an ID.
 func unavailable(w http.ResponseWriter, id json.RawMessage) {
+	writeReply(w, id, exchange.Unavailable)
+}
+
+// writeReply answers a request that is not forwarded with the reply's status
+// and challenge, and its JSON-RPC error when the request has an ID. id comes
+// from Authorize's one reading of the body. Notifications, and the GET and
+// DELETE requests of the older protocol, carry no ID, so they get the status
+// alone.
+func writeReply(w http.ResponseWriter, id json.RawMessage, reply exchange.Reply) {
+	if reply.Challenge != "" {
+		w.Header().Set("WWW-Authenticate", reply.Challenge)
+	}
 	if len(bytes.TrimSpace(id)) == 0 || string(id) == "null" {
-		w.WriteHeader(http.StatusServiceUnavailable)
+		w.WriteHeader(reply.Status)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32603, "message": "Upstream credentials unavailable"}})
+	w.WriteHeader(reply.Status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": reply.Code, "message": reply.Message}})
 }

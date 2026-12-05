@@ -39,7 +39,7 @@ Only callers identified by a token. A caller identified by a Tyk key has no toke
 The gateway never forwards a request it has no exchanged token for, and never falls back to the caller's token, another configured credential or no credential. The exchange fails on:
 
 - a network error or timeout;
-- any reply with an HTTP status outside 200–299, whatever its `error` code. Identity providers use `invalid_request`, `invalid_grant`, `invalid_target` and other codes for similar cases, and the gateway treats them alike;
+- any reply with an HTTP status outside 200–299, whatever its `error` code;
 - a reply with a status in 200–299 that is not a JSON object, or lacks `access_token`, `issued_token_type` or `token_type`;
 - a `token_type` other than `Bearer`, including `N_A`;
 - an `expires_in` of zero or less;
@@ -50,11 +50,33 @@ The gateway never forwards a request it has no exchanged token for, and never fa
 
 The reply's members are matched by their exact names.
 
-The request is then answered with HTTP 503. A request with a JSON-RPC ID also gets the JSON-RPC error `-32603 Upstream credentials unavailable`; notifications, and the event stream and session teardown requests of protocol `2025-11-25`, carry no ID and get the status alone.
+The request is then answered according to what happened, so a caller can tell a refusal from an outage and an operator does not chase one that is not there. Rows are checked in order, and the first that matches decides:
 
-Each failure is logged with the proxy, a failure kind, the HTTP status and the identity provider's `error` code when it is one of the registered OAuth codes, such as `invalid_request` or `invalid_target`; any other value is logged as `other`. Tokens, the client secret and the provider's `error_description` are never logged, because providers may echo request details back in them. When a reply has no `error` code, as an empty `502` from an intermediary does, the status alone identifies the failure.
+| What happened | Logged kind | HTTP status | JSON-RPC error |
+|---|---|---|---|
+| The caller's own token expired before the issued token could be used, whatever else went wrong | `caller_expired` | 401, with `WWW-Authenticate: Bearer error="invalid_token"` | `-32003 The caller's token expired` |
+| No answer: a network error, `EXCHANGE_TIMEOUT` exceeded, or a reply cut off while it was read | `unavailable` | 503 | `-32603 Upstream credentials unavailable` |
+| HTTP 5xx, 429 or 408, or an `error` of `temporarily_unavailable` or `server_error` at any status outside 200–299 | `unavailable` | 503 | as above |
+| The issued token's own lifetime ran out before it could be used, because the reply was slow | `unavailable` | 503 | as above |
+| A redirect or other status from 300 to 399, HTTP 401, or an `error` of `invalid_client`, `unauthorized_client` or `unsupported_grant_type`: the provider rejects the gateway's own client, not the caller | `misconfigured` | 503 | as above |
+| Any other status from 400 to 499, whatever its `error` code, an unknown code, or none | `refused` | 403 | `-32002 The identity provider refused credentials for this caller` |
+| A reply with a status in 200–299 that cannot be used, as listed above | `invalid_reply` | 502 | `-32603 Upstream credentials unavailable` |
 
-A proxy with exchange on refuses its requests the same way, with HTTP 503 and the reason in the log, when the exchange settings are invalid, when Tyk still strips credentials on it, reads the caller's token from somewhere other than the `Authorization` header, or reaches the upstream over plain `http` (see [Turning it on for a proxy](#turning-it-on-for-a-proxy)), or when Tyk itself is configured to set the upstream's credential: Tyk upstream authentication, or an `Authorization` header added to or removed from every request through `transformRequestHeaders`. Each could replace, contradict or drop the exchanged token. Requests on proxies without exchange are unaffected, as long as Tyk strips credentials there, as it does by default.
+Notifications, and the event stream and session teardown requests of protocol `2025-11-25`, carry no ID and get the status alone. A Code Mode program's call that fails this way sees the same JSON-RPC error.
+
+Messages state what happened and never suggest a next step. When a denial hints at another route, agents often follow it to finish the denied action some other way ([From Denial to Detour, arXiv 2611.37500](https://arxiv.org/abs/2611.37500)).
+
+**Why 401 for an expired caller token.** MCP requires that "invalid or expired tokens MUST receive an HTTP 401 response" ([MCP 2026-07-28, Authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)), and signing in again fixes it. Every 401 carries a challenge ([RFC 9110 section 15.5.2](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.2)), and `invalid_token` is the one for an expired token ([RFC 6750 section 3.1](https://www.rfc-editor.org/rfc/rfc6750#section-3.1)).
+
+**Why 403, not 401, for a refusal.** The caller's token was valid at the gateway, and signing in again does not change the identity provider's policy, so a 401, which tells an MCP client to sign in again, could loop. A 403 means the request was understood and refused ([RFC 9110 section 15.5.4](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.4)), and clients do not retry it. It carries no `WWW-Authenticate: Bearer error="insufficient_scope"`, which would send MCP clients to ask for more scopes, and its code is the one the gateway uses for its other refusals.
+
+Whether the request is refused never depends on the provider's `error` code: every row refuses it. The code only decides what the caller is told, because codes differ between providers. Only codes that always concern the gateway's own client count as `misconfigured`. Codes that providers also use for a decision about one caller count as `refused`, so that clients stop retrying: Keycloak answers `invalid_scope` both for a scope the gateway's client may not request and for a user who has not given consent, and `access_denied` when the gateway's client is missing from the subject token's audience, while [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693#section-2.2.2) uses `invalid_target` when the server is "unwilling or unable" to issue a token for the target.
+
+**Known limit.** Some set-up problems therefore reach callers as `refused` (403): Keycloak's `invalid_request` when standard token exchange is not enabled for the gateway's client, its `access_denied` for a missing audience, an `invalid_scope` for a scope the client may not request, and authentik's `invalid_target` for a `resource` parameter. The log records the provider's code, so the cause is still visible. Likewise Keycloak answers `invalid_request` when the user's session has ended at the provider, which reaches the caller as 403 although signing in again would help; the code alone cannot tell this case apart.
+
+Each failure is logged with the proxy, its kind, the HTTP status and the identity provider's `error` code when it is one of the registered OAuth codes, such as `invalid_request` or `invalid_target`; any other value is logged as `other`. Tokens, the client secret and the provider's `error_description` are never logged, because providers may echo request details back in them. When a reply has no `error` code, as an empty `502` from an intermediary does, the status alone identifies the failure. A request whose own caller gives up while it waits is not forwarded, and giving up is not logged as a failure. The exchange itself goes on for any other request waiting for it, and is logged if the identity provider then fails. A failed exchange is logged once with the provider's answer, however many requests waited for it; a request that then finds its caller's token expired, or the issued token's lifetime used up, logs `caller_expired` or `unavailable` as well, with no HTTP status, as its own outcome. The logged kinds were `configuration`, `unreachable`, `rejected`, `malformed` and `expired` before this release; alerts on those names need updating.
+
+A proxy with exchange on refuses its requests with HTTP 503 and `-32603 Upstream credentials unavailable`, and the reason in the log, when the exchange settings are invalid, when Tyk still strips credentials on it, reads the caller's token from somewhere other than the `Authorization` header, or reaches the upstream over plain `http` (see [Turning it on for a proxy](#turning-it-on-for-a-proxy)), or when Tyk itself is configured to set the upstream's credential: Tyk upstream authentication, or an `Authorization` header added to or removed from every request through `transformRequestHeaders`. Each could replace, contradict or drop the exchanged token. Requests on proxies without exchange are unaffected, as long as Tyk strips credentials there, as it does by default.
 
 ## Settings
 

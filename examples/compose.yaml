@@ -103,6 +103,8 @@ services:
       - ./gateway/exchange-client-secret:/etc/exchange/client-secret:ro
       - policy-store:/opt/tyk-gateway/cedar:ro
       - pending:/opt/tyk-gateway/cedar-pending
+      # Its own report of the policy set it enforces, kept when it is recreated.
+      - audience-status:/opt/tyk-gateway/cedar-status
       - sandbox-tls:/etc/codemode:ro
     ports:
       - "127.0.0.1:${GATEWAY_AUDIENCE_PORT:-8081}:8080"
@@ -274,6 +276,7 @@ networks:
 volumes:
   policy-store:
   pending:
+  audience-status:
   issuer-key:
   sandbox-socket:
   sandbox-tls:

@@ -218,7 +218,9 @@ func (r *runner) serverChecksTokens(proxy string, proxies []string) {
 			r.fail(what, observeErr.Error())
 		case status != a.status:
 			r.fail(what, fmt.Sprintf("answered %d", status))
-		case status == http.StatusUnauthorized && !strings.HasPrefix(challenge, "Bearer "):
+		// An authentication scheme's name is case-insensitive (RFC 9110
+		// section 11.1).
+		case status == http.StatusUnauthorized && !(len(challenge) > 7 && strings.EqualFold(challenge[:7], "Bearer ")):
 			r.fail(what, fmt.Sprintf("a 401 must carry a Bearer challenge, not %q", challenge))
 		case after.Refused-before.Refused != refused:
 			r.fail(what, fmt.Sprintf("the server counted %d refused tokens", after.Refused-before.Refused))

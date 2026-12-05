@@ -107,7 +107,7 @@ The gateway forwards the issued token unchanged without reading it. Token exchan
 - the `typ` header, which must be `at+jwt` so a sign-in ID token cannot be used as an access token ([RFC 9068 section 4](https://www.rfc-editor.org/rfc/rfc9068#section-4));
 - `act`, which must name the gateway's client at this issuer.
 
-A rejected token returns HTTP 401 with a `Bearer` challenge, as MCP requires. If your identity provider cannot add `act`, check the RFC 9068 `client_id` claim instead, which identifies the client that requested the token; see the [token exchange guide](../gateway/token-exchange.md#the-provider-does-not-add-act) for what that check does and does not show.
+A rejected token returns HTTP 401 with a `Bearer` challenge, as MCP requires. If your identity provider cannot add `act`, you can check the RFC 9068 `client_id` claim instead. It names the client that requested the token. This check is weaker: `client_id` shows that the gateway obtained the token, not that the user allowed the gateway to act for them. The example issuer sets `client_id` to the gateway even for `contractor`, whose token has no `may_act`, so a server checking only `client_id` would accept `contractor`'s token. See the [token exchange guide](../gateway/token-exchange.md#the-provider-does-not-add-act) for what each check does and does not show.
 
 `act` shows who obtained a token, not the route a request took. Anyone holding an issued token can call the server directly until it expires, so a real server should also accept connections only from the gateway. The example servers do not publish OAuth discovery data because only the gateway calls them; a server that MCP clients sign in to directly requires it.
 

@@ -43,6 +43,13 @@ const (
 // the issuer refuses.
 const wrongSecretGateway = "http://gateway-wrong-secret:8080/mcp3/"
 
+// The exchange proxies on the gateway that names each upstream with
+// audience, which has Code Mode off.
+const (
+	audienceExchangeGateway       = "http://gateway-audience:8080/mcp3/"
+	audienceSecondExchangeGateway = "http://gateway-audience:8080/mcp5/"
+)
+
 // noModeGateway is the exchange proxy on a gateway that names no target
 // parameter, so it must refuse every request it would forward.
 const noModeGateway = "http://gateway-no-mode:8080/mcp3/"
@@ -51,7 +58,7 @@ const noModeGateway = "http://gateway-no-mode:8080/mcp3/"
 // in resource mode, which the issued token's aud then carries.
 func resourceOf(proxy string) string { return "https://upstream.test/" + proxy }
 
-// audienceOf is the audience name the peer gateway, in audience mode, names a
+// audienceOf is the audience name gateway-audience, in audience mode, names a
 // test proxy's upstream by, which the issued token's aud then carries
 // (tests/issuer-deck.json).
 func audienceOf(proxy string) string { return proxy + "-api" }
@@ -457,19 +464,25 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 		})
 	}
 
-	// Exchange works the same on the peer, which has Code Mode off and names
-	// each upstream with audience: the issuer issues for the audience name,
-	// which the token's aud then carries, and the peer never names the
-	// resource URI.
+	// Exchange works the same on the peer, which has Code Mode off.
 	peerToken := callerToken(allowedSubject, "exchange-peer")
-	peerFirst, peerSecond := audienceOf("governed3"), audienceOf("governed5")
 	peerBefore := exchangeCounts()
-	teardown("the peer's governed3", peerFirst, session("the peer's governed3", peerExchangeGateway, peerFirst, peerToken), peerToken)
-	teardown("the peer's governed5", peerSecond, session("the peer's governed5", peerSecondExchangeGateway, peerSecond, peerToken), peerToken)
-	peerAfter := exchangeCounts()
-	check(peerAfter[peerFirst]-peerBefore[peerFirst] == 1 && peerAfter[peerSecond]-peerBefore[peerSecond] == 1 &&
-		peerAfter[first] == peerBefore[first] && peerAfter[second] == peerBefore[second],
-		"%s: the peer's exchanges for one caller went %v -> %v", version, peerBefore, peerAfter)
+	teardown("the peer's governed3", first, session("the peer's governed3", peerExchangeGateway, first, peerToken), peerToken)
+	teardown("the peer's governed5", second, session("the peer's governed5", peerSecondExchangeGateway, second, peerToken), peerToken)
+	check(exchangeCounts()[first]-peerBefore[first] == 1, "%s: the peer made %d exchanges for one caller", version, exchangeCounts()[first]-peerBefore[first])
+
+	// A gateway that names each upstream with audience gets tokens issued for
+	// the audience name, which the token's aud then carries, and never names
+	// the resource URI.
+	audienceToken := callerToken(allowedSubject, "exchange-audience")
+	byName, secondByName := audienceOf("governed3"), audienceOf("governed5")
+	audienceBefore := exchangeCounts()
+	teardown("governed3 by audience", byName, session("governed3 by audience", audienceExchangeGateway, byName, audienceToken), audienceToken)
+	teardown("governed5 by audience", secondByName, session("governed5 by audience", audienceSecondExchangeGateway, secondByName, audienceToken), audienceToken)
+	audienceAfter := exchangeCounts()
+	check(audienceAfter[byName]-audienceBefore[byName] == 1 && audienceAfter[secondByName]-audienceBefore[secondByName] == 1 &&
+		audienceAfter[first] == audienceBefore[first] && audienceAfter[second] == audienceBefore[second],
+		"%s: exchanges by audience for one caller went %v -> %v", version, audienceBefore, audienceAfter)
 
 	// A gateway that names no target parameter refuses its exchange proxies'
 	// requests without asking the issuer, and forwards nothing. Exchange is

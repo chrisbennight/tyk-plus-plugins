@@ -14,8 +14,8 @@ services:
         MCP_TOKEN_AUDIENCE: governed-mcp
         CEDAR_ROLES_CLAIM: app_roles
         # Token exchange at the example issuer, on every gateway, so it is
-        # also tested on the peer, which has Code Mode off and names each
-        # upstream with audience rather than resource. governed3 and
+        # also tested on the peer, which has Code Mode off, and in audience
+        # mode on gateway-audience. governed3 and
         # governed5 each name their own upstream audience; the issuer answers
         # governed6 too slowly, does not list governed7's resource, and hands
         # back the caller's own token for governed8 (tests/issuer-deck.json).
@@ -62,11 +62,6 @@ services:
       <<: *test-gateway-environment
       # Its own name for the declarations it shares.
       CEDAR_GATEWAY_ID: gateway-peer
-      # The peer names each upstream by its audience name at the issuer, so
-      # the issued token's aud is that name rather than the resource URI.
-      EXCHANGE_TARGET_PARAMETER: audience
-      EXCHANGE_AUDIENCES: >-
-        governed3=governed3-api,governed5=governed5-api,governed6=governed6-api,governed7=governed7-api,governed8=governed8-api
     ports: !reset []
     volumes: !override
       - policy:/opt/tyk-gateway/cedar:ro
@@ -80,13 +75,26 @@ services:
     environment:
       CEDAR_GATEWAY_ID: gateway-wrong-secret
       EXCHANGE_CLIENT_SECRET: not-the-secret
-      EXCHANGE_TARGET_PARAMETER: resource
-      EXCHANGE_AUDIENCES: ""
     volumes: !override
       - policy:/opt/tyk-gateway/cedar:ro
       - wrong-secret-status:/opt/tyk-gateway/cedar-status
       - pending:/opt/tyk-gateway/cedar-pending
-  # A fourth gateway with token exchange configured but no target parameter
+  # A gateway that names each upstream by its audience name at the issuer,
+  # so the issued token's aud is that name rather than the resource URI. It
+  # has Code Mode off, like the peer.
+  gateway-audience:
+    extends:
+      service: gateway-peer
+    environment:
+      CEDAR_GATEWAY_ID: gateway-audience
+      EXCHANGE_TARGET_PARAMETER: audience
+      EXCHANGE_AUDIENCES: >-
+        governed3=governed3-api,governed5=governed5-api,governed6=governed6-api,governed7=governed7-api,governed8=governed8-api
+    volumes: !override
+      - policy:/opt/tyk-gateway/cedar:ro
+      - audience-status:/opt/tyk-gateway/cedar-status
+      - pending:/opt/tyk-gateway/cedar-pending
+  # A gateway with token exchange configured but no target parameter
   # chosen, so the tests can check that its exchange proxies refuse their
   # requests rather than guess one. It has Code Mode off, like the peer.
   gateway-no-mode:
@@ -110,7 +118,7 @@ services:
       UPSTREAM_SESSIONS: ${UPSTREAM_SESSIONS:-}
       # The upstream checks each token against the issuer's published keys,
       # and accepts only tokens issued for the two exchange proxies, by
-      # resource URI or by the audience name the peer gateway uses.
+      # resource URI or by the audience name gateway-audience uses.
       UPSTREAM_ISSUER_URL: http://issuer:8000
       UPSTREAM_TOKEN_ISSUER: https://issuer.test
       UPSTREAM_TOKEN_AUDIENCES: https://upstream.test/governed3,https://upstream.test/governed5,governed3-api,governed5-api
@@ -195,6 +203,8 @@ services:
         condition: service_healthy
       gateway-no-mode:
         condition: service_healthy
+      gateway-audience:
+        condition: service_healthy
       admin:
         condition: service_healthy
 volumes:
@@ -205,4 +215,5 @@ volumes:
   peer-status:
   wrong-secret-status:
   no-mode-status:
+  audience-status:
   pending:

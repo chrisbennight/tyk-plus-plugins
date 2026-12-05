@@ -265,16 +265,17 @@ func (s *Settings) parseAudiences(value string) error {
 			problems = append(problems, fmt.Sprintf("entry %d is not proxy-id=audience", i+1))
 			continue
 		}
+		// Entries are named by position: only proxies listed in
+		// EXCHANGE_PROXIES are named, as other text here could be a
+		// credential pasted into the wrong setting.
 		if seen[id] {
-			problems = append(problems, fmt.Sprintf("proxy %q is listed twice", id))
+			problems = append(problems, fmt.Sprintf("entry %d repeats an earlier entry's proxy", i+1))
 			continue
 		}
 		seen[id] = true
 		t, listed := s.Proxies[id]
 		switch {
 		case !listed:
-			// Named by position, as text not in EXCHANGE_PROXIES could be a
-			// credential pasted into the wrong setting.
 			problems = append(problems, fmt.Sprintf("entry %d names a proxy that is not in EXCHANGE_PROXIES", i+1))
 		case audience == "" || strings.ContainsFunc(entry, unicode.IsControl):
 			problems = append(problems, fmt.Sprintf("proxy %q: the audience is empty or holds a control character", id))

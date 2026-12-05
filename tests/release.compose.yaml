@@ -16,6 +16,10 @@ services:
     build:
       additional_contexts:
         gateway: docker-image://${GATEWAY_IMAGE:?set GATEWAY_IMAGE}
+  gateway-audience:
+    build:
+      additional_contexts:
+        gateway: docker-image://${GATEWAY_IMAGE:?set GATEWAY_IMAGE}
   gateway-no-mode:
     build:
       additional_contexts:

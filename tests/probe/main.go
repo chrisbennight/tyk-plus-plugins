@@ -48,7 +48,7 @@ func main() {
 // gateway must be ready too.
 func waitForGateway() {
 	for range 60 {
-		if healthy("gateway") && healthy("gateway-peer") && healthy("gateway-wrong-secret") && healthy("gateway-no-mode") && apiLoaded(noModeGateway) && apiLoaded(gateway) && apiLoaded(secondGateway) && apiLoaded(exchangeGateway) && apiLoaded(unlistedGateway) && apiLoaded(peerExchangeGateway) && apiLoaded(peerSecondExchangeGateway) && apiLoaded(secondExchangeGateway) && apiLoaded(slowExchangeGateway) && apiLoaded(unknownTargetGateway) && apiLoaded(handedBackGateway) && apiLoaded(wrongSecretGateway) && apiLoaded(peerGateway) && upstreamUp() {
+		if healthy("gateway") && healthy("gateway-peer") && healthy("gateway-wrong-secret") && healthy("gateway-no-mode") && apiLoaded(noModeGateway) && healthy("gateway-audience") && apiLoaded(audienceExchangeGateway) && apiLoaded(audienceSecondExchangeGateway) && apiLoaded(gateway) && apiLoaded(secondGateway) && apiLoaded(exchangeGateway) && apiLoaded(unlistedGateway) && apiLoaded(peerExchangeGateway) && apiLoaded(peerSecondExchangeGateway) && apiLoaded(secondExchangeGateway) && apiLoaded(slowExchangeGateway) && apiLoaded(unknownTargetGateway) && apiLoaded(handedBackGateway) && apiLoaded(wrongSecretGateway) && apiLoaded(peerGateway) && upstreamUp() {
 			return
 		}
 		time.Sleep(time.Second)

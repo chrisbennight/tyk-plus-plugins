@@ -147,16 +147,24 @@ func (r *runner) serverChecksTokens(proxy string, proxies []string) {
 					return "", err
 				}
 				return r.exchangeAt(strings.TrimPrefix(cred["Authorization"], "Bearer "), proxy, x.Actor)
-			}, http.StatusUnauthorized},
-			attempt{fmt.Sprintf("a token issued for %s's server for %s, naming %s as the actor", proxy, person, x.OtherActor),
-				func() (string, error) {
-					cred, err := r.creds.of(person)
-					if err != nil {
-						return "", err
-					}
-					return r.exchangeAt(strings.TrimPrefix(cred["Authorization"], "Bearer "), proxy, x.OtherActor)
-				}, http.StatusUnauthorized})
+			}, http.StatusUnauthorized})
 	}
+	// Issued for it, but naming another client as the actor: the runner signs
+	// a subject token whose may_act names that client, and exchanges it as
+	// that client.
+	attempts = append(attempts, attempt{fmt.Sprintf("a token issued for %s's server naming %s as the actor", proxy, x.OtherActor),
+		func() (string, error) {
+			id, err := r.e.identity(x.Caller)
+			if err != nil {
+				return "", err
+			}
+			subject, err := signed(map[string]any{"iss": r.e.deck.Issuer, "aud": r.e.deck.Audience, "sub": id.Subject,
+				"may_act": map[string]any{"sub": x.OtherActor}, "exp": time.Now().Add(time.Hour).Unix()}, false)
+			if err != nil {
+				return "", err
+			}
+			return r.exchangeAt(strings.TrimPrefix(subject["Authorization"], "Bearer "), proxy, x.OtherActor)
+		}, http.StatusUnauthorized})
 	// Right in every claim, but a plain JWT rather than a JWT access token,
 	// as a sign-in ID token would be.
 	attempts = append(attempts, attempt{fmt.Sprintf("a token right in every claim for %s's server, but signed as a plain JWT rather than at+jwt", proxy),

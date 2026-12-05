@@ -92,7 +92,7 @@ Because how a gateway names servers is a single gateway-wide setting, demonstrat
 
 ### Naming the gateway
 
-The issued token sets the caller as its subject (`sub`) and names the gateway in `act` as acting for the caller, but only if the caller's token allows it. Every example person except `contractor` has `"may_act": {"sub": "gateway"}` in their token, letting the gateway's client act for them. The issuer then adds `"act": {"iss": "https://issuer.example", "sub": "gateway"}`, taking the gateway's identity from the authenticated client rather than the request. `contractor`'s `may_act` names another client, `other-exchanger`, not the gateway, so a token the gateway obtains for `contractor` has no actor; the servers reject it, and `contractor` cannot use either proxy. See the [issuer guide](issuer/README.md#token-exchange) and the [token exchange guide](../gateway/token-exchange.md#naming-the-gateway-in-the-issued-token-optional) for why `act` requires `may_act`.
+The issued token sets the caller as its subject (`sub`) and names the gateway in `act` as acting for the caller, but only if the caller's token allows it. Every example person except `contractor` has `"may_act": {"sub": "gateway"}` in their token, letting the gateway's client act for them. The issuer then adds `"act": {"iss": "https://issuer.example", "sub": "gateway"}`, taking the gateway's identity from the authenticated client rather than the request. `contractor` has no `may_act`, so a token the gateway obtains for `contractor` has no actor; the servers reject it, and `contractor` cannot use either proxy. See the [issuer guide](issuer/README.md#token-exchange) and the [token exchange guide](../gateway/token-exchange.md#naming-the-gateway-in-the-issued-token-optional) for why `act` requires `may_act`.
 
 Callers identified by a Tyk key have no token to exchange, so both proxies reject them with HTTP 403.
 
@@ -118,7 +118,7 @@ The `tokenExchange` section of `expected.json` lists the two proxies and the aud
 - every permitted call reaches the server with a token naming the caller, the server's audience, and the gateway as `act` and `client_id`, both directly and from Code Mode programs;
 - key callers are rejected with 403, and none of their requests reach the server;
 - `contractor` cannot connect because the server rejects its issued token;
-- when called directly, each server accepts a token issued for it that names the gateway, and rejects with 401 (without running any tool): the caller's own token, a token for the other server, a token for it without `act`, a token for it naming `other-exchanger` as `act`, and one with every claim right but signed as a plain JWT instead of `at+jwt`;
+- when called directly, each server accepts a token issued for it that names the gateway, and rejects with 401 (without running any tool): the caller's own token, a token for the other server, a token for it without `act`, a token for it naming another client, `other-exchanger`, as `act`, and one with every claim right but signed as a plain JWT instead of `at+jwt`;
 - `codemode.search` finds the tools of `exchanged` for token callers on the first gateway, and never for key callers.
 
 ## Drift
@@ -175,11 +175,11 @@ Approving a change makes a new policy set active, so the runner's expectations n
 | `admin` | Token | Role `admin` |
 | `finance` | Token | Group `finance`, no role |
 | `scoped` | Token | Scopes `notes:read payments:read`, as one space-separated string, and no role |
-| `contractor` | Token | Role `analyst`, with `may_act` naming another client, not the gateway, so it cannot use the proxies with token exchange on |
+| `contractor` | Token | Role `analyst`, without `may_act`, so it cannot use the proxies with token exchange on |
 | `indexer` | Key | Role `analyst` |
 | `deployer` | Key | Role `admin` |
 
-- **People** are in the issuer's deck, [`callers/people.json`](callers/people.json). See the [issuer guide](issuer/README.md). Every person except `contractor` has a `may_act` claim naming the gateway, and `contractor`'s names another client; see [Token exchange](#token-exchange).
+- **People** are in the issuer's deck, [`callers/people.json`](callers/people.json). See the [issuer guide](issuer/README.md). Every person except `contractor` has a `may_act` claim naming the gateway; see [Token exchange](#token-exchange).
 - **Services** are Tyk keys whose metadata is in [`callers/keys.json`](callers/keys.json). The runner creates the keys through Tyk's control API.
 - **Refused callers.** The runner also checks nine callers that must be refused: no credential, an expired token, a token for another audience, a token without a subject, a token signed with an unpublished key, a token whose roles claim has the wrong shape, a key without metadata, a valid key with a valid token, and an unknown key with a valid token. On every proxy, each must fail to connect in both protocol versions and be refused on the methods a client sends first, with no request reaching a server. Those methods are `initialize`, `notifications/initialized`, `server/discover`, `tools/list` and `tools/call`.
 - **Every refusal looks the same.** Every refused tool call must return the same JSON-RPC error, so a caller cannot tell a tool it may not call from one that was never approved or does not exist.
@@ -232,5 +232,5 @@ Check in each client:
 | To check | Do this |
 | --- | --- |
 | Another gateway | Configure it with an equivalent policy. Run the runner against it with `GATEWAY_URL`, and with `AUDIENCE_GATEWAY_URL` for the proxy that names its server by audience, and set `EXAMPLE_INDEXER_KEY` and `EXAMPLE_DEPLOYER_KEY` to credentials your gateway accepts for those callers, and `EXAMPLE_KEY_WITHOUT_METADATA_KEY` to a key it recognizes that carries no identity. `expected.json` states every outcome without naming Cedar. |
-| Another MCP server | Replace a mock server's service in `compose.yaml` and point that proxy's API definition in `gateway/apps/` at it. In `policy/approved_tools.json`, set that proxy's `upstream` to the same URL and approve the new server's tools, copying each definition exactly from its `tools/list`; the gateway refuses every call while the two URLs differ, and hides any tool whose definition differs. The runner also reads each mock's `GET /requests` report to see what arrived, and switches `changing` through `POST /version`, so to use the runner, the replacement must serve the same report, and a replacement for `changing` the same versions; otherwise check it with a client. |
-| Another MCP client | Connect it to `http://127.0.0.1:8080/<server>/` with a key in `X-API-Key` or a token in `Authorization: Bearer`, and compare what it shows with `expected.json`. |
+| Another MCP server | Replace a mock server's service in `compose.yaml` and point that proxy's API definition in `gateway/apps/` at it (`gateway/apps-audience/` for `exchanged-audience`). In `policy/approved_tools.json`, set that proxy's `upstream` to the same URL and approve the new server's tools, copying each definition exactly from its `tools/list`; the gateway refuses every call while the two URLs differ, and hides any tool whose definition differs. The runner also reads each mock's `GET /requests` report to see what arrived, and switches `changing` through `POST /version`, so to use the runner, the replacement must serve the same report, and a replacement for `changing` the same versions; otherwise check it with a client. |
+| Another MCP client | Connect it to `http://127.0.0.1:8080/<server>/`, or `http://127.0.0.1:8081/exchanged-audience/`, with a key in `X-API-Key` or a token in `Authorization: Bearer`, and compare what it shows with `expected.json`. |

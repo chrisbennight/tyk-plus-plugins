@@ -7,7 +7,7 @@
     "admin": {"roles": ["admin"], "may_act": {"sub": "gateway"}},
     "finance": {"groups": ["finance"], "may_act": {"sub": "gateway"}},
     "scoped": {"scope": "notes:read payments:read", "may_act": {"sub": "gateway"}},
-    "contractor": {"roles": ["analyst"], "may_act": {"sub": "other-exchanger"}}
+    "contractor": {"roles": ["analyst"]}
   },
   "clients": {
     "gateway": {"secret": "example-only-exchange-secret", "grants": ["urn:ietf:params:oauth:grant-type:token-exchange"]},

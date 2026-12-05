@@ -42,9 +42,9 @@ type tokenExchange struct {
 	// Actor is the gateway's client ID at the issuer, which each server
 	// requires as the act claim's sub.
 	Actor string `json:"actor"`
-	// OtherActor is another client at the issuer, which may act for the
-	// people in WithoutMayAct. A token it obtains names it as act, which
-	// each server must refuse.
+	// OtherActor is another client at the issuer. A token it obtains for a
+	// subject token whose may_act names it names it as act, which each
+	// server must refuse.
 	OtherActor string `json:"otherActor"`
 	// Caller is the person whose own token is checked against each server
 	// directly.

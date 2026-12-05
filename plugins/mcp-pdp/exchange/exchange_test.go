@@ -358,6 +358,8 @@ func TestFailsClosed(t *testing.T) {
 		{"server_error at 400", refusal(400, `{"error":"server_error"}`), KindUnavailable, "server_error"},
 		{"oversized error page", refusal(503, strings.Repeat("x", maxResponseBytes+1)), KindUnavailable, ""},
 		{"oversized refusal", refusal(400, `{"error":"invalid_grant","padding":"`+strings.Repeat("x", maxResponseBytes)+`"}`), KindRefused, ""},
+		{"outage reported at 200", refusal(200, `{"error":"temporarily_unavailable"}`), KindUnavailable, "temporarily_unavailable"},
+		{"other error at 200", refusal(200, `{"error":"invalid_grant"}`), KindInvalidReply, ""},
 		{"not JSON", refusal(200, `access_token=t`), KindInvalidReply, ""},
 		{"JSON array", refusal(200, `[1]`), KindInvalidReply, ""},
 		{"no access_token", refusal(200, `{"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer"}`), KindInvalidReply, ""},

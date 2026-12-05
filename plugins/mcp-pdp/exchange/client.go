@@ -308,6 +308,11 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 	// Member names are matched exactly, and a repeated member is refused, so
 	// "ACCESS_TOKEN" is not taken for access_token.
 	if jsonv2.Unmarshal(body, &reply) != nil || reply.AccessToken == nil || reply.IssuedTokenType == nil || reply.TokenType == nil {
+		// A provider that reports an outage in a successful reply is still
+		// reporting an outage.
+		if code := errorCode(body); code == "temporarily_unavailable" || code == "server_error" {
+			return "", 0, &Error{Kind: KindUnavailable, Status: res.StatusCode, Code: code}
+		}
 		return "", 0, &Error{Kind: KindInvalidReply, Status: res.StatusCode}
 	}
 	// The gateway can only send a bearer token; this also refuses N_A.

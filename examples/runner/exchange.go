@@ -194,40 +194,42 @@ func (r *runner) serverChecksTokens(proxy string, proxies []string) {
 			return strings.TrimPrefix(cred["Authorization"], "Bearer "), nil
 		}, http.StatusUnauthorized})
 	for _, a := range attempts {
-		what := fmt.Sprintf("the server behind %s answers %d to %s, sent to it directly", proxy, a.status, a.what)
 		token, err := a.token()
-		if err != nil {
-			r.fail(what, err.Error())
-			continue
-		}
-		before, err := observe(proxy)
-		if err != nil {
-			r.fail(what, err.Error())
-			continue
-		}
-		status, challenge, err := initializeDirectly(proxy, token)
-		after, observeErr := observe(proxy)
-		refused := 0
-		if status == http.StatusUnauthorized {
-			refused = 1
-		}
-		switch {
-		case err != nil:
-			r.fail(what, err.Error())
-		case observeErr != nil:
-			r.fail(what, observeErr.Error())
-		case status != a.status:
-			r.fail(what, fmt.Sprintf("answered %d", status))
-		// An authentication scheme's name is case-insensitive (RFC 9110
-		// section 11.1).
-		case status == http.StatusUnauthorized && !(len(challenge) > 7 && strings.EqualFold(challenge[:7], "Bearer ")):
-			r.fail(what, fmt.Sprintf("a 401 must carry a Bearer challenge, not %q", challenge))
-		case after.Refused-before.Refused != refused:
-			r.fail(what, fmt.Sprintf("the server counted %d refused tokens", after.Refused-before.Refused))
-		case after.Calls != before.Calls:
-			r.fail(what, fmt.Sprintf("the server ran %d tool calls", after.Calls-before.Calls))
-		default:
-			r.pass(what)
+		for _, version := range versions {
+			what := fmt.Sprintf("the server behind %s answers %d to %s, sent to it directly with a %s request", proxy, a.status, a.what, version)
+			if err != nil {
+				r.fail(what, err.Error())
+				continue
+			}
+			before, observeErr := observe(proxy)
+			if observeErr != nil {
+				r.fail(what, observeErr.Error())
+				continue
+			}
+			status, challenge, sendErr := openDirectly(proxy, token, version)
+			after, observeErr := observe(proxy)
+			refused := 0
+			if status == http.StatusUnauthorized {
+				refused = 1
+			}
+			switch {
+			case sendErr != nil:
+				r.fail(what, sendErr.Error())
+			case observeErr != nil:
+				r.fail(what, observeErr.Error())
+			case status != a.status:
+				r.fail(what, fmt.Sprintf("answered %d", status))
+			// An authentication scheme's name is case-insensitive (RFC 9110
+			// section 11.1).
+			case status == http.StatusUnauthorized && !(len(challenge) > 7 && strings.EqualFold(challenge[:7], "Bearer ")):
+				r.fail(what, fmt.Sprintf("a 401 must carry a Bearer challenge, not %q", challenge))
+			case after.Refused-before.Refused != refused:
+				r.fail(what, fmt.Sprintf("the server counted %d refused tokens", after.Refused-before.Refused))
+			case after.Calls != before.Calls:
+				r.fail(what, fmt.Sprintf("the server ran %d tool calls", after.Calls-before.Calls))
+			default:
+				r.pass(what)
+			}
 		}
 	}
 }
@@ -261,16 +263,30 @@ func (r *runner) exchangeAt(subjectToken, proxy, client string) (string, error) 
 	return issued.AccessToken, nil
 }
 
-// initializeDirectly sends an initialize request with a bearer token straight
-// to a mock server, not through the gateway, and returns the status and any
-// WWW-Authenticate challenge.
-func initializeDirectly(server, token string) (int, string, error) {
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
-		"protocolVersion": versions[0], "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "examples-runner", "version": "1"}}})
+// openDirectly sends the first request a client of a protocol version sends,
+// initialize for 2025-11-25 and server/discover for 2026-07-28, with a bearer
+// token straight to a mock server, not through the gateway. It returns the
+// status and any WWW-Authenticate challenge.
+func openDirectly(server, token, version string) (int, string, error) {
+	message := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
+		"protocolVersion": version, "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "examples-runner", "version": "1"}}}
+	if version != versions[0] {
+		message["method"] = "server/discover"
+		message["params"] = map[string]any{"_meta": map[string]any{
+			"io.modelcontextprotocol/protocolVersion":    version,
+			"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+			"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "examples-runner", "version": "1"},
+		}}
+	}
+	body, _ := json.Marshal(message)
 	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf(setting("SERVER_URL", "http://%s:8000"), server)+"/mcp", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("Authorization", "Bearer "+token)
+	if version != versions[0] {
+		req.Header.Set("MCP-Protocol-Version", version)
+		req.Header.Set("Mcp-Method", "server/discover")
+	}
 	res, err := httpClient.Do(req)
 	if err != nil {
 		return 0, "", err

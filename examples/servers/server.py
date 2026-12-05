@@ -325,7 +325,9 @@ class Observe:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope["path"].rstrip("/") == "/mcp":
-            headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
+            # Header bytes are Latin-1 (RFC 9110 section 5.5), which decodes
+            # any value, so a malformed credential still reaches the token check.
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
             if scope["method"] == "POST":
                 observed["requests"] += 1
                 observed["protocolVersion"] = headers.get("mcp-protocol-version", "")

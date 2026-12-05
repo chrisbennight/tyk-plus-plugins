@@ -136,6 +136,10 @@ func (c *Client) Exchange(ctx context.Context, proxy, subject string, subjectExp
 	if !ok || subject == "" {
 		return "", c.failed(proxy, &Error{Kind: KindMisconfigured})
 	}
+	// A request whose caller gave up gets no credential, even a cached one.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	key := sha256.Sum256([]byte(subject + "\x00" + target.Resource + "\x00" + target.Scope))
 
 	c.mu.Lock()
@@ -163,6 +167,11 @@ func (c *Client) Exchange(ctx context.Context, proxy, subject string, subjectExp
 	}
 	select {
 	case <-f.done:
+		// When the caller gave up just as the exchange finished, either case
+		// can be chosen; a request whose caller gave up gets no credential.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
 		token, expires, err := f.token, f.expires, f.err
 		if shared && err == nil && f.once {
 			// A token without a known lifetime is used for one request, so

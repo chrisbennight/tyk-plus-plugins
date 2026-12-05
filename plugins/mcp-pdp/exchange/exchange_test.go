@@ -696,6 +696,10 @@ func TestCallerGivingUpDuringAnExchange(t *testing.T) {
 		<-release
 		issued("issued-token", "60")(w, form)
 	})
+	// The issuer is always released, so a failed check cannot leave the
+	// test server waiting for its handler.
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	defer releaseOnce()
 	c := New(settings(t, e, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -710,9 +714,27 @@ func TestCallerGivingUpDuringAnExchange(t *testing.T) {
 	}
 	// The exchange finishes for whoever asks next, and the caller giving up
 	// was never logged as a failure.
-	close(release)
+	releaseOnce()
 	token, err := c.Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
 	if token != "issued-token" || err != nil || strings.Contains(logs.String(), "Token exchange failed") {
 		t.Fatalf("got %q, %v; logs %s", token, err, logs.String())
+	}
+}
+
+func TestCallerWhoGaveUpGetsNoCredential(t *testing.T) {
+	// The exchange has already finished when a caller that has given up
+	// asks: it gets no token, even from the cache.
+	e := newEndpoint(t, issued("issued-token", "60"))
+	c := New(settings(t, e, nil))
+	if _, err := c.Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, subject := range []string{callerToken, "another.caller.token"} {
+		token, err := c.Exchange(ctx, "governed", subject, time.Now().Add(time.Hour))
+		if token != "" || !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s: got %q, %v", subject, token, err)
+		}
 	}
 }

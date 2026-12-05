@@ -48,7 +48,7 @@ func (s *server) exchangeToken(w http.ResponseWriter, r *http.Request, clientID 
 		tokenError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	resource, t, ok := s.target(form)
+	aud, t, ok := s.target(form)
 	if !ok {
 		tokenError(w, http.StatusBadRequest, "invalid_target")
 		return
@@ -81,10 +81,11 @@ func (s *server) exchangeToken(w http.ResponseWriter, r *http.Request, clientID 
 		return
 	}
 	// The issued token follows the JWT access token profile (RFC 9068
-	// section 2.2). Its aud is the target's resource URI (RFC 9068 section 3),
-	// and client_id names the client that requested it (RFC 8693 section 4.3).
+	// section 2.2). Its aud is the value the request named the target by
+	// (RFC 9068 section 3), and client_id names the client that requested it
+	// (RFC 8693 section 4.3).
 	now := s.now()
-	claims := map[string]any{"iss": s.deck.Issuer, "sub": subject, "aud": resource, "client_id": clientID,
+	claims := map[string]any{"iss": s.deck.Issuer, "sub": subject, "aud": aud, "client_id": clientID,
 		"iat": now.Unix(), "exp": now.Unix() + s.deck.LifetimeSeconds, "jti": jti}
 	if scope != "" {
 		claims["scope"] = scope
@@ -108,7 +109,9 @@ func (s *server) exchangeToken(w http.ResponseWriter, r *http.Request, clientID 
 }
 
 // target returns the one target a request names, by resource URI or by
-// audience name, and the resource URI the issued token's aud carries. A
+// audience name, and the value the issued token's aud carries: the name the
+// request used, as providers that take a client ID as the audience put that
+// client ID in aud. A
 // request that names no target, more than one, or one the deck does not list
 // names none the issuer can issue for. resource and audience together name
 // two targets (RFC 8693 section 2.1.1).
@@ -121,9 +124,9 @@ func (s *server) target(form url.Values) (string, target, bool) {
 		t, ok := s.deck.Targets[resources[0]]
 		return resources[0], t, ok && validResource(resources[0])
 	}
-	for resource, t := range s.deck.Targets {
+	for _, t := range s.deck.Targets {
 		if t.Audience != "" && t.Audience == audiences[0] {
-			return resource, t, true
+			return t.Audience, t, true
 		}
 	}
 	return "", target{}, false

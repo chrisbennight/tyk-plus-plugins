@@ -77,11 +77,12 @@ func issued(token string, expiresIn string) func(http.ResponseWriter, url.Values
 func settings(t *testing.T, e *endpoint, extra map[string]string) *Settings {
 	t.Helper()
 	env := map[string]string{
-		"EXCHANGE_TOKEN_URL":     e.server.URL + "/token",
-		"EXCHANGE_TLS_CA":        e.caFile,
-		"EXCHANGE_CLIENT_ID":     "gateway client",
-		"EXCHANGE_CLIENT_SECRET": secret,
-		"EXCHANGE_PROXIES":       "governed=https://mcp.example.com/mcp tools:read tools:write,other=https://other.example.com/mcp",
+		"EXCHANGE_TOKEN_URL":        e.server.URL + "/token",
+		"EXCHANGE_TLS_CA":           e.caFile,
+		"EXCHANGE_CLIENT_ID":        "gateway client",
+		"EXCHANGE_CLIENT_SECRET":    secret,
+		"EXCHANGE_PROXIES":          "governed=https://mcp.example.com/mcp tools:read tools:write,other=https://other.example.com/mcp",
+		"EXCHANGE_TARGET_PARAMETER": ParameterResource,
 	}
 	for k, v := range extra {
 		env[k] = v
@@ -439,10 +440,11 @@ func TestLoad(t *testing.T) {
 	emptyCA := filepath.Join(t.TempDir(), "empty.pem")
 	os.WriteFile(emptyCA, []byte("not a certificate"), 0o600)
 	base := map[string]string{
-		"EXCHANGE_TOKEN_URL":     "https://idp.example.com/token",
-		"EXCHANGE_CLIENT_ID":     "gateway",
-		"EXCHANGE_CLIENT_SECRET": "from-env",
-		"EXCHANGE_PROXIES":       "governed=https://mcp.example.com/mcp",
+		"EXCHANGE_TOKEN_URL":        "https://idp.example.com/token",
+		"EXCHANGE_CLIENT_ID":        "gateway",
+		"EXCHANGE_CLIENT_SECRET":    "from-env",
+		"EXCHANGE_PROXIES":          "governed=https://mcp.example.com/mcp",
+		"EXCHANGE_TARGET_PARAMETER": ParameterResource,
 	}
 	load := func(changes map[string]string) (*Settings, error) {
 		env := map[string]string{}
@@ -458,7 +460,7 @@ func TestLoad(t *testing.T) {
 		t.Fatalf("unconfigured: %v, %v", s, err)
 	}
 	s, err := load(map[string]string{"EXCHANGE_CLIENT_SECRET_FILE": secretFile})
-	if err != nil || s.ClientSecret != "from-file" || s.Timeout != DefaultTimeout || s.CacheEntries != DefaultCacheEntries || s.ExpiryMargin != DefaultExpiryMargin {
+	if err != nil || s.Parameter != ParameterResource || s.ClientSecret != "from-file" || s.Timeout != DefaultTimeout || s.CacheEntries != DefaultCacheEntries || s.ExpiryMargin != DefaultExpiryMargin {
 		t.Fatalf("got %+v, %v", s, err)
 	}
 	if !s.On("governed") || s.On("other") {
@@ -468,23 +470,39 @@ func TestLoad(t *testing.T) {
 		t.Fatalf("an allowed http endpoint was refused: %v", err)
 	}
 	for name, changes := range map[string]map[string]string{
-		"http without the flag":       {"EXCHANGE_TOKEN_URL": "http://idp.example.com/token"},
-		"relative token URL":          {"EXCHANGE_TOKEN_URL": "/token"},
-		"no client ID":                {"EXCHANGE_CLIENT_ID": ""},
-		"no secret":                   {"EXCHANGE_CLIENT_SECRET": ""},
-		"unreadable secret file":      {"EXCHANGE_CLIENT_SECRET_FILE": filepath.Join(t.TempDir(), "missing")},
-		"relative resource":           {"EXCHANGE_PROXIES": "governed=/mcp"},
-		"resource with fragment":      {"EXCHANGE_PROXIES": "governed=https://mcp.example.com/mcp#x"},
-		"no resource":                 {"EXCHANGE_PROXIES": "governed="},
-		"resource with credentials":   {"EXCHANGE_PROXIES": "governed=https://user:from-env@mcp.example.com/mcp"},
-		"unreadable credential entry": {"EXCHANGE_PROXIES": "governed https://user:from-env@mcp.example.com/mcp"},
-		"repeated proxy":              {"EXCHANGE_PROXIES": "governed=https://a.example/mcp,governed=https://b.example/mcp"},
-		"no proxies":                  {"EXCHANGE_PROXIES": ""},
-		"bad timeout":                 {"EXCHANGE_TIMEOUT": "15"},
-		"zero margin":                 {"EXCHANGE_EXPIRY_MARGIN": "0s"},
-		"bad cache size":              {"EXCHANGE_CACHE_MAX_ENTRIES": "-1"},
-		"unreadable CA":               {"EXCHANGE_TLS_CA": filepath.Join(t.TempDir(), "missing.pem")},
-		"CA without certs":            {"EXCHANGE_TLS_CA": emptyCA},
+		"http without the flag":        {"EXCHANGE_TOKEN_URL": "http://idp.example.com/token"},
+		"relative token URL":           {"EXCHANGE_TOKEN_URL": "/token"},
+		"no client ID":                 {"EXCHANGE_CLIENT_ID": ""},
+		"no secret":                    {"EXCHANGE_CLIENT_SECRET": ""},
+		"unreadable secret file":       {"EXCHANGE_CLIENT_SECRET_FILE": filepath.Join(t.TempDir(), "missing")},
+		"relative resource":            {"EXCHANGE_PROXIES": "governed=/mcp"},
+		"resource with fragment":       {"EXCHANGE_PROXIES": "governed=https://mcp.example.com/mcp#x"},
+		"no resource":                  {"EXCHANGE_PROXIES": "governed="},
+		"resource with credentials":    {"EXCHANGE_PROXIES": "governed=https://user:from-env@mcp.example.com/mcp"},
+		"unreadable credential entry":  {"EXCHANGE_PROXIES": "governed https://user:from-env@mcp.example.com/mcp"},
+		"repeated proxy":               {"EXCHANGE_PROXIES": "governed=https://a.example/mcp,governed=https://b.example/mcp"},
+		"no proxies":                   {"EXCHANGE_PROXIES": ""},
+		"bad timeout":                  {"EXCHANGE_TIMEOUT": "15"},
+		"zero margin":                  {"EXCHANGE_EXPIRY_MARGIN": "0s"},
+		"bad cache size":               {"EXCHANGE_CACHE_MAX_ENTRIES": "-1"},
+		"unreadable CA":                {"EXCHANGE_TLS_CA": filepath.Join(t.TempDir(), "missing.pem")},
+		"CA without certs":             {"EXCHANGE_TLS_CA": emptyCA},
+		"no target parameter":          {"EXCHANGE_TARGET_PARAMETER": ""},
+		"unknown target parameter":     {"EXCHANGE_TARGET_PARAMETER": "both"},
+		"credential as parameter":      {"EXCHANGE_TARGET_PARAMETER": "from-env"},
+		"credential as proxy":          {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=a,from-env=b"},
+		"repeated credential as proxy": {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=a,from-env=b,from-env=c"},
+		"audiences in resource mode":   {"EXCHANGE_AUDIENCES": "governed=governed-api"},
+		"blank audiences, resource":    {"EXCHANGE_AUDIENCES": " "},
+		"tab before audience":          {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=\ta"},
+		"newline after audience":       {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=a\n"},
+		"audience mode, no audiences":  {"EXCHANGE_TARGET_PARAMETER": ParameterAudience},
+		"empty audience":               {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed="},
+		"audience with control":        {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=a\tb"},
+		"repeated audience":            {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=a,governed=b"},
+		"audience for unlisted proxy":  {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=a,other=b"},
+		"unreadable audience entry":    {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed a"},
+		"credential in audience":       {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=from-env\x00"},
 	} {
 		if _, err := load(changes); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -499,6 +517,65 @@ func TestLoad(t *testing.T) {
 	}
 	if s, err := load(map[string]string{"EXCHANGE_PROXIES": "governed https://mcp.example.com/mcp"}); err == nil || !s.On("anything") {
 		t.Fatal("an unreadable entry must turn exchange on for every proxy")
+	}
+	// A proxy without an audience in audience mode also stays on.
+	if s, err := load(map[string]string{"EXCHANGE_TARGET_PARAMETER": ParameterAudience}); err == nil || !s.On("governed") {
+		t.Fatal("a proxy without an audience must stay on")
+	}
+	s, err = load(map[string]string{"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": " governed = https://mcp.example.com/mcp "})
+	if err != nil || s.Parameter != ParameterAudience || s.Proxies["governed"].Audience != "https://mcp.example.com/mcp" {
+		t.Fatalf("audience mode: %+v, %v", s, err)
+	}
+}
+
+func TestAudienceRequestShape(t *testing.T) {
+	e := newEndpoint(t, issued("issued-token", "300"))
+	c := New(settings(t, e, map[string]string{
+		"EXCHANGE_TARGET_PARAMETER": ParameterAudience,
+		"EXCHANGE_AUDIENCES":        "governed=governed-api,other=https://other.example.com/mcp",
+	}))
+	for _, proxy := range []string{"governed", "other"} {
+		if _, err := c.Exchange(context.Background(), proxy, callerToken, time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []url.Values{
+		{"grant_type": {grantType}, "subject_token": {callerToken}, "subject_token_type": {accessTokenType},
+			"audience": {"governed-api"}, "scope": {"tools:read tools:write"}},
+		{"grant_type": {grantType}, "subject_token": {callerToken}, "subject_token_type": {accessTokenType},
+			"audience": {"https://other.example.com/mcp"}},
+	}
+	if len(e.forms) != len(want) {
+		t.Fatalf("%d requests, want %d", len(e.forms), len(want))
+	}
+	for i, form := range e.forms {
+		if form.Has("resource") {
+			t.Errorf("request %d sent resource", i)
+		}
+		if form.Encode() != want[i].Encode() {
+			t.Errorf("request %d: got %v, want %v", i, form, want[i])
+		}
+	}
+}
+
+func TestCacheKeySeparatesTargets(t *testing.T) {
+	base := Target{Resource: "https://mcp.example.com/mcp", Audience: "governed-api", Scope: "read"}
+	key := cacheKey(ParameterAudience, base, callerToken)
+	if cacheKey(ParameterAudience, base, callerToken) != key {
+		t.Fatal("the same request has two keys")
+	}
+	for name, other := range map[string][32]byte{
+		"another mode":     cacheKey(ParameterResource, base, callerToken),
+		"another audience": cacheKey(ParameterAudience, Target{Resource: base.Resource, Audience: "other-api", Scope: base.Scope}, callerToken),
+		"another resource": cacheKey(ParameterAudience, Target{Resource: "https://other.example.com/mcp", Audience: base.Audience, Scope: base.Scope}, callerToken),
+		"another scope":    cacheKey(ParameterAudience, Target{Resource: base.Resource, Audience: base.Audience, Scope: "write"}, callerToken),
+		"another caller":   cacheKey(ParameterAudience, base, callerToken+"x"),
+		// Values that would run together without length prefixes.
+		"shifted parts": cacheKey(ParameterAudience, Target{Resource: base.Resource + "governed", Audience: "-api", Scope: base.Scope}, callerToken),
+	} {
+		if other == key {
+			t.Errorf("%s shares the key", name)
+		}
 	}
 }
 
@@ -593,7 +670,7 @@ func TestUnknownErrorCodesAreNotLogged(t *testing.T) {
 
 func TestUnreadableProxyListTurnsExchangeOnEverywhere(t *testing.T) {
 	for _, proxies := range []string{"", " , ,", ","} {
-		env := map[string]string{"EXCHANGE_TOKEN_URL": "https://idp.example.com/token", "EXCHANGE_CLIENT_ID": "g", "EXCHANGE_CLIENT_SECRET": "s", "EXCHANGE_PROXIES": proxies}
+		env := map[string]string{"EXCHANGE_TOKEN_URL": "https://idp.example.com/token", "EXCHANGE_CLIENT_ID": "g", "EXCHANGE_CLIENT_SECRET": "s", "EXCHANGE_PROXIES": proxies, "EXCHANGE_TARGET_PARAMETER": ParameterResource}
 		s, err := Load(func(name string) string { return env[name] })
 		if err == nil || !s.On("governed") || !s.On("anything") {
 			t.Errorf("EXCHANGE_PROXIES %q: %v, on %v", proxies, err, s.On("governed"))
@@ -651,7 +728,7 @@ func TestPortWithoutHostIsRefused(t *testing.T) {
 		"token URL": {"EXCHANGE_TOKEN_URL": "https://:443/token", "EXCHANGE_PROXIES": "governed=https://mcp.example.com/mcp"},
 		"resource":  {"EXCHANGE_TOKEN_URL": "https://idp.example.com/token", "EXCHANGE_PROXIES": "governed=https://:8443/mcp"},
 	} {
-		env["EXCHANGE_CLIENT_ID"], env["EXCHANGE_CLIENT_SECRET"] = "g", "s"
+		env["EXCHANGE_CLIENT_ID"], env["EXCHANGE_CLIENT_SECRET"], env["EXCHANGE_TARGET_PARAMETER"] = "g", "s", ParameterResource
 		if _, err := Load(func(name string) string { return env[name] }); err == nil {
 			t.Errorf("%s with a port and no host was accepted", name)
 		}

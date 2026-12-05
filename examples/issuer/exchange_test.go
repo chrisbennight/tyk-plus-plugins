@@ -161,7 +161,7 @@ func TestExchangeIssuesAJWTAccessTokenForTheTarget(t *testing.T) {
 	}
 }
 
-func TestExchangeByAudienceNameIssuesForTheResourceURI(t *testing.T) {
+func TestExchangeByAudienceNameIssuesForThatName(t *testing.T) {
 	s, _, _ := newExchangeServer(t)
 	form := exchangeForm(personToken(t, s, "scoped"))
 	form.Del("resource")
@@ -177,7 +177,7 @@ func TestExchangeByAudienceNameIssuesForTheResourceURI(t *testing.T) {
 		t.Errorf("a request without a scope was granted %v", raw["scope"])
 	}
 	_, claims, _ := verify(t, s, resp.AccessToken)
-	if claims["aud"] != notes || claims["sub"] != "svc-7" {
+	if claims["aud"] != "notes" || claims["sub"] != "svc-7" {
 		t.Fatalf("claims %v", claims)
 	}
 	if _, ok := claims["scope"]; ok {
@@ -462,6 +462,8 @@ func TestDeckTargetsAndGrantsAreChecked(t *testing.T) {
 		"client named like the audience": `"clients":{"a":{"secret":"s","grants":["urn:ietf:params:oauth:grant-type:token-exchange"]}}`,
 		"resource fragment":              `"targets":{"https://a.example/mcp#x":{}}`,
 		"shared audience":                `"targets":{"https://a.example/mcp":{"audience":"x"},"https://b.example/mcp":{"audience":"x"}}`,
+		"audience naming another target": `"targets":{"https://a.example/mcp":{"audience":"https://b.example/mcp"},"https://b.example/mcp":{}}`,
+		"audience naming the gateway":    `"targets":{"https://a.example/mcp":{"audience":"a"}}`,
 		"two scopes in one":              `"targets":{"https://a.example/mcp":{"scopes":["a b"]}}`,
 		"empty scope":                    `"targets":{"https://a.example/mcp":{"scopes":[""]}}`,
 		"negative delay":                 `"targets":{"https://a.example/mcp":{"delayMilliseconds":-1}}`,

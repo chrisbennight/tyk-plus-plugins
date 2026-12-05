@@ -733,23 +733,33 @@ func TestConfiguredScopeSyntax(t *testing.T) {
 	}
 }
 
-func TestWiderScopeNeverLogsACredentialAsAScope(t *testing.T) {
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(previous)
-	// The issued token, the caller's token and the client secret are all
-	// short enough, and of valid scope syntax, to pass the other bounds,
-	// whether echoed alone or inside a longer value.
-	const clientSecret = "short-secret"
-	e := newEndpoint(t, scoped(`"issued-token x`+callerToken+`y `+clientSecret+` admin"`))
-	client := New(settings(t, e, map[string]string{"EXCHANGE_CLIENT_SECRET": clientSecret}))
-	_, err := client.Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
-	var failure *Error
-	if !errors.As(err, &failure) || strings.Join(failure.Unrequested, " ") != "admin" || failure.Omitted != 3 {
-		t.Fatalf("got %#v", err)
-	}
-	if out := logs.String(); strings.Contains(out, "issued-token") || strings.Contains(out, callerToken) || strings.Contains(out, clientSecret) {
-		t.Errorf("a credential was logged: %s", out)
+func TestWiderScopeNeverLogsAnEchoedCredential(t *testing.T) {
+	// The client secret holds a space and characters that form encoding
+	// changes, so an echo can split it across values or encode it.
+	const clientSecret = "short secret/+"
+	for name, scope := range map[string]string{
+		"issued token":                `"admin issued-token"`,
+		"caller's token inside":       `"admin x` + callerToken + `y"`,
+		"client secret across values": `"admin ` + clientSecret + `"`,
+		"form-encoded client secret":  `"admin ` + url.QueryEscape(clientSecret) + `"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			defer slog.SetDefault(previous)
+			e := newEndpoint(t, scoped(scope))
+			client := New(settings(t, e, map[string]string{"EXCHANGE_CLIENT_SECRET": clientSecret}))
+			_, err := client.Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
+			var failure *Error
+			if !errors.As(err, &failure) || failure.Kind != KindScopeWider || len(failure.Unrequested) != 0 || failure.Omitted == 0 {
+				t.Fatalf("got %#v", err)
+			}
+			for _, leak := range []string{"admin", "issued-token", callerToken, "secret", url.QueryEscape(clientSecret)} {
+				if strings.Contains(logs.String(), leak) {
+					t.Errorf("%q was logged: %s", leak, logs.String())
+				}
+			}
+		})
 	}
 }

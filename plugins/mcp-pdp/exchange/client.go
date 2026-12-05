@@ -66,8 +66,9 @@ type Error struct {
 	// Unrequested holds, for a scope_wider failure, the granted scope values
 	// the gateway did not request, up to maxLoggedScopes values of valid
 	// scope syntax and at most maxLoggedScopeBytes each. Omitted counts the
-	// unrequested values left out of it, including any value containing the
-	// issued token, the caller's token or the client secret.
+	// unrequested values left out of it. No value is kept when the reported
+	// scope contains the issued token, the caller's token or the client
+	// secret.
 	Unrequested []string
 	Omitted     int
 }
@@ -339,11 +340,14 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 		}
 		if unrequested := widerScope(target.Scope, granted); len(unrequested) > 0 {
 			e := &Error{Kind: KindScopeWider, Status: res.StatusCode}
+			// A faulty provider could echo a credential into the scope, whole
+			// or split across values, so when the reported scope holds any
+			// credential of this exchange, in any form it was sent, no value
+			// is logged at all.
+			echoed := holdsCredential(granted, *reply.AccessToken, subject, c.settings.ClientSecret,
+				url.QueryEscape(c.settings.ClientSecret))
 			for _, value := range unrequested {
-				// A faulty provider could echo a credential into the scope,
-				// and a short one passes the other bounds, so no value
-				// holding any credential of this exchange is logged.
-				if !holdsCredential(value, *reply.AccessToken, subject, c.settings.ClientSecret) && len(e.Unrequested) < maxLoggedScopes && len(value) <= maxLoggedScopeBytes && scopeToken.MatchString(value) {
+				if !echoed && len(e.Unrequested) < maxLoggedScopes && len(value) <= maxLoggedScopeBytes && scopeToken.MatchString(value) {
 					e.Unrequested = append(e.Unrequested, value)
 				} else {
 					e.Omitted++

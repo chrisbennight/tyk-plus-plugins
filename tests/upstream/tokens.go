@@ -209,8 +209,11 @@ func newExchangeCounter(issuerURL string) *exchangeCounter {
 			reply.AccessToken != "" && reply.AccessToken == slot.subject {
 			outcome = subjectTokenReturned
 		}
+		// Only a request that named a scope can be answered with a wider
+		// one, so a probe expecting this outcome also proves the scope was
+		// sent.
 		if slot, ok := res.Request.Context().Value(slotKey{}).(exchangeSlot); ok && res.StatusCode == http.StatusOK &&
-			widerThan(reply.Scope, slot.scope) {
+			slot.scope != "" && widerThan(reply.Scope, slot.scope) {
 			outcome = scopeWider
 		}
 		e.record(res.Request, outcome)

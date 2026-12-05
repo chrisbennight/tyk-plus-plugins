@@ -181,11 +181,13 @@ func TestListedKeyCallersLeaveOutExchangeProxies(t *testing.T) {
 
 func TestTokenExchangeNamesKnownProxiesPeopleAndClient(t *testing.T) {
 	for name, change := range map[string]func(x *tokenExchange){
-		"an unknown actor":  func(x *tokenExchange) { x.Actor = "nobody" },
-		"an unknown caller": func(x *tokenExchange) { x.Caller = "nobody" },
-		"an unknown person": func(x *tokenExchange) { x.WithoutMayAct = []string{"nobody"} },
-		"an unknown proxy":  func(x *tokenExchange) { x.Proxies["nowhere"] = exchangeProxy{Audience: "x"} },
-		"no audience":       func(x *tokenExchange) { x.Proxies["exchanged"] = exchangeProxy{} },
+		"an unknown actor":       func(x *tokenExchange) { x.Actor = "nobody" },
+		"an unknown other actor": func(x *tokenExchange) { x.OtherActor = "nobody" },
+		"the same other actor":   func(x *tokenExchange) { x.OtherActor = x.Actor },
+		"an unknown caller":      func(x *tokenExchange) { x.Caller = "nobody" },
+		"an unknown person":      func(x *tokenExchange) { x.WithoutMayAct = []string{"nobody"} },
+		"an unknown proxy":       func(x *tokenExchange) { x.Proxies["nowhere"] = exchangeProxy{Audience: "x"} },
+		"no audience":            func(x *tokenExchange) { x.Proxies["exchanged"] = exchangeProxy{} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, err := load("..")

@@ -42,6 +42,10 @@ type tokenExchange struct {
 	// Actor is the gateway's client ID at the issuer, which each server
 	// requires as the act claim's sub.
 	Actor string `json:"actor"`
+	// OtherActor is another client at the issuer, which may act for the
+	// people in WithoutMayAct. A token it obtains names it as act, which
+	// each server must refuse.
+	OtherActor string `json:"otherActor"`
 	// Caller is the person whose own token is checked against each server
 	// directly.
 	Caller string `json:"caller"`
@@ -224,8 +228,13 @@ func (e *examples) checkTokenExchange() error {
 	if x == nil {
 		return nil
 	}
-	if _, ok := e.deck.Clients[x.Actor]; !ok {
-		return fmt.Errorf("expected.json tokenExchange: the actor %q is not a client in callers/people.json", x.Actor)
+	for _, client := range []string{x.Actor, x.OtherActor} {
+		if _, ok := e.deck.Clients[client]; !ok || client == "" {
+			return fmt.Errorf("expected.json tokenExchange: the actor %q is not a client in callers/people.json", client)
+		}
+	}
+	if x.OtherActor == x.Actor {
+		return fmt.Errorf("expected.json tokenExchange: otherActor must differ from actor")
 	}
 	for _, person := range append([]string{x.Caller}, x.WithoutMayAct...) {
 		if _, ok := e.deck.People[person]; !ok {

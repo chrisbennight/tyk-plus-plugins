@@ -111,8 +111,9 @@ func (r *runner) withoutMayAct(person, proxy string) {
 // serverChecksTokens presents tokens to the server behind a proxy directly,
 // as anyone who could reach it might. It must accept a token issued for it
 // that names the gateway as the actor, and refuse with 401 the caller's own
-// token, a token issued for another exchange proxy's server, and a token
-// issued for it that names no actor. Each refused token differs from the
+// token, a token issued for another exchange proxy's server, a token issued
+// for it that names no actor or another actor, and a plain JWT with every
+// right claim. Each refused token but the caller's own differs from the
 // accepted one in one way, so each refusal shows one check working.
 func (r *runner) serverChecksTokens(proxy string, proxies []string) {
 	x := r.e.expected.TokenExchange
@@ -128,14 +129,14 @@ func (r *runner) serverChecksTokens(proxy string, proxies []string) {
 	}
 	attempts := []attempt{
 		{fmt.Sprintf("a token issued for %s's server, naming the gateway as the actor", proxy),
-			func() (string, error) { return r.exchangeAt(ownToken, proxy) }, http.StatusOK},
+			func() (string, error) { return r.exchangeAt(ownToken, proxy, x.Actor) }, http.StatusOK},
 		{fmt.Sprintf("%s's own token, issued for the gateway", x.Caller),
 			func() (string, error) { return ownToken, nil }, http.StatusUnauthorized},
 	}
 	for _, other := range proxies {
 		if other != proxy {
 			attempts = append(attempts, attempt{fmt.Sprintf("a token issued for %s's server instead", other),
-				func() (string, error) { return r.exchangeAt(ownToken, other) }, http.StatusUnauthorized})
+				func() (string, error) { return r.exchangeAt(ownToken, other, x.Actor) }, http.StatusUnauthorized})
 		}
 	}
 	for _, person := range x.WithoutMayAct {
@@ -145,9 +146,33 @@ func (r *runner) serverChecksTokens(proxy string, proxies []string) {
 				if err != nil {
 					return "", err
 				}
-				return r.exchangeAt(strings.TrimPrefix(cred["Authorization"], "Bearer "), proxy)
-			}, http.StatusUnauthorized})
+				return r.exchangeAt(strings.TrimPrefix(cred["Authorization"], "Bearer "), proxy, x.Actor)
+			}, http.StatusUnauthorized},
+			attempt{fmt.Sprintf("a token issued for %s's server for %s, naming %s as the actor", proxy, person, x.OtherActor),
+				func() (string, error) {
+					cred, err := r.creds.of(person)
+					if err != nil {
+						return "", err
+					}
+					return r.exchangeAt(strings.TrimPrefix(cred["Authorization"], "Bearer "), proxy, x.OtherActor)
+				}, http.StatusUnauthorized})
 	}
+	// Right in every claim, but a plain JWT rather than a JWT access token,
+	// as a sign-in ID token would be.
+	attempts = append(attempts, attempt{fmt.Sprintf("a token right in every claim for %s's server, but signed as a plain JWT rather than at+jwt", proxy),
+		func() (string, error) {
+			id, err := r.e.identity(x.Caller)
+			if err != nil {
+				return "", err
+			}
+			cred, err := signed(map[string]any{"iss": r.e.deck.Issuer, "sub": id.Subject, "aud": x.Proxies[proxy].Audience,
+				"client_id": x.Actor, "act": map[string]any{"iss": r.e.deck.Issuer, "sub": x.Actor},
+				"iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()}, false)
+			if err != nil {
+				return "", err
+			}
+			return strings.TrimPrefix(cred["Authorization"], "Bearer "), nil
+		}, http.StatusUnauthorized})
 	for _, a := range attempts {
 		what := fmt.Sprintf("the server behind %s answers %d to %s, sent to it directly", proxy, a.status, a.what)
 		token, err := a.token()
@@ -185,9 +210,9 @@ func (r *runner) serverChecksTokens(proxy string, proxies []string) {
 	}
 }
 
-// exchangeAt obtains a token for a proxy's server from the issuer, as the
-// gateway's client, the way the gateway serving that proxy names it.
-func (r *runner) exchangeAt(subjectToken, proxy string) (string, error) {
+// exchangeAt obtains a token for a proxy's server from the issuer, as a
+// client, the way the gateway serving that proxy names it.
+func (r *runner) exchangeAt(subjectToken, proxy, client string) (string, error) {
 	x := r.e.expected.TokenExchange
 	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "subject_token": {subjectToken},
 		"subject_token_type": {"urn:ietf:params:oauth:token-type:access_token"}}
@@ -198,7 +223,7 @@ func (r *runner) exchangeAt(subjectToken, proxy string) (string, error) {
 	}
 	req, _ := http.NewRequest(http.MethodPost, setting("ISSUER_URL", "http://issuer:8000")+"/oauth/token", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.SetBasicAuth(url.QueryEscape(x.Actor), url.QueryEscape(r.e.deck.Clients[x.Actor].Secret))
+	req.SetBasicAuth(url.QueryEscape(client), url.QueryEscape(r.e.deck.Clients[client].Secret))
 	res, err := httpClient.Do(req)
 	if err != nil {
 		return "", err
@@ -240,14 +265,25 @@ func (r *runner) codeModeSearch() {
 	if cm == nil {
 		return
 	}
-	// Search on a proxy without exchange, on the default gateway.
+	// Search on a proxy without exchange, on the default gateway, where the
+	// other proxies are.
 	var on string
 	for _, proxy := range cm.Proxies {
-		if !r.e.exchanges(proxy) && gateways[proxy] == gateways[cm.Proxies[0]] {
+		if !r.e.exchanges(proxy) {
 			on = proxy
 			break
 		}
 	}
+	if on == "" {
+		r.fail("codemode.search on a proxy without token exchange", "no proxy in codeMode.proxies is without token exchange")
+		return
+	}
+	searched := false
+	defer func() {
+		if !searched {
+			r.fail("codemode.search finds the tools of a proxy with token exchange on "+on+"'s gateway", "no such proxy shares that gateway")
+		}
+	}()
 	for _, caller := range []string{r.e.expected.TokenExchange.Caller, r.firstKeyCaller()} {
 		if caller == "" {
 			continue
@@ -261,6 +297,7 @@ func (r *runner) codeModeSearch() {
 				if gateways[proxy] != gateways[on] {
 					continue
 				}
+				searched = true
 				found := !r.e.isKey(caller)
 				what := fmt.Sprintf("codemode.search on %s %s %s's tools for %s with a %s client", on, map[bool]string{true: "finds", false: "does not find"}[found], proxy, caller, version)
 				session, err := r.session(caller, cred, version, on)

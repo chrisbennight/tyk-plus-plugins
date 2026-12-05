@@ -40,7 +40,7 @@ Code Mode programs run on a sandbox host that uses gVisor. On a machine where gV
 export SANDBOX_BACKEND=runc COMPOSE_FILE=compose.yaml:../sandbox/compose.runc.yaml
 ```
 
-The gateway and the sandbox host trust each other through certificates `sandbox-certs` makes, which last a day and are kept until then. Once they have expired, make new ones and restart both with them: `docker compose up -d --force-recreate sandbox-certs gateway sandbox`.
+The gateway and the sandbox host trust each other through certificates `sandbox-certs` makes, which last a day and are kept until then. Once they have expired, make new ones and restart both with them: `docker compose up -d --force-recreate sandbox-certs gateway gateway-audience sandbox`.
 
 The gateway listens on `127.0.0.1:8080` (`GATEWAY_PORT`), the second gateway on `127.0.0.1:8081` (`GATEWAY_AUDIENCE_PORT`), and the issuer on `127.0.0.1:8090` (`ISSUER_PORT`). Stop everything with `docker compose down -v`.
 
@@ -92,7 +92,7 @@ Because how a gateway names servers is a single gateway-wide setting, demonstrat
 
 ### Naming the gateway
 
-The issued token sets the caller as its subject (`sub`). It also names the gateway as the party acting for the caller in the `act` claim, but only when the caller's token allows it: the token of every example person except `contractor` includes `"may_act": {"sub": "gateway"}`, permitting the gateway's client to act on their behalf. The issuer then adds `"act": {"iss": "https://issuer.example", "sub": "gateway"}` to the issued token, taking the gateway's identity from the authenticated client rather than from the request. Because `contractor` has no `may_act`, its issued token has no actor and the servers reject it, so `contractor` cannot use either proxy. See the [issuer guide](issuer/README.md#token-exchange) and the [token exchange guide](../gateway/token-exchange.md#naming-the-gateway-in-the-issued-token-optional) for why `act` requires `may_act`.
+The issued token sets the caller as its subject (`sub`) and names the gateway in `act` as acting for the caller, but only if the caller's token allows it. Every example person except `contractor` has `"may_act": {"sub": "gateway"}` in their token, letting the gateway's client act for them. The issuer then adds `"act": {"iss": "https://issuer.example", "sub": "gateway"}`, taking the gateway's identity from the authenticated client rather than the request. `contractor`'s `may_act` names another client, `other-exchanger`, not the gateway, so a token the gateway obtains for `contractor` has no actor; the servers reject it, and `contractor` cannot use either proxy. See the [issuer guide](issuer/README.md#token-exchange) and the [token exchange guide](../gateway/token-exchange.md#naming-the-gateway-in-the-issued-token-optional) for why `act` requires `may_act`.
 
 Callers identified by a Tyk key have no token to exchange, so both proxies reject them with HTTP 403.
 
@@ -118,7 +118,7 @@ The `tokenExchange` section of `expected.json` lists the two proxies and the aud
 - every permitted call reaches the server with a token naming the caller, the server's audience, and the gateway as `act` and `client_id`, both directly and from Code Mode programs;
 - key callers are rejected with 403, and none of their requests reach the server;
 - `contractor` cannot connect because the server rejects its issued token;
-- when called directly, each server accepts a token issued for it that names the gateway, and rejects with 401 the caller's own token, a token issued for the other server, and a token issued for it without `act`, without running any tool;
+- when called directly, each server accepts a token issued for it that names the gateway, and rejects with 401 (without running any tool): the caller's own token, a token for the other server, a token for it without `act`, a token for it naming `other-exchanger` as `act`, and one with every claim right but signed as a plain JWT instead of `at+jwt`;
 - `codemode.search` finds the tools of `exchanged` for token callers on the first gateway, and never for key callers.
 
 ## Drift
@@ -175,11 +175,11 @@ Approving a change makes a new policy set active, so the runner's expectations n
 | `admin` | Token | Role `admin` |
 | `finance` | Token | Group `finance`, no role |
 | `scoped` | Token | Scopes `notes:read payments:read`, as one space-separated string, and no role |
-| `contractor` | Token | Role `analyst`, without `may_act`, so it cannot use the proxies with token exchange on |
+| `contractor` | Token | Role `analyst`, with `may_act` naming another client, not the gateway, so it cannot use the proxies with token exchange on |
 | `indexer` | Key | Role `analyst` |
 | `deployer` | Key | Role `admin` |
 
-- **People** are in the issuer's deck, [`callers/people.json`](callers/people.json). See the [issuer guide](issuer/README.md). Every person except `contractor` has a `may_act` claim naming the gateway; see [Token exchange](#token-exchange).
+- **People** are in the issuer's deck, [`callers/people.json`](callers/people.json). See the [issuer guide](issuer/README.md). Every person except `contractor` has a `may_act` claim naming the gateway, and `contractor`'s names another client; see [Token exchange](#token-exchange).
 - **Services** are Tyk keys whose metadata is in [`callers/keys.json`](callers/keys.json). The runner creates the keys through Tyk's control API.
 - **Refused callers.** The runner also checks nine callers that must be refused: no credential, an expired token, a token for another audience, a token without a subject, a token signed with an unpublished key, a token whose roles claim has the wrong shape, a key without metadata, a valid key with a valid token, and an unknown key with a valid token. On every proxy, each must fail to connect in both protocol versions and be refused on the methods a client sends first, with no request reaching a server. Those methods are `initialize`, `notifications/initialized`, `server/discover`, `tools/list` and `tools/call`.
 - **Every refusal looks the same.** Every refused tool call must return the same JSON-RPC error, so a caller cannot tell a tool it may not call from one that was never approved or does not exist.

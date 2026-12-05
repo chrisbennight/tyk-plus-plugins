@@ -118,6 +118,6 @@ Each refusal uses the error code the standards give, so a test can trigger it on
 | `400 invalid_scope` | a scope value the target lists in neither `scopes` nor `defaultScopes` |
 | a slow answer | a target with `delayMilliseconds` |
 | the subject token handed back | a target with `returnSubjectToken` |
-| a scope wider than requested | a target with `defaultScopes` |
+| a scope wider than requested | a `scope` that leaves out one of the target's `defaultScopes` |
 
 RFC 8693 requires `invalid_request` for a subject or actor token that is invalid or unacceptable by policy ([section 2.2.2](https://www.rfc-editor.org/rfc/rfc8693#section-2.2.2)), so this grant never answers `invalid_grant`. The issuer accepts no actor tokens, so any is unacceptable by policy.

@@ -358,8 +358,9 @@ func TestFailsClosed(t *testing.T) {
 		{"server_error at 400", refusal(400, `{"error":"server_error"}`), KindUnavailable, "server_error"},
 		{"oversized error page", refusal(503, strings.Repeat("x", maxResponseBytes+1)), KindUnavailable, ""},
 		{"oversized refusal", refusal(400, `{"error":"invalid_grant","padding":"`+strings.Repeat("x", maxResponseBytes)+`"}`), KindRefused, ""},
-		{"outage reported at 200", refusal(200, `{"error":"temporarily_unavailable"}`), KindUnavailable, "temporarily_unavailable"},
-		{"other error at 200", refusal(200, `{"error":"invalid_grant"}`), KindInvalidReply, ""},
+		// Error codes count only outside 200-299: a successful reply without
+		// a usable token is an invalid reply, whatever it says.
+		{"outage reported at 200", refusal(200, `{"error":"temporarily_unavailable"}`), KindInvalidReply, ""},
 		{"not JSON", refusal(200, `access_token=t`), KindInvalidReply, ""},
 		{"JSON array", refusal(200, `[1]`), KindInvalidReply, ""},
 		{"no access_token", refusal(200, `{"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer"}`), KindInvalidReply, ""},
@@ -684,22 +685,34 @@ func TestReplyFor(t *testing.T) {
 	}
 }
 
-func TestCallerGivingUpIsNotAProviderFailure(t *testing.T) {
+func TestCallerGivingUpDuringAnExchange(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(previous)
-	release := make(chan struct{})
+	started, release := make(chan struct{}), make(chan struct{})
 	e := newEndpoint(t, func(w http.ResponseWriter, form url.Values) {
+		close(started)
 		<-release
 		issued("issued-token", "60")(w, form)
 	})
-	defer close(release)
+	c := New(settings(t, e, nil))
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Exchange(ctx, "governed", callerToken, time.Now().Add(time.Hour))
+		done <- err
+	}()
+	<-started
 	cancel()
-	token, err := New(settings(t, e, nil)).Exchange(ctx, "governed", callerToken, time.Now().Add(time.Hour))
-	var failure *Error
-	if token != "" || !errors.Is(err, context.Canceled) || errors.As(err, &failure) || strings.Contains(logs.String(), "Token exchange failed") {
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	// The exchange finishes for whoever asks next, and the caller giving up
+	// was never logged as a failure.
+	close(release)
+	token, err := c.Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
+	if token != "issued-token" || err != nil || strings.Contains(logs.String(), "Token exchange failed") {
 		t.Fatalf("got %q, %v; logs %s", token, err, logs.String())
 	}
 }

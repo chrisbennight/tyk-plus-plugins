@@ -78,6 +78,7 @@
   "tokenExchange": {
     "actor": "gateway",
     "otherActor": "other-exchanger",
+    "keyCallerRefusal": "This proxy accepts token callers only",
     "caller": "analyst",
     "withoutMayAct": ["contractor"],
     "proxies": {

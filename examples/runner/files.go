@@ -46,6 +46,9 @@ type tokenExchange struct {
 	// subject token whose may_act names it names it as act, which each
 	// server must refuse.
 	OtherActor string `json:"otherActor"`
+	// KeyCallerRefusal is the JSON-RPC error message a key caller gets on a
+	// proxy with token exchange on, which says why it was refused.
+	KeyCallerRefusal string `json:"keyCallerRefusal"`
 	// Caller is the person whose own token is checked against each server
 	// directly.
 	Caller string `json:"caller"`
@@ -232,6 +235,9 @@ func (e *examples) checkTokenExchange() error {
 		if _, ok := e.deck.Clients[client]; !ok || client == "" {
 			return fmt.Errorf("expected.json tokenExchange: the actor %q is not a client in callers/people.json", client)
 		}
+	}
+	if x.KeyCallerRefusal == "" {
+		return fmt.Errorf("expected.json tokenExchange: keyCallerRefusal needs the message a key caller is refused with")
 	}
 	if x.OtherActor == x.Actor {
 		return fmt.Errorf("expected.json tokenExchange: otherActor must differ from actor")

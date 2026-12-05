@@ -187,6 +187,7 @@ func TestTokenExchangeNamesKnownProxiesPeopleAndClient(t *testing.T) {
 		"an unknown caller":      func(x *tokenExchange) { x.Caller = "nobody" },
 		"an unknown person":      func(x *tokenExchange) { x.WithoutMayAct = []string{"nobody"} },
 		"an unknown proxy":       func(x *tokenExchange) { x.Proxies["nowhere"] = exchangeProxy{Audience: "x"} },
+		"no key caller refusal":  func(x *tokenExchange) { x.KeyCallerRefusal = "" },
 		"no audience":            func(x *tokenExchange) { x.Proxies["exchanged"] = exchangeProxy{} },
 	} {
 		t.Run(name, func(t *testing.T) {

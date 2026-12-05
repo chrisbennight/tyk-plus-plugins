@@ -433,11 +433,10 @@ func tokenClaims(token string) (map[string]any, error) {
 }
 
 // keyCallerRefusal checks that a key caller's request on a proxy with token
-// exchange on is refused by the plug-in because the caller has no token, not
-// for some other reason: the reply is the plug-in's JSON-RPC error saying the
-// proxy accepts token callers only.
+// exchange on is refused because the caller has no token, not for some other
+// reason: the reply is the JSON-RPC error expected.json names for it.
 func (r *runner) keyCallerRefusal(name string, cred credential, proxy string) {
-	const message = "This proxy accepts token callers only"
+	message := r.e.expected.TokenExchange.KeyCallerRefusal
 	what := fmt.Sprintf("%s (a key caller) is told %q on %s", name, message, proxy)
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
 		"protocolVersion": versions[0], "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "examples-runner", "version": "1"}}})

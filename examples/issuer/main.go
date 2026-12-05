@@ -185,8 +185,7 @@ func (c client) allows(grant string) bool {
 
 // target is a service the token-exchange grant can issue tokens for. A
 // request names it by its resource URI, which is the target's key in the deck,
-// or by its audience name. Either way the issued token's aud is the resource
-// URI.
+// or by its audience name, and the issued token's aud is the value it used.
 type target struct {
 	Audience string `json:"audience"`
 	// Scopes are the scope values a token for this target may carry.
@@ -323,6 +322,12 @@ func loadDeck(path string) (*deck, error) {
 		if t.Audience != "" {
 			if other, taken := audiences[t.Audience]; taken {
 				return nil, fmt.Errorf("targets %q and %q: audience %q names both", other, resource, t.Audience)
+			}
+			// An issued token's aud is the audience name, so the name must not
+			// pass for another recipient: another target's resource URI, or
+			// the deck's audience, which is the gateway's.
+			if _, isTarget := d.Targets[t.Audience]; (isTarget && t.Audience != resource) || t.Audience == d.Audience {
+				return nil, fmt.Errorf("target %q: audience %q names another recipient", resource, t.Audience)
 			}
 			audiences[t.Audience] = resource
 		}

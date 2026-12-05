@@ -18,10 +18,10 @@
     }
   },
   "targets": {
-    "https://upstream.test/governed3": {"subjects": ["alice", "bob"]},
-    "https://upstream.test/governed5": {},
-    "https://upstream.test/governed6": {"delayMilliseconds": 5000},
-    "https://upstream.test/governed8": {"returnSubjectToken": true},
-    "https://upstream.test/governed9": {"scopes": ["tools:read"], "defaultScopes": ["profile"]}
+    "https://upstream.test/governed3": {"audience": "governed3-api", "subjects": ["alice", "bob"]},
+    "https://upstream.test/governed5": {"audience": "governed5-api"},
+    "https://upstream.test/governed6": {"audience": "governed6-api", "delayMilliseconds": 5000},
+    "https://upstream.test/governed8": {"audience": "governed8-api", "returnSubjectToken": true},
+    "https://upstream.test/governed9": {"audience": "governed9-api", "scopes": ["tools:read"], "defaultScopes": ["profile"]}
   }
 }

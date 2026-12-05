@@ -44,9 +44,25 @@ const (
 // the issuer refuses.
 const wrongSecretGateway = "http://gateway-wrong-secret:8080/mcp3/"
 
-// resourceOf is the upstream resource URI a test proxy names in its exchanges,
-// which the issued token's aud carries.
+// The exchange proxies on the gateway that names each upstream with
+// audience, which has Code Mode off.
+const (
+	audienceExchangeGateway       = "http://gateway-audience:8080/mcp3/"
+	audienceSecondExchangeGateway = "http://gateway-audience:8080/mcp5/"
+)
+
+// noModeGateway is the exchange proxy on a gateway that names no target
+// parameter, so it must refuse every request it would forward.
+const noModeGateway = "http://gateway-no-mode:8080/mcp3/"
+
+// resourceOf is the upstream resource URI a test proxy names in its exchanges
+// in resource mode, which the issued token's aud then carries.
 func resourceOf(proxy string) string { return "https://upstream.test/" + proxy }
+
+// audienceOf is the audience name gateway-audience, in audience mode, names a
+// test proxy's upstream by, which the issued token's aud then carries
+// (tests/issuer-deck.json).
+func audienceOf(proxy string) string { return proxy + "-api" }
 
 // The subjects the issuer issues governed3's tokens for, and one it refuses.
 const (
@@ -457,6 +473,39 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 	teardown("the peer's governed3", first, session("the peer's governed3", peerExchangeGateway, first, peerToken), peerToken)
 	teardown("the peer's governed5", second, session("the peer's governed5", peerSecondExchangeGateway, second, peerToken), peerToken)
 	check(exchangeCounts()[first]-peerBefore[first] == 1, "%s: the peer made %d exchanges for one caller", version, exchangeCounts()[first]-peerBefore[first])
+
+	// A gateway that names each upstream with audience gets tokens issued for
+	// the audience name, which the token's aud then carries, and never names
+	// the resource URI.
+	audienceToken := callerToken(allowedSubject, "exchange-audience")
+	byName, secondByName := audienceOf("governed3"), audienceOf("governed5")
+	audienceBefore := exchangeCounts()
+	teardown("governed3 by audience", byName, session("governed3 by audience", audienceExchangeGateway, byName, audienceToken), audienceToken)
+	teardown("governed5 by audience", secondByName, session("governed5 by audience", audienceSecondExchangeGateway, secondByName, audienceToken), audienceToken)
+	audienceAfter := exchangeCounts()
+	check(audienceAfter[byName]-audienceBefore[byName] == 1 && audienceAfter[secondByName]-audienceBefore[secondByName] == 1 &&
+		audienceAfter[first] == audienceBefore[first] && audienceAfter[second] == audienceBefore[second],
+		"%s: exchanges by audience for one caller went %v -> %v", version, audienceBefore, audienceAfter)
+
+	// A gateway that names no target parameter refuses its exchange proxies'
+	// requests without asking the issuer, and forwards nothing. Exchange is
+	// still on for the proxy there, not off: a key caller gets the refusal
+	// for proxies with exchange on, not the one for stripping left off.
+	{
+		keyBefore, _ := observed()
+		keyReply := (&conn{url: noModeGateway, version: version}).rpc(k.support, "tools/list", map[string]any{})
+		keyAfter, _ := observed()
+		check(keyReply.Status == http.StatusForbidden && keyReply.Error != nil && keyReply.Error.Message == "This proxy accepts token callers only" && keyAfter == keyBefore,
+			"%s: key caller on a gateway without a target parameter: %v (requests %d -> %d)", version, keyReply, keyBefore, keyAfter)
+		cred := callerToken(allowedSubject, "exchange-no-mode")
+		requestsBefore, _ := observed()
+		countsBefore := exchangeCounts()
+		r := (&conn{url: noModeGateway, version: version}).rpc(cred, "tools/list", map[string]any{})
+		requestsAfter, _ := observed()
+		countsAfter := exchangeCounts()
+		check(credentialsUnavailable(r) && requestsAfter == requestsBefore && totalExchanges(countsAfter) == totalExchanges(countsBefore),
+			"%s: a gateway without a target parameter: %v (requests %d -> %d, exchanges %v -> %v)", version, r, requestsBefore, requestsAfter, countsBefore, countsAfter)
+	}
 
 	// A proxy that leaves stripping off without exchange forwards nothing,
 	// for token and key callers alike, and makes no exchange.

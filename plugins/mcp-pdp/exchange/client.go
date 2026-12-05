@@ -148,7 +148,7 @@ func (c *Client) Exchange(ctx context.Context, proxy, subject string, subjectExp
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr
 	}
-	key := sha256.Sum256([]byte(subject + "\x00" + target.Resource + "\x00" + target.Scope))
+	key := cacheKey(c.settings.Parameter, target, subject)
 
 	c.mu.Lock()
 	if el, ok := c.entries[key]; ok {
@@ -220,6 +220,18 @@ func (c *Client) Exchange(ctx context.Context, proxy, subject string, subjectExp
 	}
 }
 
+// cacheKey identifies an issued token by the caller's token and everything
+// the request for it named, so a token issued for one target is never
+// reused for another. Each part is length-prefixed, so no value can run into
+// the next.
+func cacheKey(parameter string, target Target, subject string) [32]byte {
+	var b strings.Builder
+	for _, part := range []string{subject, parameter, target.Resource, target.Audience, target.Scope} {
+		fmt.Fprintf(&b, "%d:%s", len(part), part)
+	}
+	return sha256.Sum256([]byte(b.String()))
+}
+
 func (c *Client) fly(key [32]byte, f *flight, proxy string, target Target, subject string, subjectExpiry time.Time) {
 	// The issued token's lifetime is counted from when the request was sent,
 	// not from when the reply arrived, so a slow reply cannot extend it.
@@ -281,9 +293,13 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 		"grant_type":         {grantType},
 		"subject_token":      {subject},
 		"subject_token_type": {accessTokenType},
-		// The resource names the upstream; audience is never sent with it,
-		// as the two together would name two targets.
-		"resource": {target.Resource},
+	}
+	// Exactly one parameter names the upstream: resource and audience
+	// together would name two targets (RFC 8693 section 2.1.1).
+	if c.settings.Parameter == ParameterAudience {
+		form.Set(ParameterAudience, target.Audience)
+	} else {
+		form.Set(ParameterResource, target.Resource)
 	}
 	if target.Scope != "" {
 		form.Set("scope", target.Scope)

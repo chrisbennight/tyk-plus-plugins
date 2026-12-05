@@ -43,7 +43,12 @@ func init() {
 		return
 	}
 	exchanger = exchange.New(settings)
-	slog.Info("Token exchange is on", "proxies", len(settings.Proxies))
+	slog.Info("Token exchange is on", "proxies", len(settings.Proxies), "target_parameter", settings.Parameter)
+	if settings.Parameter == exchange.ParameterAudience {
+		// The MCP specification asks MCP clients to send resource; this mode
+		// trades that for identity providers that do not accept it.
+		slog.Warn("Token exchange names each upstream with audience instead of resource. The MCP specification asks clients to send resource; each upstream must check that the issued token's aud names it alone")
+	}
 	// Without a requested scope there is nothing to compare the granted
 	// scope with, so the issued token's scope is whatever the provider
 	// chose.

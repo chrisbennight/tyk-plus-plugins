@@ -10,12 +10,15 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Defaults for the bounds. The timeout is longer than the timeout an
@@ -27,11 +30,26 @@ const (
 	DefaultExpiryMargin = 30 * time.Second
 )
 
+// The token-exchange request parameters that can name a proxy's upstream
+// (RFC 8693 section 2.1). The gateway sends exactly one of them.
+const (
+	// ParameterResource names the upstream by its canonical URI (RFC 8707),
+	// as the MCP specification asks of MCP clients.
+	ParameterResource = "resource"
+	// ParameterAudience names the upstream by a value the identity provider
+	// defines, such as a client ID, for providers that do not accept
+	// resource in a token exchange.
+	ParameterAudience = "audience"
+)
+
 // Target is what a proxy's upstream tokens are issued for.
 type Target struct {
-	// Resource is the upstream MCP server's canonical URI, sent as the
-	// token-exchange request's resource.
+	// Resource is the upstream MCP server's canonical URI. It is sent as the
+	// token-exchange request's resource in resource mode.
 	Resource string
+	// Audience is the identity provider's name for the upstream, sent as the
+	// request's audience in audience mode; empty in resource mode.
+	Audience string
 	// Scope is the space-separated scope to request; empty requests none.
 	Scope string
 }
@@ -44,7 +62,11 @@ type Settings struct {
 	// TLS is the client configuration for the token endpoint: only the
 	// certificate authorities in EXCHANGE_TLS_CA when it is set, the
 	// system's otherwise.
-	TLS          *tls.Config
+	TLS *tls.Config
+	// Parameter is how a request names the upstream: ParameterResource or
+	// ParameterAudience. It is empty when EXCHANGE_TARGET_PARAMETER is
+	// missing or invalid, which is a settings error.
+	Parameter    string
 	Timeout      time.Duration
 	CacheEntries int
 	ExpiryMargin time.Duration
@@ -86,6 +108,28 @@ func Load(getenv func(string) string) (*Settings, error) {
 
 	if err := s.parseProxies(getenv("EXCHANGE_PROXIES")); err != nil {
 		fail("EXCHANGE_PROXIES: %v", err)
+	}
+	// The operator chooses the parameter: which one works depends on the
+	// identity provider, and a default would switch existing deployments
+	// silently if it ever changed.
+	switch parameter := getenv("EXCHANGE_TARGET_PARAMETER"); parameter {
+	case ParameterResource, ParameterAudience:
+		s.Parameter = parameter
+	case "":
+		fail("EXCHANGE_TARGET_PARAMETER is not set; set it to %s or %s", ParameterAudience, ParameterResource)
+	default:
+		// The value is not quoted, as a misplaced one could hold a credential.
+		fail("EXCHANGE_TARGET_PARAMETER must be %s or %s", ParameterAudience, ParameterResource)
+	}
+	audiences := getenv("EXCHANGE_AUDIENCES")
+	switch {
+	case s.Parameter == ParameterAudience:
+		if err := s.parseAudiences(audiences); err != nil {
+			fail("EXCHANGE_AUDIENCES: %v", err)
+		}
+	case s.Parameter == ParameterResource && audiences != "":
+		// A value that would be ignored must not pass for one in use.
+		fail("EXCHANGE_AUDIENCES is set, but EXCHANGE_TARGET_PARAMETER is %s, which sends no audience", ParameterResource)
 	}
 	s.TokenURL = getenv("EXCHANGE_TOKEN_URL")
 	if err := checkTokenURL(s.TokenURL, getenv("EXCHANGE_ALLOW_INSECURE_HTTP") == "true"); err != nil {
@@ -205,6 +249,56 @@ func (s *Settings) parseProxies(value string) error {
 		// no proxy may forward without it.
 		s.AllProxies = true
 		problems = append(problems, "no proxies are listed")
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// parseAudiences reads "id=audience,id2=audience2" and sets each listed
+// proxy's audience. Every proxy with exchange on needs exactly one non-empty
+// audience, and every entry must name such a proxy. A proxy left without an
+// audience keeps exchange on, so its requests are refused. Only spaces are
+// trimmed: an entry holding any control character, such as a tab or a
+// trailing newline, is refused rather than silently altered. Values are not
+// quoted in errors, as an invalid one could hold a credential.
+func (s *Settings) parseAudiences(value string) error {
+	var problems []string
+	seen := map[string]bool{}
+	for i, entry := range strings.Split(value, ",") {
+		if entry = strings.Trim(entry, " "); entry == "" {
+			continue
+		}
+		id, audience, ok := strings.Cut(entry, "=")
+		id, audience = strings.Trim(id, " "), strings.Trim(audience, " ")
+		if !ok || !proxyID.MatchString(id) {
+			problems = append(problems, fmt.Sprintf("entry %d is not proxy-id=audience", i+1))
+			continue
+		}
+		// Entries are named by position: only proxies listed in
+		// EXCHANGE_PROXIES are named, as other text here could be a
+		// credential pasted into the wrong setting.
+		if seen[id] {
+			problems = append(problems, fmt.Sprintf("entry %d repeats an earlier entry's proxy", i+1))
+			continue
+		}
+		seen[id] = true
+		t, listed := s.Proxies[id]
+		switch {
+		case !listed:
+			problems = append(problems, fmt.Sprintf("entry %d names a proxy that is not in EXCHANGE_PROXIES", i+1))
+		case audience == "" || strings.ContainsFunc(entry, unicode.IsControl):
+			problems = append(problems, fmt.Sprintf("proxy %q: the audience is empty or holds a control character", id))
+		default:
+			t.Audience = audience
+			s.Proxies[id] = t
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(s.Proxies)) {
+		if !seen[id] {
+			problems = append(problems, fmt.Sprintf("proxy %q has no audience", id))
+		}
 	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))

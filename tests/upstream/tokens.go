@@ -278,11 +278,13 @@ func (e *exchangeCounter) outcomes() map[string][]string {
 }
 
 // widerThan reports whether a granted scope holds a value the requested
-// scope does not.
+// scope does not. Values are separated by single spaces only, empty values
+// from repeated spaces are skipped, and any other whitespace stays part of a
+// value, as the gateway reads them (RFC 6749 section 3.3).
 func widerThan(granted, requested string) bool {
-	asked := strings.Fields(requested)
-	for _, value := range strings.Fields(granted) {
-		if !slices.Contains(asked, value) {
+	asked := strings.Split(requested, " ")
+	for _, value := range strings.Split(granted, " ") {
+		if value != "" && !slices.Contains(asked, value) {
 			return true
 		}
 	}

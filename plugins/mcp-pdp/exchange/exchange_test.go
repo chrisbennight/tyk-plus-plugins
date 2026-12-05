@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -636,29 +635,28 @@ func TestGrantedScopeIsNeverWider(t *testing.T) {
 	for _, c := range []struct {
 		name, proxy, scope string
 		kind               string // empty when the token is used
-		unrequested        []string
-		omitted            int
+		unrequested        int
 	}{
-		{"absent, so identical", "governed", ``, "", nil, 0},
-		{"equal", "governed", `"tools:read tools:write"`, "", nil, 0},
-		{"equal in another order", "governed", `"tools:write tools:read"`, "", nil, 0},
-		{"narrower", "governed", `"tools:read"`, "", nil, 0},
-		{"nothing granted", "governed", `""`, "", nil, 0},
-		{"repeated spaces", "governed", `"  tools:read   tools:write "`, "", nil, 0},
-		{"a value repeated", "governed", `"tools:read tools:read"`, "", nil, 0},
-		{"one extra value", "governed", `"tools:read tools:write admin"`, KindScopeWider, []string{"admin"}, 0},
-		{"a provider's default scopes", "governed", `"profile email tools:read"`, KindScopeWider, []string{"profile", "email"}, 0},
+		{"absent, so identical", "governed", ``, "", 0},
+		{"equal", "governed", `"tools:read tools:write"`, "", 0},
+		{"equal in another order", "governed", `"tools:write tools:read"`, "", 0},
+		{"narrower", "governed", `"tools:read"`, "", 0},
+		{"nothing granted", "governed", `""`, "", 0},
+		{"repeated spaces", "governed", `"  tools:read   tools:write "`, "", 0},
+		{"a value repeated", "governed", `"tools:read tools:read"`, "", 0},
+		{"one extra value", "governed", `"tools:read tools:write admin"`, KindScopeWider, 1},
+		{"a provider's default scopes", "governed", `"profile email tools:read"`, KindScopeWider, 2},
 		// Scope values are case-sensitive, so these are different values.
-		{"differs only in case", "governed", `"Tools:Read"`, KindScopeWider, []string{"Tools:Read"}, 0},
+		{"differs only in case", "governed", `"Tools:Read"`, KindScopeWider, 1},
 		// Only spaces separate values, so a tab makes one unrequested value.
-		{"tab-separated", "governed", `"tools:read\ttools:write"`, KindScopeWider, nil, 1},
-		{"extra value repeated", "governed", `"admin admin"`, KindScopeWider, []string{"admin"}, 0},
-		{"null", "governed", `null`, KindMalformed, nil, 0},
-		{"array", "governed", `["tools:read"]`, KindMalformed, nil, 0},
-		{"number", "governed", `1`, KindMalformed, nil, 0},
+		{"tab-separated", "governed", `"tools:read\ttools:write"`, KindScopeWider, 1},
+		{"extra value repeated", "governed", `"admin admin"`, KindScopeWider, 1},
+		{"null", "governed", `null`, KindMalformed, 0},
+		{"array", "governed", `["tools:read"]`, KindMalformed, 0},
+		{"number", "governed", `1`, KindMalformed, 0},
 		// Without a requested scope there is nothing to compare with.
-		{"no scope requested", "other", `"admin"`, "", nil, 0},
-		{"no scope requested, non-string scope", "other", `["admin"]`, "", nil, 0},
+		{"no scope requested", "other", `"admin"`, "", 0},
+		{"no scope requested, non-string scope", "other", `["admin"]`, "", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEndpoint(t, scoped(c.scope))
@@ -671,8 +669,7 @@ func TestGrantedScopeIsNeverWider(t *testing.T) {
 				return
 			}
 			var failure *Error
-			if token != "" || !errors.As(err, &failure) || failure.Kind != c.kind ||
-				strings.Join(failure.Unrequested, " ") != strings.Join(c.unrequested, " ") || failure.Omitted != c.omitted {
+			if token != "" || !errors.As(err, &failure) || failure.Kind != c.kind || failure.Unrequested != c.unrequested {
 				t.Fatalf("got %q, %#v", token, err)
 			}
 			// A refusal is never cached.
@@ -684,31 +681,29 @@ func TestGrantedScopeIsNeverWider(t *testing.T) {
 	}
 }
 
-func TestWiderScopeLogsBoundedValues(t *testing.T) {
+func TestWiderScopeLogsOnlyACount(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(previous)
-	// One value too long to log, twelve short ones, and one that is not a
-	// scope value: ten are logged and the rest counted. The long value comes
-	// first, so only the length limit keeps it out.
-	values := []string{strings.Repeat("x", maxLoggedScopeBytes+1)}
-	for i := range 12 {
-		values = append(values, fmt.Sprintf("extra%d", i))
-	}
-	values = append(values, `quote"d`)
-	reply, _ := json.Marshal(strings.Join(values, " "))
-	e := newEndpoint(t, scoped(string(reply)))
-	_, err := New(settings(t, e, nil)).Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
+	// A faulty provider could echo a credential into the scope, so no
+	// reported value is logged, whatever form it takes.
+	const clientSecret = "short secret/+"
+	e := newEndpoint(t, scoped(`"admin issued-token x`+callerToken+`y `+clientSecret+` `+url.QueryEscape(clientSecret)+`"`))
+	client := New(settings(t, e, map[string]string{"EXCHANGE_CLIENT_SECRET": clientSecret}))
+	_, err := client.Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
 	var failure *Error
-	if !errors.As(err, &failure) || len(failure.Unrequested) != maxLoggedScopes || failure.Omitted != 4 {
+	if !errors.As(err, &failure) || failure.Kind != KindScopeWider || failure.Unrequested != 6 {
 		t.Fatalf("got %#v", err)
 	}
 	out := logs.String()
-	if !strings.Contains(out, "kind=scope_wider") || !strings.Contains(out, "unrequested_scope=\"extra0 extra1") ||
-		!strings.Contains(out, "unrequested_scope_omitted=4") || strings.Contains(out, "extra10") ||
-		strings.Contains(out, "issued-token") || strings.Contains(out, callerToken) || strings.Contains(out, "xxxxxxxx") {
+	if !strings.Contains(out, "kind=scope_wider") || !strings.Contains(out, "unrequested_scope_values=6") || !strings.Contains(out, "proxy=governed") {
 		t.Errorf("log: %s", out)
+	}
+	for _, leak := range []string{"admin", "issued-token", callerToken, "secret", url.QueryEscape(clientSecret)} {
+		if strings.Contains(out, leak) {
+			t.Errorf("%q was logged: %s", leak, out)
+		}
 	}
 }
 
@@ -730,36 +725,5 @@ func TestConfiguredScopeSyntax(t *testing.T) {
 		if err == nil || !s.On("governed") {
 			t.Errorf("%q: accepted, or the proxy was turned off: %v", scope, err)
 		}
-	}
-}
-
-func TestWiderScopeNeverLogsAnEchoedCredential(t *testing.T) {
-	// The client secret holds a space and characters that form encoding
-	// changes, so an echo can split it across values or encode it.
-	const clientSecret = "short secret/+"
-	for name, scope := range map[string]string{
-		"issued token":                `"admin issued-token"`,
-		"caller's token inside":       `"admin x` + callerToken + `y"`,
-		"client secret across values": `"admin ` + clientSecret + `"`,
-		"form-encoded client secret":  `"admin ` + url.QueryEscape(clientSecret) + `"`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			var logs bytes.Buffer
-			previous := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-			defer slog.SetDefault(previous)
-			e := newEndpoint(t, scoped(scope))
-			client := New(settings(t, e, map[string]string{"EXCHANGE_CLIENT_SECRET": clientSecret}))
-			_, err := client.Exchange(context.Background(), "governed", callerToken, time.Now().Add(time.Hour))
-			var failure *Error
-			if !errors.As(err, &failure) || failure.Kind != KindScopeWider || len(failure.Unrequested) != 0 || failure.Omitted == 0 {
-				t.Fatalf("got %#v", err)
-			}
-			for _, leak := range []string{"admin", "issued-token", callerToken, "secret", url.QueryEscape(clientSecret)} {
-				if strings.Contains(logs.String(), leak) {
-					t.Errorf("%q was logged: %s", leak, logs.String())
-				}
-			}
-		})
 	}
 }

@@ -46,14 +46,6 @@ const (
 	KindScopeWider = "scope_wider"
 )
 
-// Bounds on the unrequested scope values a scope_wider failure logs, so an
-// operator can see which scope caused it without the log growing with
-// whatever the provider sent.
-const (
-	maxLoggedScopes     = 10
-	maxLoggedScopeBytes = 64
-)
-
 // Error explains why an exchange failed. It holds no token, no client secret
 // and none of the provider's error_description.
 type Error struct {
@@ -63,14 +55,10 @@ type Error struct {
 	// Code is the provider's OAuth error code when it sent a well-formed
 	// one, and empty otherwise.
 	Code string
-	// Unrequested holds, for a scope_wider failure, the granted scope values
-	// the gateway did not request, up to maxLoggedScopes values of valid
-	// scope syntax and at most maxLoggedScopeBytes each. Omitted counts the
-	// unrequested values left out of it. No value is kept when the reported
-	// scope contains the issued token, the caller's token or the client
-	// secret.
-	Unrequested []string
-	Omitted     int
+	// Unrequested counts, for a scope_wider failure, the granted scope values
+	// the gateway did not request. The values themselves are never kept: a
+	// faulty provider could echo a credential into the scope, in any form.
+	Unrequested int
 }
 
 func (e *Error) Error() string {
@@ -251,7 +239,7 @@ func (c *Client) failed(proxy string, err error) error {
 	}
 	attrs := []any{"proxy", proxy, "kind", e.Kind, "status", e.Status, "error_code", e.Code}
 	if e.Kind == KindScopeWider {
-		attrs = append(attrs, "unrequested_scope", strings.Join(e.Unrequested, " "), "unrequested_scope_omitted", e.Omitted)
+		attrs = append(attrs, "unrequested_scope_values", e.Unrequested)
 	}
 	slog.Warn("Token exchange failed", attrs...)
 	return e
@@ -339,34 +327,10 @@ func (c *Client) request(ctx context.Context, target Target, subject string) (st
 			return "", 0, &Error{Kind: KindMalformed, Status: res.StatusCode}
 		}
 		if unrequested := widerScope(target.Scope, granted); len(unrequested) > 0 {
-			e := &Error{Kind: KindScopeWider, Status: res.StatusCode}
-			// A faulty provider could echo a credential into the scope, whole
-			// or split across values, so when the reported scope holds any
-			// credential of this exchange, in any form it was sent, no value
-			// is logged at all.
-			echoed := holdsCredential(granted, *reply.AccessToken, subject, c.settings.ClientSecret,
-				url.QueryEscape(c.settings.ClientSecret))
-			for _, value := range unrequested {
-				if !echoed && len(e.Unrequested) < maxLoggedScopes && len(value) <= maxLoggedScopeBytes && scopeToken.MatchString(value) {
-					e.Unrequested = append(e.Unrequested, value)
-				} else {
-					e.Omitted++
-				}
-			}
-			return "", 0, e
+			return "", 0, &Error{Kind: KindScopeWider, Status: res.StatusCode, Unrequested: len(unrequested)}
 		}
 	}
 	return *reply.AccessToken, lifetime(reply.ExpiresIn), nil
-}
-
-// holdsCredential reports whether value contains any of the credentials.
-func holdsCredential(value string, credentials ...string) bool {
-	for _, credential := range credentials {
-		if credential != "" && strings.Contains(value, credential) {
-			return true
-		}
-	}
-	return false
 }
 
 // widerScope returns the granted scope values that were not requested, each

@@ -273,7 +273,9 @@ func (s *Settings) parseAudiences(value string) error {
 		t, listed := s.Proxies[id]
 		switch {
 		case !listed:
-			problems = append(problems, fmt.Sprintf("proxy %q is not in EXCHANGE_PROXIES", id))
+			// Named by position, as text not in EXCHANGE_PROXIES could be a
+			// credential pasted into the wrong setting.
+			problems = append(problems, fmt.Sprintf("entry %d names a proxy that is not in EXCHANGE_PROXIES", i+1))
 		case audience == "" || strings.ContainsFunc(entry, unicode.IsControl):
 			problems = append(problems, fmt.Sprintf("proxy %q: the audience is empty or holds a control character", id))
 		default:

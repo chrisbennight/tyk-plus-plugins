@@ -465,6 +465,7 @@ func TestLoad(t *testing.T) {
 		"no target parameter":         {"EXCHANGE_TARGET_PARAMETER": ""},
 		"unknown target parameter":    {"EXCHANGE_TARGET_PARAMETER": "both"},
 		"credential as parameter":     {"EXCHANGE_TARGET_PARAMETER": "from-env"},
+		"credential as proxy":         {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=a,from-env=b"},
 		"audiences in resource mode":  {"EXCHANGE_AUDIENCES": "governed=governed-api"},
 		"blank audiences, resource":   {"EXCHANGE_AUDIENCES": " "},
 		"tab before audience":         {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=\ta"},

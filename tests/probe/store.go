@@ -143,7 +143,10 @@ func key(role string) string {
 			// must hide its tools from key callers, who could not call them.
 			"governed5": map[string]any{"api_id": "governed5", "versions": []string{"Default"}},
 		},
-		"quota_max": -1, "rate": 100, "per": 1,
+		// Tyk's default rate limiter divides a key's rate among the gateways
+		// sharing Redis, and this stack runs several, so the rate is set well
+		// above any burst a test sends to one gateway. No test checks it.
+		"quota_max": -1, "rate": 1000, "per": 1,
 		"meta_data": map[string]any{"cedar": map[string]any{"issuer": "integration", "subject": role, "roles": []string{role}}}})
 	req, _ := http.NewRequest(http.MethodPost, "http://gateway:9696/tyk/keys/create", bytes.NewReader(body))
 	req.Header.Set("X-Tyk-Authorization", os.Getenv("TYK_GW_SECRET"))

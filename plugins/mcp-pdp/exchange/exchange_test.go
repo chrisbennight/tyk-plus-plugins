@@ -464,6 +464,7 @@ func TestLoad(t *testing.T) {
 		"CA without certs":            {"EXCHANGE_TLS_CA": emptyCA},
 		"no target parameter":         {"EXCHANGE_TARGET_PARAMETER": ""},
 		"unknown target parameter":    {"EXCHANGE_TARGET_PARAMETER": "both"},
+		"credential as parameter":     {"EXCHANGE_TARGET_PARAMETER": "from-env"},
 		"audiences in resource mode":  {"EXCHANGE_AUDIENCES": "governed=governed-api"},
 		"blank audiences, resource":   {"EXCHANGE_AUDIENCES": " "},
 		"tab before audience":         {"EXCHANGE_TARGET_PARAMETER": ParameterAudience, "EXCHANGE_AUDIENCES": "governed=\ta"},

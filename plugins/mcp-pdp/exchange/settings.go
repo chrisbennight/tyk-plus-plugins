@@ -118,7 +118,8 @@ func Load(getenv func(string) string) (*Settings, error) {
 	case "":
 		fail("EXCHANGE_TARGET_PARAMETER is not set; set it to %s or %s", ParameterAudience, ParameterResource)
 	default:
-		fail("EXCHANGE_TARGET_PARAMETER must be %s or %s, not %q", ParameterAudience, ParameterResource, parameter)
+		// The value is not quoted, as a misplaced one could hold a credential.
+		fail("EXCHANGE_TARGET_PARAMETER must be %s or %s", ParameterAudience, ParameterResource)
 	}
 	audiences := getenv("EXCHANGE_AUDIENCES")
 	switch {

@@ -25,6 +25,8 @@ services:
         EXCHANGE_PROXIES: >-
           governed3=https://upstream.test/governed3,governed5=https://upstream.test/governed5,governed6=https://upstream.test/governed6,governed7=https://upstream.test/governed7,governed8=https://upstream.test/governed8
         EXCHANGE_TARGET_PARAMETER: resource
+        # Not inherited from the shell, which would change the mode's settings.
+        EXCHANGE_AUDIENCES: ""
         EXCHANGE_TOKEN_URL: http://upstream:8000/oauth/token
         EXCHANGE_ALLOW_INSECURE_HTTP: "true"
         EXCHANGE_CLIENT_ID: gateway

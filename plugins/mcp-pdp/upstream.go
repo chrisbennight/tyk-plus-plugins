@@ -45,7 +45,7 @@ func init() {
 	if settings.Parameter == exchange.ParameterAudience {
 		// The MCP specification asks MCP clients to send resource; this mode
 		// trades that for identity providers that do not accept it.
-		slog.Warn("Token exchange names each upstream with audience and does not send resource, as the MCP specification asks of clients; each upstream must check that the issued token's aud names it alone")
+		slog.Warn("Token exchange names each upstream with audience instead of resource. The MCP specification asks clients to send resource; each upstream must check that the issued token's aud names it alone")
 	}
 }
 

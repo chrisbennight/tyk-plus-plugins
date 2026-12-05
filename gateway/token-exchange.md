@@ -59,7 +59,7 @@ The request is then answered according to what happened, so a caller can tell a 
 | The caller's own token expired before the issued token could be used, whatever else went wrong | `caller_expired` | 401, with `WWW-Authenticate: Bearer error="invalid_token"` | `-32003 The caller's token expired` |
 | No answer: a network error, `EXCHANGE_TIMEOUT` exceeded, or a reply cut off while it was read | `unavailable` | 503 | `-32603 Upstream credentials unavailable` |
 | HTTP 5xx, 429 or 408, or an `error` of `temporarily_unavailable` or `server_error` at any status outside 200–299 | `unavailable` | 503 | as above |
-| The issued token's own lifetime ran out before it could be used, because the reply was slow | `unavailable` | 503 | as above |
+| A reply that is otherwise usable, but whose issued token's own lifetime ran out before it could be used, because the reply was slow | `unavailable` | 503 | as above |
 | A redirect or other status from 300 to 399, HTTP 401, or an `error` of `invalid_client`, `unauthorized_client` or `unsupported_grant_type`: the provider rejects the gateway's own client, not the caller | `misconfigured` | 503 | as above |
 | Any other status from 400 to 499, whatever its `error` code, an unknown code, or none | `refused` | 403 | `-32002 The identity provider refused credentials for this caller` |
 | A reply with a status in 200–299 that cannot be used, as listed above | `invalid_reply` | 502 | `-32603 Upstream credentials unavailable` |

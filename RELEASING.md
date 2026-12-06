@@ -50,6 +50,26 @@ admin image's race-detector tests crash. The script needs Docker with the
 `curl`, `column`, `jq` and `python3`. It does not run the Compose tests,
 which run on every push.
 
+## Write upgrade notes
+
+When a release changes something operators must act on, such as a newly
+required setting or a renamed log field they may alert on, describe it in
+[`release/UPGRADING.md`](release/UPGRADING.md). The release workflow puts that
+file at the top of the release notes, above the generated sections. Published
+notes cannot be changed, so write them before tagging.
+
+The file is either blank, for a release with no upgrade notes, or starts with
+the line `## Upgrading to vX.Y.Z` for the version it describes, followed by
+the notes in Markdown. Release candidates for that version publish the same
+notes. A tag for any other version stops the release before anything is
+built, so notes cannot be carried into a later release by mistake: after a
+release, empty the file or rewrite it for the next version. To see what a tag
+would publish:
+
+```sh
+release/upgrade-notes.sh v0.2.0
+```
+
 ## Cut a release
 
 Push a tag on `main`: `vX.Y.Z` for a release, or `vX.Y.Z-rc.N` for a release
@@ -95,7 +115,8 @@ The [release workflow](.github/workflows/release.yml) then:
 4. **Attests** each image's build provenance and SBOM with GitHub, and stores
    the attestations in the registry next to the image.
 5. **Publishes**: gives the tested images the tag `X.Y.Z` without rebuilding
-   them, and publishes the GitHub release. For a full release it then moves
+   them, and publishes the GitHub release, with any
+   [upgrade notes](#write-upgrade-notes) first. For a full release it then moves
    `X.Y` and `latest` to these images, if this is the newest published
    release in their range. Release candidates are marked as pre-releases and
    get only their own tag.

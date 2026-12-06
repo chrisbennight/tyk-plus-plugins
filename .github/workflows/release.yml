@@ -307,7 +307,9 @@ jobs:
           {
             if [ -s upgrading.md ]; then
               cat upgrading.md
-              echo
+              # Ends the notes' last line, if the file does not, and leaves a
+              # blank line so the next heading is never part of the notes.
+              printf '\n\n'
             fi
             echo "## Images"
             echo

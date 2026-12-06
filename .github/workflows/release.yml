@@ -48,6 +48,12 @@ jobs:
             echo "minor=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
             if [ -n "${BASH_REMATCH[4]}" ]; then echo prerelease=true; else echo prerelease=false; fi
           } >> "$GITHUB_OUTPUT"
+      # Upgrade notes written for another version stop the release here,
+      # before anything is built.
+      - name: Check the upgrade notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: release/upgrade-notes.sh "$TAG" > /dev/null
 
   # Docker's reusable Bake workflow builds each image from the Git source of
   # the tagged commit in its own isolated job, with an SBOM and signed SLSA
@@ -296,7 +302,15 @@ jobs:
       - name: Write the release notes
         run: |
           (cd assets && sha256sum -- *.spdx.json *.vulnerabilities.json cedar-policy-linux-amd64 > SHA256SUMS)
+          # Hand-written upgrade notes, if this version has any, come first.
+          release/upgrade-notes.sh "$TAG" > upgrading.md
           {
+            if [ -s upgrading.md ]; then
+              cat upgrading.md
+              # Ends the notes' last line, if the file does not, and leaves a
+              # blank line so the next heading is never part of the notes.
+              printf '\n\n'
+            fi
             echo "## Images"
             echo
             echo "| Image | Digest |"

@@ -34,7 +34,7 @@ fi
 # grep exits 1 when the file holds only blank lines, and 2 when it cannot
 # read it; a file it cannot read must stop the release, not drop the notes.
 status=0
-grep -q '[^[:space:]]' "$file" || status=$?
+grep -q -e '[^[:space:]]' -- "$file" || status=$?
 if [ "$status" -eq 1 ]; then
   exit 0
 elif [ "$status" -ne 0 ]; then
@@ -43,11 +43,11 @@ elif [ "$status" -ne 0 ]; then
 fi
 
 expected="## Upgrading to $version"
-first=$(head -n 1 "$file")
+first=$(head -n 1 -- "$file")
 # A file saved with Windows line endings is still accepted.
 first=${first%$'\r'}
 if [ "$first" != "$expected" ]; then
   echo "$file holds notes that do not name $version: its first line must be \"$expected\", but is \"$first\". Rewrite the notes for $version, or empty the file if this release has none." >&2
   exit 1
 fi
-cat "$file"
+cat -- "$file"

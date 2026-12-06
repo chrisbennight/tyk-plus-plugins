@@ -41,7 +41,7 @@ RUN release() { "$1" version | sed -n 's/^Release version: *//p'; } && \
 
 # The same distroless Debian 13 base Tyk's own image uses, with no shell or
 # package manager.
-FROM gcr.io/distroless/base-debian13:nonroot@sha256:7088bf1cdc94a65af4e0d5ad94518ed489a372dec1ece38ff4411c6c15fb5864 AS gateway
+FROM gcr.io/distroless/base-debian13:nonroot@sha256:b829eafe301110cc1d4e506c54a34d3bec972934911e26c10cbd2900f85ab252 AS gateway
 COPY --from=tyk-files /opt/tyk-gateway /opt/tyk-gateway
 COPY --from=compiler /tyk /opt/tyk-gateway/tyk
 COPY --from=compiler /mcp-pdp.so /opt/tyk-gateway/middleware/mcp-pdp.so

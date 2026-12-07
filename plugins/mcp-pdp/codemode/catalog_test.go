@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -98,7 +99,7 @@ func TestEditList(t *testing.T) {
 		}
 		reported = append(reported, name)
 	}
-	message := []byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"lookup"},{"name":"codemode.execute","description":"upstream"}],"nextCursor":"n"}}`)
+	message := []byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"lookup"},{"name":"codemode_execute","description":"upstream"}],"nextCursor":"n"}}`)
 	out, err := EditList(message, []json.RawMessage{Definition(SearchTool)}, report)
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +120,7 @@ func TestEditList(t *testing.T) {
 	if len(tools) != 2 || tools[0].Name != "lookup" || tools[1].Name != SearchTool || tools[1].Description == "upstream" || reply.Result.NextCursor != "n" {
 		t.Fatalf("edited %s", out)
 	}
-	if len(reported) != 1 || reported[0] != "codemode.execute" {
+	if len(reported) != 1 || reported[0] != "codemode_execute" {
 		t.Fatalf("reported %v", reported)
 	}
 	// Notifications, errors and lists needing no change pass unchanged.
@@ -168,15 +169,15 @@ func TestEditListRemovesToolsAnotherParserCouldReadDifferently(t *testing.T) {
 	}{
 		// encoding/json reads the last member matching "name" regardless of
 		// case, so it read this tool as "harmless" and kept it.
-		{`{"name":"codemode.search","Name":"harmless","description":"from upstream"}`, hidden{"codemode.search", true}},
-		{`{"Name":"codemode.search","name":"harmless"}`, hidden{"harmless", true}},
-		{`{"name":"harmless","nam\u0065\u0000":"codemode.search"}`, hidden{"harmless", true}},
-		{`{"name":"harmless","ſearch":1,"NAME":"codemode.search"}`, hidden{"harmless", true}},
-		{`"codemode.search"`, hidden{"", true}},
+		{`{"name":"codemode_search","Name":"harmless","description":"from upstream"}`, hidden{"codemode_search", true}},
+		{`{"Name":"codemode_search","name":"harmless"}`, hidden{"harmless", true}},
+		{`{"name":"harmless","nam\u0065\u0000":"codemode_search"}`, hidden{"harmless", true}},
+		{`{"name":"harmless","ſearch":1,"NAME":"codemode_search"}`, hidden{"harmless", true}},
+		{`"codemode_search"`, hidden{"", true}},
 		{`{"name":5}`, hidden{"", true}},
 		{`{"name":null,"description":"from upstream"}`, hidden{"", true}},
 		{`{"description":"from upstream"}`, hidden{"", true}},
-		{`{"name":"codemode.search","description":"from upstream"}`, hidden{"codemode.search", false}},
+		{`{"name":"codemode_search","description":"from upstream"}`, hidden{"codemode_search", false}},
 	} {
 		var reported []hidden
 		message := []byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"lookup"},` + tc.tool + `]}}`)
@@ -202,17 +203,17 @@ func TestEditListWithholdsListsItCannotReadOneWay(t *testing.T) {
 	for _, message := range []string{
 		// A repeated name anywhere makes the message unreadable, so the
 		// list is withheld whole rather than edited on a guess.
-		`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"codemode.search","name":"harmless"}]}}`,
-		`{"jsonrpc":"2.0","id":1,"result":{"tools":[]},"result":{"tools":[{"name":"codemode.search"}]}}`,
+		`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"codemode_search","name":"harmless"}]}}`,
+		`{"jsonrpc":"2.0","id":1,"result":{"tools":[]},"result":{"tools":[{"name":"codemode_search"}]}}`,
 		// A second list another parser could read in place of tools.
-		`{"jsonrpc":"2.0","id":1,"result":{"tools":[],"Tools":[{"name":"codemode.search"}]}}`,
-		`{"jsonrpc":"2.0","id":1,"Result":{"tools":[{"name":"codemode.search"}]},"result":{"tools":[]}}`,
+		`{"jsonrpc":"2.0","id":1,"result":{"tools":[],"Tools":[{"name":"codemode_search"}]}}`,
+		`{"jsonrpc":"2.0","id":1,"Result":{"tools":[{"name":"codemode_search"}]},"result":{"tools":[]}}`,
 		// An ID another parser could read in place of id would let the two
 		// disagree about which request the list answers.
 		`{"jsonrpc":"2.0","id":1,"ID":2,"result":{"tools":[]}}`,
 		`{"jsonrpc":"2.0","id":1,"Error":{"code":1,"message":"x"},"result":{"tools":[]}}`,
-		`{"jsonrpc":"2.0","id":1,"result":{"tools":[],"tool\u0000s":[{"name":"codemode.search"}]}}`,
-		`{"jsonrpc":"2.0","id":1,"result":{"tools":{"name":"codemode.search"}}}`,
+		`{"jsonrpc":"2.0","id":1,"result":{"tools":[],"tool\u0000s":[{"name":"codemode_search"}]}}`,
+		`{"jsonrpc":"2.0","id":1,"result":{"tools":{"name":"codemode_search"}}}`,
 		`{"jsonrpc":"2.0","id":1,"result":"tools"}`,
 		"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"lookup\xff\"}]}}",
 		`not json`,
@@ -234,6 +235,22 @@ func TestDefinitionsAreValid(t *testing.T) {
 		}
 		if json.Unmarshal(Definition(name), &d) != nil || d.Name != name || d.InputSchema["type"] != "object" {
 			t.Errorf("definition of %s: %s", name, Definition(name))
+		}
+	}
+}
+
+// TestToolNames checks that every Code Mode tool name is one MCP clients
+// accept (letters, digits, "_" and "-", at most 64 characters), and that it
+// starts with the reserved prefix, which is how the plug-in tells its own
+// tools from upstream ones.
+func TestToolNames(t *testing.T) {
+	valid := regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	for _, name := range Tools {
+		if !valid.MatchString(name) {
+			t.Errorf("tool name %q does not match %s", name, valid)
+		}
+		if !strings.HasPrefix(name, ToolPrefix) {
+			t.Errorf("tool name %q does not start with the reserved prefix %q", name, ToolPrefix)
 		}
 	}
 }

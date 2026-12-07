@@ -186,7 +186,7 @@ func HoldsControl(name string) bool { return strings.ContainsFunc(name, isContro
 // ReservedPrefix starts the name of every tool the plug-in answers itself,
 // on every proxy. An upstream tool with such a name is never listed or
 // called, so no policy set may approve one.
-const ReservedPrefix = "codemode."
+const ReservedPrefix = "codemode_"
 
 // Envelope is the top level of a request other than a tools/call, as the
 // plug-in reads it.

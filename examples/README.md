@@ -65,7 +65,7 @@ Every server reports, outside MCP at `GET /requests`, how many MCP POST requests
 
 Code Mode is on for `directory`, `payments`, `notes`, `exchanged` and `exchanged-audience`. A caller may run programs when a rule grants it the Code Mode tools: here administrators, through their grant of every tool, and analysts, through `analyst-code-mode`. Those callers see the four Code Mode tools in their tool lists on those proxies.
 
-A program's tool calls go back through the gateway as the caller who ran it, so each call gets exactly the outcome the caller's direct call gets. The `codeMode` section of `expected.json` lists programs whose calls span two servers. Each call repeats a row of `calls` for the same caller, and the runner checks that permitted calls run on their server and refused ones are refused exactly as direct calls are, without reaching it. A caller no rule grants Code Mode is refused `codemode.execute` itself.
+A program's tool calls go back through the gateway as the caller who ran it, so each call gets exactly the outcome the caller's direct call gets. The `codeMode` section of `expected.json` lists programs whose calls span two servers. Each call repeats a row of `calls` for the same caller, and the runner checks that permitted calls run on their server and refused ones are refused exactly as direct calls are, without reaching it. A caller no rule grants Code Mode is refused `codemode_execute` itself.
 
 For example, an analyst's program:
 
@@ -121,7 +121,7 @@ The `tokenExchange` section of `expected.json` lists the two proxies and the aud
 - key callers are rejected with 403, and none of their requests reach the server;
 - `contractor` cannot connect because the server rejects its issued token;
 - when called directly, each server accepts a token issued for it that names the gateway, and rejects with 401 (without running any tool): the caller's own token, a token for the other server, a token for it without `act`, a token for it naming another client, `other-exchanger`, as `act`, and one with every claim right but signed as a plain JWT instead of `at+jwt`;
-- `codemode.search` finds the tools of `exchanged` for token callers on the first gateway, and never for key callers.
+- `codemode_search` finds the tools of `exchanged` for token callers on the first gateway, and never for key callers.
 
 ## Drift
 

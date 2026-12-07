@@ -306,7 +306,7 @@ func (e *examples) checkCodeMode() error {
 }
 
 // codeModeTools are the tools the gateway answers itself where Code Mode is on.
-var codeModeTools = []string{"codemode.describe", "codemode.execute", "codemode.limits", "codemode.search"}
+var codeModeTools = []string{"codemode_describe", "codemode_execute", "codemode_limits", "codemode_search"}
 
 // isCodeModeTool reports whether a tool is one the gateway answers itself on
 // a proxy where Code Mode is on.

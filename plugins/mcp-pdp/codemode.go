@@ -98,7 +98,7 @@ func codeModeOn(proxy string) bool {
 	return on
 }
 
-// executeArguments are the arguments of codemode.execute.
+// executeArguments are the arguments of codemode_execute.
 type executeArguments struct {
 	Source         string          `json:"source"`
 	Input          json.RawMessage `json:"input"`
@@ -107,7 +107,7 @@ type executeArguments struct {
 }
 
 // execute runs a program for a caller the gateway permitted to call
-// codemode.execute, and writes the tool result.
+// codemode_execute, and writes the tool result.
 func execute(w http.ResponseWriter, r *http.Request, id json.RawMessage, arguments, meta json.RawMessage, who policy.Caller, method identity.Method, proxy string) {
 	if codeModeProblem != "" {
 		writeToolError(w, id, "unavailable", "Code Mode is unavailable on this gateway", nil)
@@ -115,7 +115,7 @@ func execute(w http.ResponseWriter, r *http.Request, id json.RawMessage, argumen
 	}
 	var args executeArguments
 	if err := jsonv2.Unmarshal(arguments, &args); err != nil || args.Source == "" {
-		writeToolError(w, id, "invalid", "codemode.execute needs a source string, and optional input, timeout_seconds and limits", nil)
+		writeToolError(w, id, "invalid", "codemode_execute needs a source string, and optional input, timeout_seconds and limits", nil)
 		return
 	}
 	requested := args.Limits

@@ -22,7 +22,7 @@ import (
 )
 
 // ExecuteTool is the tool that runs a program.
-const ExecuteTool = "codemode.execute"
+const ExecuteTool = "codemode_execute"
 
 // ToolPrefix starts the name of every Code Mode tool. Programs cannot call
 // these tools.

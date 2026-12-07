@@ -16,9 +16,9 @@ import (
 // The tools the plug-in answers on a Code Mode proxy, in the order they are
 // listed.
 const (
-	SearchTool   = "codemode.search"
-	DescribeTool = "codemode.describe"
-	LimitsTool   = "codemode.limits"
+	SearchTool   = "codemode_search"
+	DescribeTool = "codemode_describe"
+	LimitsTool   = "codemode_limits"
 )
 
 // Tools lists the Code Mode tools in the order they are listed.
@@ -61,7 +61,7 @@ var definitions = map[string]any{
 	},
 	LimitsTool: map[string]any{
 		"name":        LimitsTool,
-		"description": "Report the limits on Code Mode runs on this gateway. A run may lower any of them with codemode.execute's limits or timeout_seconds, but not raise them.",
+		"description": "Report the limits on Code Mode runs on this gateway. A run may lower any of them with codemode_execute's limits or timeout_seconds, but not raise them.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		"annotations": map[string]any{"readOnlyHint": true},
 	},
@@ -69,10 +69,10 @@ var definitions = map[string]any{
 		"name": ExecuteTool,
 		"description": "Run a JavaScript program that calls tools and returns one result, so intermediate results stay out of your context. " +
 			"source is the body of an async function; input is available as `input`. " +
-			"Call a tool with `await connectors[\"proxy\"][\"tool\"](arguments)`, using the call form codemode.describe gives; " +
+			"Call a tool with `await connectors[\"proxy\"][\"tool\"](arguments)`, using the call form codemode_describe gives; " +
 			"it resolves to the tool's result, or rejects with an error carrying the code and message a direct call would get. " +
 			"Calls may run in parallel with Promise.all. console.log output is returned with the result. " +
-			"Every call is authorized as if you made it directly. See codemode.limits for the limits on a run.",
+			"Every call is authorized as if you made it directly. See codemode_limits for the limits on a run.",
 		"inputSchema": map[string]any{"type": "object", "required": []string{"source"}, "properties": map[string]any{
 			"source":          map[string]any{"type": "string"},
 			"input":           map[string]any{},
@@ -181,7 +181,7 @@ func (a approved) note() string {
 	return "No input schema was approved for this tool."
 }
 
-// Describe returns what codemode.describe reports for a tool.
+// Describe returns what codemode_describe reports for a tool.
 func Describe(e Entry) map[string]any {
 	a := e.approved()
 	out := map[string]any{"proxy": e.Proxy, "name": e.Name, "call": CallForm(e.Proxy, e.Name), "description": a.Description}
@@ -217,7 +217,7 @@ func (c cursor) after(e Entry) bool {
 	return e.Proxy > c.Proxy || e.Proxy == c.Proxy && e.Name > c.Name
 }
 
-// Search returns what codemode.search reports: the entries matching query,
+// Search returns what codemode_search reports: the entries matching query,
 // one page at a time. Entries must be in proxy and name order. version
 // identifies the policy set, so a cursor from another set is refused.
 func Search(entries []Entry, query, detail string, limit int, after, version string) (map[string]any, error) {
@@ -280,13 +280,13 @@ func Search(entries []Entry, query, detail string, limit int, after, version str
 	return out, nil
 }
 
-// LimitsReport returns what codemode.limits reports.
+// LimitsReport returns what codemode_limits reports.
 func LimitsReport(s *Settings) map[string]any {
 	return map[string]any{
 		"run_ms": s.Max.RunMillis, "call_ms": s.Max.CallMillis, "memory_bytes": s.Max.MemoryBytes,
 		"calls": s.Max.Calls, "calls_at_once": s.Max.CallsAtOnce, "program_bytes": s.Max.ProgramBytes,
 		"console_bytes": s.Max.ConsoleBytes, "value_bytes": s.Max.ValueBytes, "runs_at_once": s.Runs,
-		"note": "Every limit except runs_at_once is a maximum for one run, which a run may lower with codemode.execute's limits or timeout_seconds but not raise. runs_at_once is this gateway's limit on runs at the same time.",
+		"note": "Every limit except runs_at_once is a maximum for one run, which a run may lower with codemode_execute's limits or timeout_seconds but not raise. runs_at_once is this gateway's limit on runs at the same time.",
 	}
 }
 

@@ -35,7 +35,7 @@ func answerCodeMode(w http.ResponseWriter, r *http.Request, id json.RawMessage, 
 			Cursor string `json:"cursor"`
 		}
 		if len(arguments) > 0 && jsonv2.Unmarshal(arguments, &args) != nil {
-			writeToolError(w, id, "invalid", "codemode.search takes an optional query, detail, limit and cursor", nil)
+			writeToolError(w, id, "invalid", "codemode_search takes an optional query, detail, limit and cursor", nil)
 			return
 		}
 		state := current()
@@ -51,7 +51,7 @@ func answerCodeMode(w http.ResponseWriter, r *http.Request, id json.RawMessage, 
 			Name  string `json:"name"`
 		}
 		if jsonv2.Unmarshal(arguments, &args) != nil || args.Proxy == "" || args.Name == "" {
-			writeToolError(w, id, "invalid", "codemode.describe takes a proxy and a tool name", nil)
+			writeToolError(w, id, "invalid", "codemode_describe takes a proxy and a tool name", nil)
 			return
 		}
 		for _, e := range callable(r, current(), who, method) {

@@ -53,7 +53,7 @@ func (r *runner) codeMode() {
 				continue
 			}
 			if p.Expect == "refused" {
-				r.checkCall(what+": refused", p.Caller, session, version, p.Server, "codemode.execute", map[string]any{"source": program, "input": map[string]any{"calls": []call{}}}, "refused")
+				r.checkCall(what+": refused", p.Caller, session, version, p.Server, "codemode_execute", map[string]any{"source": program, "input": map[string]any{"calls": []call{}}}, "refused")
 				continue
 			}
 			r.runProgram(what, session, p)
@@ -87,9 +87,9 @@ func (r *runner) runProgram(what string, session *mcp.ClientSession, p codeProgr
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "codemode.execute", Arguments: map[string]any{"source": program, "input": map[string]any{"calls": calls}}})
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "codemode_execute", Arguments: map[string]any{"source": program, "input": map[string]any{"calls": calls}}})
 	if err != nil {
-		r.fail(what, "codemode.execute failed: "+err.Error())
+		r.fail(what, "codemode_execute failed: "+err.Error())
 		return
 	}
 	var run struct {

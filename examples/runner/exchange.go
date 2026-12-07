@@ -49,7 +49,7 @@ func (r *runner) tokenProblem(caller, server string, o observed) string {
 // and tool lists every proxy has: key callers are refused, a person whose
 // token does not authorize the gateway gets nothing from the server, the
 // servers refuse every token but one issued for them that names the gateway,
-// and codemode.search finds these proxies' tools for token callers only.
+// and codemode_search finds these proxies' tools for token callers only.
 func (r *runner) tokenExchange() {
 	x := r.e.expected.TokenExchange
 	if x == nil {
@@ -309,7 +309,7 @@ func openDirectly(server, token, version string) (int, string, error) {
 	return res.StatusCode, res.Header.Get("WWW-Authenticate"), nil
 }
 
-// codeModeSearch checks that codemode.search finds a token caller the tools
+// codeModeSearch checks that codemode_search finds a token caller the tools
 // of the proxies with token exchange on that share its gateway, and never
 // finds them for a key caller, who could not call them.
 func (r *runner) codeModeSearch() {
@@ -327,13 +327,13 @@ func (r *runner) codeModeSearch() {
 		}
 	}
 	if on == "" {
-		r.fail("codemode.search on a proxy without token exchange", "no proxy in codeMode.proxies is without token exchange")
+		r.fail("codemode_search on a proxy without token exchange", "no proxy in codeMode.proxies is without token exchange")
 		return
 	}
 	searched := false
 	defer func() {
 		if !searched {
-			r.fail("codemode.search finds the tools of a proxy with token exchange on "+on+"'s gateway", "no such proxy shares that gateway")
+			r.fail("codemode_search finds the tools of a proxy with token exchange on "+on+"'s gateway", "no such proxy shares that gateway")
 		}
 	}()
 	for _, caller := range []string{r.e.expected.TokenExchange.Caller, r.firstKeyCaller()} {
@@ -351,7 +351,7 @@ func (r *runner) codeModeSearch() {
 				}
 				searched = true
 				found := !r.e.isKey(caller)
-				what := fmt.Sprintf("codemode.search on %s %s %s's tools for %s with a %s client", on, map[bool]string{true: "finds", false: "does not find"}[found], proxy, caller, version)
+				what := fmt.Sprintf("codemode_search on %s %s %s's tools for %s with a %s client", on, map[bool]string{true: "finds", false: "does not find"}[found], proxy, caller, version)
 				session, err := r.session(caller, cred, version, on)
 				if err != nil {
 					r.fail(what, "could not connect: "+err.Error())
@@ -378,7 +378,7 @@ func (r *runner) firstKeyCaller() string {
 	return ""
 }
 
-// searchProxies returns, sorted, the proxies of every tool codemode.search
+// searchProxies returns, sorted, the proxies of every tool codemode_search
 // finds for a session's caller, page by page.
 func searchProxies(session *mcp.ClientSession) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -386,9 +386,9 @@ func searchProxies(session *mcp.ClientSession) ([]string, error) {
 	var proxies []string
 	args := map[string]any{}
 	for range 100 {
-		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "codemode.search", Arguments: args})
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "codemode_search", Arguments: args})
 		if err != nil {
-			return nil, fmt.Errorf("codemode.search failed: %w", err)
+			return nil, fmt.Errorf("codemode_search failed: %w", err)
 		}
 		var page struct {
 			Tools []struct {
@@ -398,7 +398,7 @@ func searchProxies(session *mcp.ClientSession) ([]string, error) {
 		}
 		raw, _ := json.Marshal(res.StructuredContent)
 		if json.Unmarshal(raw, &page) != nil || res.IsError {
-			return nil, fmt.Errorf("codemode.search answered %s", raw)
+			return nil, fmt.Errorf("codemode_search answered %s", raw)
 		}
 		for _, t := range page.Tools {
 			if !slices.Contains(proxies, t.Proxy) {
@@ -411,7 +411,7 @@ func searchProxies(session *mcp.ClientSession) ([]string, error) {
 		}
 		args = map[string]any{"cursor": page.NextCursor}
 	}
-	return nil, fmt.Errorf("codemode.search did not finish within 100 pages")
+	return nil, fmt.Errorf("codemode_search did not finish within 100 pages")
 }
 
 // tokenClaims reads a JWT's claims without checking its signature, which the

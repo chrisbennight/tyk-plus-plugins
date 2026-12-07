@@ -7,7 +7,7 @@ import (
 )
 
 // DecideBuiltIn decides a call to a tool the plug-in answers itself, such as
-// codemode.execute. Such a tool ships with the plug-in rather than an
+// codemode_execute. Such a tool ships with the plug-in rather than an
 // upstream, so it has no reviewed facts, tags or upstream annotations, and its
 // arguments are never facts. Rules grant it as they grant any tool: by its
 // name, its proxy or the caller.

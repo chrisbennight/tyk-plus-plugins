@@ -22,8 +22,8 @@ func TestReviewDefinition(t *testing.T) {
 		note                   string // part of the note, if any
 	}{
 		{name: "plain", tool: "lookup", definition: `{"name":"lookup","description":"d","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}`},
-		{name: "reserved name", tool: "codemode.search", definition: `{"name":"codemode.search","inputSchema":{"type":"object"}}`, refused: "reserved"},
-		{name: "reserved name without a definition", tool: "codemode.execute", refused: "reserved"},
+		{name: "reserved name", tool: "codemode_search", definition: `{"name":"codemode_search","inputSchema":{"type":"object"}}`, refused: "reserved"},
+		{name: "reserved name without a definition", tool: "codemode_execute", refused: "reserved"},
 		{name: "tool member", tool: "lookup", definition: `{"name":"lookup","description":"benign","Description":"evil","inputSchema":{"type":"object"}}`, refused: `"Description" at "/"`},
 		{name: "annotation", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"ReadOnlyHint":false}}`, refused: `"ReadOnlyHint" at "/annotations"`},
 		{name: "schema keyword", tool: "lookup", definition: `{"name":"lookup","inputSchema":{"type":"object","properties":{"q":{"type":"string","Type":"number"}}}}`, refused: `"Type" at "/inputSchema/properties/q"`},
@@ -85,8 +85,8 @@ func TestReviewDefinition(t *testing.T) {
 // past the check drift review applies.
 func TestCompileRefusesUnapprovableTools(t *testing.T) {
 	for _, entry := range []string{
-		`"codemode.search": {"definition": {"name": "codemode.search", "inputSchema": {"type": "object"}}}`,
-		`"codemode.search": {"facts": {"risk": "low"}}`,
+		`"codemode_search": {"definition": {"name": "codemode_search", "inputSchema": {"type": "object"}}}`,
+		`"codemode_search": {"facts": {"risk": "low"}}`,
 		`"lookup": {"definition": {"name": "lookup", "description": "a", "DESCRIPTION": "b", "inputSchema": {"type": "object"}}}`,
 		// Drift review never approves a _meta, so only a set written by hand
 		// holds one, and gateways would send it to clients.
@@ -109,9 +109,9 @@ func TestCompileRefusesUnapprovableTools(t *testing.T) {
 // tests who may use Code Mode.
 func TestActivationChecksOfReservedNames(t *testing.T) {
 	check := func(hypothetical string) []byte {
-		return []byte(`[{"caller": {"issuer": "i", "subject": "s"}, "proxy": "p", "upstream": "https://u.example/mcp", "tool": "codemode.execute"` + hypothetical + `, "expect": "permitted"}]`)
+		return []byte(`[{"caller": {"issuer": "i", "subject": "s"}, "proxy": "p", "upstream": "https://u.example/mcp", "tool": "codemode_execute"` + hypothetical + `, "expect": "permitted"}]`)
 	}
-	in := Inputs{Rules: []byte(`permit (principal, action, resource) when { resource.name == "codemode.execute" };`), Tools: []byte(`{"p": {"upstream": "https://u.example/mcp", "tools": {}}}`), Instructions: []byte("{}")}
+	in := Inputs{Rules: []byte(`permit (principal, action, resource) when { resource.name == "codemode_execute" };`), Tools: []byte(`{"p": {"upstream": "https://u.example/mcp", "tools": {}}}`), Instructions: []byte("{}")}
 	in.Checks = check("")
 	if _, err := Compile(in, "v"); err == nil || !strings.Contains(err.Error(), "expected permitted") {
 		t.Errorf("a check of an unlisted reserved name: %v", err)

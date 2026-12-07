@@ -531,8 +531,8 @@ return [a.content[0].text, b.content[0].text];`, nil, nil)
 			"%s: key caller's %s on the exchange proxy: %v (requests %d -> %d)", version, what, r, before, after)
 	}
 	tokenOnly("tools/list", func() response { return failed.rpc(k.support, "tools/list", map[string]any{}) })
-	tokenOnly("codemode.search", func() response {
-		return failed.rpc(k.support, "tools/call", map[string]any{"name": "codemode.search", "arguments": map[string]any{"query": "lookup"}})
+	tokenOnly("codemode_search", func() response {
+		return failed.rpc(k.support, "tools/call", map[string]any{"name": "codemode_search", "arguments": map[string]any{"query": "lookup"}})
 	})
 	// Through Code Mode on another proxy, a key caller does not find the
 	// exchange proxies' tools, which it could not call.

@@ -367,7 +367,7 @@ func TestRunBusy(t *testing.T) {
 }
 
 func TestRunRefusesCodeModeTools(t *testing.T) {
-	host := &fakeHost{backend: protocol.BackendGVisor, script: callAndFinish(protocol.Message{ID: 1, Proxy: "a", Tool: "codemode.execute"})}
+	host := &fakeHost{backend: protocol.BackendGVisor, script: callAndFinish(protocol.Message{ID: 1, Proxy: "a", Tool: "codemode_execute"})}
 	runner, limits := startHost(t, host)
 	call := func(ctx context.Context, proxy, tool string, args json.RawMessage) (json.RawMessage, *protocol.Error, error) {
 		t.Error("a Code Mode tool was called from a program")

@@ -676,6 +676,9 @@ type field struct{ Name, Value string }
 type fileDiff struct {
 	Title string
 	Rows  []diffRow
+	// TooLarge marks a change too large to show line by line, which is
+	// not published, since the reviewer could not see it.
+	TooLarge bool
 }
 
 // policyPreview shows what an edit changes and whether the result would be
@@ -709,8 +712,11 @@ func (s *server) policyPreview(w http.ResponseWriter, r *http.Request, sess *ses
 	}
 	diffs := changes(st.files, edited)
 	data["Diffs"] = diffs
+	tooLarge := slices.ContainsFunc(diffs, func(d fileDiff) bool { return d.TooLarge })
 	if len(diffs) == 0 {
 		data["Refused"] = "This changes nothing in the active set."
+	} else if tooLarge {
+		data["Refused"] = "This change is too large to show, so it cannot be published from here. Make it in smaller edits."
 	} else if _, err := policy.Compile(policy.InputsOf(policy.FormatVersion, edited), ""); err != nil {
 		data["Refused"] = "The new set would be refused, so it cannot be published: " + driftreview.ShownName(err.Error())
 	} else {
@@ -761,7 +767,7 @@ func droppedRejections(e edit, files map[string][]byte) []string {
 	if n == 0 {
 		return nil
 	}
-	return []string{fmt.Sprintf("Turning drift review off drops this proxy's %d rejected definition(s) and instructions. They allowed nothing; if drift review is turned on again, they return to the review queue to be decided again.", n)}
+	return []string{fmt.Sprintf("Turning drift review off drops this proxy's %d rejected definition(s) and instructions. They allowed nothing; if drift review is turned on again, those definitions are no longer marked rejected and are queued for review again when a gateway next sees them (a gateway that already saw one queues it again only after it restarts).", n)}
 }
 
 // maxReason bounds a change's reason, which becomes part of the set's
@@ -853,18 +859,39 @@ func changes(before, after map[string][]byte) []fileDiff {
 	return diffs
 }
 
-// maxComparedLines bounds the lines a preview compares; a longer text is
-// not compared line by line, since that would mark and keep every line.
+// maxComparedLines bounds the changed lines a preview compares. Lines the
+// two versions share at the start and the end are not compared, so a small
+// edit to a long file is shown; a change whose differing middle is longer is
+// too large to show, and is not published.
 const maxComparedLines = 2000
 
 func textChange(title, before, after string) fileDiff {
-	if n, m := strings.Count(before, "\n")+1, strings.Count(after, "\n")+1; n > maxComparedLines || m > maxComparedLines {
-		return fileDiff{Title: driftreview.ShownName(title), Rows: []diffRow{{Op: "h", Parts: []diffPart{{Text: fmt.Sprintf(
-			"Too long to compare line by line: %d lines before, %d after. The new set is still compiled and checked in full.", n, m)}}}}}
+	old := strings.Split(strings.TrimSuffix(before, "\n"), "\n")
+	new := strings.Split(strings.TrimSuffix(after, "\n"), "\n")
+	start := 0
+	for start < len(old) && start < len(new) && old[start] == new[start] {
+		start++
+	}
+	end := 0
+	for end < len(old)-start && end < len(new)-start && old[len(old)-1-end] == new[len(new)-1-end] {
+		end++
+	}
+	// Context around the change is shown from the shared lines.
+	from, oldTo, newTo := max(0, start-diffContext), len(old)-max(0, end-diffContext), len(new)-max(0, end-diffContext)
+	if oldTo-from > maxComparedLines || newTo-from > maxComparedLines {
+		return fileDiff{Title: driftreview.ShownName(title), TooLarge: true, Rows: []diffRow{{Op: "h", Parts: []diffPart{{Text: fmt.Sprintf(
+			"Too large to show: %d lines differ. Make the change in smaller edits.", max(oldTo, newTo)-from)}}}}}
 	}
 	var b strings.Builder
-	driftreview.LineDiff(&b, strings.TrimSuffix(before, "\n"), strings.TrimSuffix(after, "\n"))
-	return fileDiff{Title: driftreview.ShownName(title), Rows: aroundChanges(highlight(driftreview.ParseDiff(b.String())))}
+	driftreview.LineDiff(&b, strings.Join(old[from:oldTo], "\n"), strings.Join(new[from:newTo], "\n"))
+	rows := aroundChanges(highlight(driftreview.ParseDiff(b.String())))
+	if from > 0 {
+		rows = append([]diffRow{{Op: "h", Parts: []diffPart{{Text: fmt.Sprintf("… %d unchanged lines", from)}}}}, rows...)
+	}
+	if rest := len(old) - oldTo; rest > 0 {
+		rows = append(rows, diffRow{Op: "h", Parts: []diffPart{{Text: fmt.Sprintf("… %d unchanged lines", rest)}}})
+	}
+	return fileDiff{Title: driftreview.ShownName(title), Rows: rows}
 }
 
 func inventoryChanges(before, after []byte) ([]fileDiff, bool) {

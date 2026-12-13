@@ -35,6 +35,9 @@ func Seed(root, source, label string, actor Actor, now func() time.Time) (string
 	if set, done, err := activeSet(root); done || err != nil {
 		return set, false, err
 	}
+	if err := regularFiles(source); err != nil {
+		return "", false, fmt.Errorf("the seed directory: %w", err)
+	}
 	contents, err := readSource(source)
 	if err != nil {
 		return "", false, err
@@ -103,11 +106,37 @@ func activeSet(root string) (string, bool, error) {
 		case err != nil:
 			return "", false, fmt.Errorf("%w: its active pointer cannot be read: %v", ErrNotEmpty, err)
 		}
+		if err := regularFiles(filepath.Join(root, setsDir, pointer.Set)); err != nil {
+			return pointer.Set, false, fmt.Errorf("the active set %s: %w", pointer.Set, err)
+		}
 		if _, _, err := ReadSet(root, pointer.Set); err != nil {
 			return pointer.Set, false, fmt.Errorf("the active pointer names set %s, which cannot be read: %w", pointer.Set, err)
 		}
 		return pointer.Set, true, nil
 	}
+}
+
+// policyFileNames are the files a set or a seed directory may hold, in
+// either format.
+var policyFileNames = []string{manifestFile, "rules.cedar", "approved_tools.json", "approved_instructions.json", "checks.json", "tools.json"}
+
+// regularFiles checks that each policy file in dir that exists is a regular
+// file, following links, before anything reads it, so a special file in its
+// place, such as a pipe no one writes, cannot hang the seed.
+func regularFiles(dir string) error {
+	for _, name := range policyFileNames {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", name)
+		}
+	}
+	return nil
 }
 
 // foreignNames refuses, without changing anything, a directory that holds a

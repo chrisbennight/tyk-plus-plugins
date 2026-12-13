@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -436,14 +437,14 @@ func TestFixEditsSeveralFilesButNotApprovals(t *testing.T) {
 	fix := func(tools, checks string) url.Values {
 		return url.Values{"kind": {"fix"}, "rules": {string(files["rules.cedar"])}, "tools_json": {tools}, "checks": {checks}}
 	}
-	for name, tools := range map[string]string{
-		"a changed definition":   `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + changedChange + `}}}}`,
-		"a changed upstream":     `{"governed":{"upstream":"https://other.example","drift":{},"tools":{"change":{"definition":` + approvedChange + `}}}}`,
-		"a new tool":             `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + approvedChange + `},"x":{}}}}`,
-		"changed drift settings": `{"governed":{"upstream":"` + upstream + `","drift":{"rejectedTools":{"change":["f"]}},"tools":{"change":{"definition":` + approvedChange + `}}}}`,
+	for name, c := range map[string]struct{ tools, refusal string }{
+		"a definition written out": {`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + changedChange + `}}}}`, "cannot add or change the approved definition"},
+		"a changed upstream":       {`{"governed":{"upstream":"https://other.example","drift":{},"tools":{"change":{` + kept + `}}}}`, "cannot change the upstream or drift settings"},
+		"a new tool":               {`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{` + kept + `},"x":{}}}}`, "cannot add tool"},
+		"changed drift settings":   {`{"governed":{"upstream":"` + upstream + `","drift":{"rejectedTools":{"change":["f"]}},"tools":{"change":{` + kept + `}}}}`, "cannot change the upstream or drift settings"},
 	} {
-		if page, _ := d.edit(cookie, csrf, fix(tools, goodCheck), ""); !strings.Contains(page, "a fix cannot") {
-			t.Fatalf("%s was accepted: %s", name, page)
+		if page, _ := d.edit(cookie, csrf, fix(c.tools, goodCheck), ""); !strings.Contains(page, c.refusal) {
+			t.Fatalf("%s: want %q: %s", name, c.refusal, page)
 		}
 	}
 	if _, res := d.edit(cookie, csrf, fix(fixed, goodCheck), "drop removed setting everywhere"); res.StatusCode != http.StatusSeeOther {
@@ -635,10 +636,24 @@ func TestDeepJSONIsWrittenCompact(t *testing.T) {
 	}
 }
 
-func TestLongTextsAreNotComparedLineByLine(t *testing.T) {
-	long := strings.Repeat("\n", 3000)
-	d := textChange("checks.json", "[]", "["+long+"]")
-	if len(d.Rows) != 1 || !strings.Contains(d.Rows[0].Parts[0].Text, "Too long to compare") {
-		t.Fatalf("rows %d", len(d.Rows))
+func TestLongTextsShowOnlyTheirChange(t *testing.T) {
+	var lines []string
+	for i := range 5000 {
+		lines = append(lines, fmt.Sprintf("// line %d", i))
+	}
+	before := strings.Join(lines, "\n")
+	lines[2500] = "forbid (principal, action, resource);"
+	d := textChange("rules.cedar", before, strings.Join(lines, "\n"))
+	if d.TooLarge || !strings.Contains(fmt.Sprint(d.Rows), "forbid (principal, action, resource);") || len(d.Rows) > 2*diffContext+4 {
+		t.Fatalf("a small edit to a long file: too large %v, %d rows", d.TooLarge, len(d.Rows))
+	}
+	// A change whose differing part is too long to show is marked, and
+	// the preview refuses to publish it.
+	var other []string
+	for i := range 5000 {
+		other = append(other, fmt.Sprintf("// other %d", i))
+	}
+	if d := textChange("rules.cedar", before, strings.Join(other, "\n")); !d.TooLarge {
+		t.Fatal("a change too large to show was not marked")
 	}
 }

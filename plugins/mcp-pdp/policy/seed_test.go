@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -278,5 +279,27 @@ func TestSeedAcceptsAStoreHoldingOnlyItsLock(t *testing.T) {
 	os.WriteFile(filepath.Join(store, ".lock"), nil, 0o644)
 	if _, seeded, err := Seed(store, writeSource(t, permitAll, "{}", "[]"), "", seeder, epoch); err != nil || !seeded {
 		t.Fatalf("Seed = %v, %v", seeded, err)
+	}
+}
+
+func TestSeedNeverReadsASpecialFile(t *testing.T) {
+	source := writeSource(t, permitAll, "{}", "[]")
+	active := t.TempDir()
+	set, _, err := Seed(active, source, "", seeder, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(active, "sets", set, "manifest.json")
+	os.Remove(manifest)
+	if err := syscall.Mkfifo(manifest, 0o644); err != nil {
+		t.Skip("no named pipes here:", err)
+	}
+	if _, _, err := Seed(active, source, "", seeder, epoch); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("a pipe in the active set: %v", err)
+	}
+	pipedSource := t.TempDir()
+	syscall.Mkfifo(filepath.Join(pipedSource, "rules.cedar"), 0o644)
+	if _, _, err := Seed(t.TempDir(), pipedSource, "", seeder, epoch); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("a pipe in the seed directory: %v", err)
 	}
 }

@@ -657,3 +657,17 @@ func TestLongTextsShowOnlyTheirChange(t *testing.T) {
 		t.Fatal("a change too large to show was not marked")
 	}
 }
+
+func TestPreviewsShowDefinitionsAsPlaceholders(t *testing.T) {
+	huge := `{"name":"change","inputSchema":{"type":"object","enum":[` + strings.Repeat(`"x",`, 5000) + `"x"]}}`
+	before := map[string][]byte{"approved_tools.json": []byte(`{"p":{"upstream":"u","drift":{},"tools":{"change":{"definition":` + huge + `}}}}`)}
+	after := map[string][]byte{"approved_tools.json": []byte(`{"p":{"upstream":"u","drift":{},"tools":{"change":{}}}}`)}
+	diffs := changes(before, after)
+	if len(diffs) != 1 || diffs[0].TooLarge || !strings.Contains(fmt.Sprint(diffs[0].Rows), placeholderPrefix) {
+		t.Fatalf("removing a large definition: %+v", diffs)
+	}
+	// A long line of punctuation is bounded by bytes, not only lines.
+	if d := textChange("rules.cedar", "", strings.Repeat("(", 2<<20)); !d.TooLarge {
+		t.Fatal("a 2 MiB line was compared word by word")
+	}
+}

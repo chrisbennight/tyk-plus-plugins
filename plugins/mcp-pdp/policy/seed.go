@@ -50,6 +50,18 @@ func Seed(root, source, label string, actor Actor, now func() time.Time) (string
 	if err := foreignNames(root); err != nil {
 		return "", false, err
 	}
+	// Opening the store creates its lock file, so a store that holds
+	// anything besides it is refused first. Only when the lock file already
+	// exists, so another writer, such as a seed in progress, may be at work,
+	// is the decision left to the check under the lock.
+	if err := onlyTheLock(root); err != nil {
+		if active, done, activeErr := activeSet(root); done || activeErr != nil {
+			return active, false, activeErr
+		}
+		if _, statErr := os.Lstat(filepath.Join(root, lockFile)); statErr != nil {
+			return "", false, err
+		}
+	}
 	store, err := openStore(root)
 	if err != nil {
 		return "", false, err
@@ -70,6 +82,11 @@ func Seed(root, source, label string, actor Actor, now func() time.Time) (string
 		return "", false, err
 	}
 	if err := store.activate(set, now); err != nil {
+		// The pointer is replaced before the final sync, so the set may be
+		// active even though activating reported an error.
+		if pointer, readErr := ReadPointer(root); readErr == nil && pointer.Set == set {
+			return set, true, fmt.Errorf("set %s is active, but finishing the seed failed: %w", set, err)
+		}
 		return "", false, err
 	}
 	return set, true, nil
@@ -151,6 +168,9 @@ func foreignNames(root string) error {
 	}
 	for _, e := range entries {
 		switch name := e.Name(); {
+		case name == lockFile && !e.Type().IsRegular():
+			// Opening a special file, such as a pipe, to lock it could hang.
+			return fmt.Errorf("%w: its lock file is not a regular file", ErrNotEmpty)
 		case name == lockFile, name == pointerFile, name == logFile, name == setsDir,
 			isStoreTemp(name, ".lock-new-", "."+pointerFile+"-", "."+logFile+"-", "."+setsDir+"-new-"):
 		default:
@@ -166,7 +186,9 @@ func foreignNames(root string) error {
 // or one that vanishes while checked, is skipped.
 func onlyTheLock(root string) error {
 	entries, err := os.ReadDir(root)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	for _, e := range entries {

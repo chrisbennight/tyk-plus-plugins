@@ -865,6 +865,10 @@ func changes(before, after map[string][]byte) []fileDiff {
 // too large to show, and is not published.
 const maxComparedLines = 2000
 
+// maxComparedBytes bounds the text a preview compares, since comparing
+// words splits a line into many small strings.
+const maxComparedBytes = 1 << 20
+
 func textChange(title, before, after string) fileDiff {
 	old := strings.Split(strings.TrimSuffix(before, "\n"), "\n")
 	new := strings.Split(strings.TrimSuffix(after, "\n"), "\n")
@@ -878,9 +882,13 @@ func textChange(title, before, after string) fileDiff {
 	}
 	// Context around the change is shown from the shared lines.
 	from, oldTo, newTo := max(0, start-diffContext), len(old)-max(0, end-diffContext), len(new)-max(0, end-diffContext)
-	if oldTo-from > maxComparedLines || newTo-from > maxComparedLines {
+	compared := 0
+	for _, line := range append(old[from:oldTo:oldTo], new[from:newTo]...) {
+		compared += len(line)
+	}
+	if oldTo-from > maxComparedLines || newTo-from > maxComparedLines || compared > maxComparedBytes {
 		return fileDiff{Title: driftreview.ShownName(title), TooLarge: true, Rows: []diffRow{{Op: "h", Parts: []diffPart{{Text: fmt.Sprintf(
-			"Too large to show: %d lines differ. Make the change in smaller edits.", max(oldTo, newTo)-from)}}}}}
+			"Too large to show: %d lines, %d bytes differ. Make the change in smaller edits.", max(oldTo, newTo)-from, compared)}}}}}
 	}
 	var b strings.Builder
 	driftreview.LineDiff(&b, strings.Join(old[from:oldTo], "\n"), strings.Join(new[from:newTo], "\n"))
@@ -923,7 +931,7 @@ func inventoryChanges(before, after []byte) ([]fileDiff, bool) {
 				continue
 			}
 			diffs = append(diffs, textChange("proxy "+shown+", tool "+driftreview.ShownName(tool),
-				indentedText(oldTools[tool]), indentedText(newTools[tool])))
+				indentedText(shownTool(oldTools[tool])), indentedText(shownTool(newTools[tool]))))
 		}
 	}
 	return diffs, true
@@ -938,6 +946,26 @@ func union[V any](a, b map[string]V) map[string]bool {
 		keys[k] = true
 	}
 	return keys
+}
+
+// shownTool writes a tool entry for the preview with its approved
+// definition as the placeholder Fix shows: the editors only ever keep or
+// remove a definition, so its text adds nothing to the preview but size.
+func shownTool(raw jsontext.Value) jsontext.Value {
+	var tool map[string]jsontext.Value
+	if len(raw) == 0 || jsonv2.Unmarshal(raw, &tool) != nil || canonical(tool["definition"]) == "" {
+		return raw
+	}
+	shown, err := jsonv2.Marshal(placeholder(tool["definition"]))
+	if err != nil {
+		return raw
+	}
+	tool["definition"] = shown
+	encoded, err := jsonv2.Marshal(tool, jsonv2.Deterministic(true))
+	if err != nil {
+		return raw
+	}
+	return encoded
 }
 
 // indentedText writes a value as indented JSON, or "" for none.

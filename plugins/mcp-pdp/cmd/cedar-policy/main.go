@@ -123,6 +123,8 @@ func runSeed(store, source, label string, out, errOut io.Writer) {
 	}
 	set, seeded, err := policy.Seed(store, source, label, localActor(), time.Now)
 	switch {
+	case err != nil && seeded:
+		fmt.Fprintf(errOut, "cedar-policy seed: the store was seeded with set %s, which gateways enforce, but: %s\n", set, driftreview.ShownName(err.Error()))
 	case err != nil:
 		fmt.Fprintf(errOut, "cedar-policy seed: the store was not seeded, so the gateway denies every call until it has an active set: %s\n", driftreview.ShownName(err.Error()))
 		switch {

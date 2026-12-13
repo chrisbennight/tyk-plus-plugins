@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -196,8 +195,6 @@ func TestASeedThatLosesARaceReportsTheActiveSet(t *testing.T) {
 	}
 }
 
-// names lists a directory's entries, leaving out the lock file, which every
-// writer of a store creates.
 func names(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, _ := os.ReadDir(dir)
@@ -240,6 +237,11 @@ func TestSeedRefusesAnyStoreThatIsNotNew(t *testing.T) {
 		"an unreadable active pointer": func(store string) {
 			os.WriteFile(filepath.Join(store, "active"), []byte("not json"), 0o644)
 		},
+		"a pipe for the lock file": func(store string) {
+			if err := syscall.Mkfifo(filepath.Join(store, ".lock"), 0o644); err != nil {
+				t.Skip("no named pipes here:", err)
+			}
+		},
 		"a pipe for the active pointer": func(store string) {
 			if err := syscall.Mkfifo(filepath.Join(store, "active"), 0o644); err != nil {
 				t.Skip("no named pipes here:", err)
@@ -249,11 +251,12 @@ func TestSeedRefusesAnyStoreThatIsNotNew(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			store := t.TempDir()
 			prepare(store)
-			before := names(t, store)
+			before, _ := os.ReadDir(store)
 			if _, _, err := Seed(store, source, "", seeder, epoch); !errors.Is(err, ErrNotEmpty) {
 				t.Fatalf("Seed = %v, want ErrNotEmpty", err)
 			}
-			if after := names(t, store); !slices.Equal(after, before) {
+			// Not even the lock file is created in a refused store.
+			if after, _ := os.ReadDir(store); len(after) != len(before) {
 				t.Fatalf("the refused store changed: %v, was %v", after, before)
 			}
 		})

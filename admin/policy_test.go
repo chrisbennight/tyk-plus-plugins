@@ -574,3 +574,55 @@ func TestLargeFormsAreRead(t *testing.T) {
 		t.Fatalf("large preview: %d", res.StatusCode)
 	}
 }
+
+func TestHistoryShowsWhatAnEditChangedAndWhy(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	d.edit(cookie, csrf, url.Values{"kind": {"proxy"}, "new": {"1"}, "proxy": {"billing"}, "upstream": {"https://billing.example"}, "drift": {"1"}}, "onboard billing")
+	page := body(t, d.get("/history", cookie))
+	if !strings.Contains(page, "<td>billing</td>") || !strings.Contains(page, "onboard billing") {
+		t.Fatalf("history row: %s", page)
+	}
+}
+
+func TestNoRollBackToASetThisBuildRefuses(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	writeBrokenSet(t, d.cfg.store)
+	files := activeFiles(t, d.cfg.store)
+	fixed := `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + approvedChange + `}}}}`
+	if _, res := d.edit(cookie, csrf, url.Values{"kind": {"fix"}, "rules": {string(files["rules.cedar"])}, "tools_json": {fixed}, "checks": {"[]"}}, "fix"); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("fix: %d %s", res.StatusCode, body(t, res))
+	}
+	page := body(t, d.get("/history", cookie))
+	if !strings.Contains(page, "cannot be rolled back to") || strings.Contains(page, `action="/extensions/admin/rollback"`) {
+		t.Fatalf("history offers a roll back to a refused set: %s", page)
+	}
+	pointer, _ := policy.ReadPointer(d.cfg.store)
+	res := d.post("/rollback", cookie, url.Values{"csrf": {csrf}, "base": {pointer.Set}, "target": {pointer.Previous}, "promoted": {pointer.PromotedAt}})
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("roll back to a refused set: %d", res.StatusCode)
+	}
+}
+
+func TestANullDefinitionIsNoApproval(t *testing.T) {
+	if canonical(jsontext.Value(" null ")) != "" {
+		t.Fatal("null counts as a definition")
+	}
+	inventory := map[string]map[string]jsontext.Value{"governed": {"upstream": jsontext.Value(`"u"`), "drift": jsontext.Value(`{}`), "tools": jsontext.Value(`{"lookup":{"definition":null}}`)}}
+	e := edit{form: url.Values{"kind": {"remove-tool"}, "proxy": {"governed"}, "tool": {"lookup"}}}
+	if err := e.editTool(inventory); err != nil {
+		t.Fatalf("removing a tool whose definition is null: %v", err)
+	}
+}
+
+func TestDeepJSONIsWrittenCompact(t *testing.T) {
+	deep := strings.Repeat(`{"a":`, 9000) + "1" + strings.Repeat("}", 9000)
+	out, err := indented(jsontext.Value(deep))
+	if err != nil || len(out) > maxIndented+len(deep)+1 || string(out) != deep+"\n" {
+		t.Fatalf("deep value written as %d bytes, %v", len(out), err)
+	}
+	if out, _ := indented(map[string]int{"a": 1}); string(out) != "{\n  \"a\": 1\n}\n" {
+		t.Fatalf("shallow value written as %q", out)
+	}
+}

@@ -235,7 +235,8 @@
 {{if .Done}}<p class="notice" role="status">{{.Done}}</p>{{end}}
 {{if .Problem}}<p class="warning">Some lines of the decision log cannot be read: {{.Problem}}</p>{{end}}
 <p>The active set is <code>{{short .Set}}</code>.{{if .Previous}} The set it replaced is <code>{{short .Previous}}</code>{{if .PreviousLabel}} ({{.PreviousLabel}}){{end}}.{{end}}</p>
-{{if and $.Reviewer .Previous}}
+{{if and .Previous .PreviousRefused}}<p class="notice">The set it replaced cannot be rolled back to, because this build refuses it: {{.PreviousRefused}}</p>
+{{else if and $.Reviewer .Previous}}
 <form method="post" action="{{$.Base}}/rollback" class="decide">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="base" value="{{.Set}}">
@@ -247,7 +248,7 @@
 {{end}}
 {{if .Rows}}
 <table>
-  <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">Action</th><th scope="col">On</th><th scope="col">Fingerprint</th><th scope="col">Set</th></tr></thead>
+  <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">Action</th><th scope="col">On</th><th scope="col">Reason or label</th><th scope="col">Fingerprint</th><th scope="col">Set</th></tr></thead>
   <tbody>
   {{range .Rows}}
     <tr>
@@ -255,6 +256,7 @@
       <td title="{{.Issuer}}">{{.Who}}</td>
       <td>{{.Action}}</td>
       <td>{{.Subject}}</td>
+      <td>{{.Label}}</td>
       <td>{{if .Fingerprint}}<code>{{short .Fingerprint}}</code>{{end}}</td>
       <td><code>{{short .Set}}</code></td>
     </tr>

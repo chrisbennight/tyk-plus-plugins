@@ -303,19 +303,38 @@ func TestSeedRefusesALogWithUnreadableCompleteLines(t *testing.T) {
 	}
 }
 
-func TestSeedFinishesAfterItsOwnLogEntryWasCutShort(t *testing.T) {
+func TestSeedLeavesALogWithAnyUnfinishedLineAlone(t *testing.T) {
+	store := t.TempDir()
+	// Even the start of a seed entry: a seed writes its log whole, by
+	// renaming a finished file into place, so it never leaves one.
+	os.WriteFile(filepath.Join(store, "decisions.log"), []byte(`{"time":"1970-01-01T00:00:0`), 0o644)
+	if _, _, err := Seed(store, writeSource(t, permitAll, "{}", "[]"), "", seeder, epoch); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("Seed = %v, want ErrNotEmpty", err)
+	}
+	if entries, _ := os.ReadDir(store); len(entries) != 1 {
+		t.Fatalf("the refused store changed: %v", entries)
+	}
+}
+
+func TestSeedRefusesAStagingDirectoryNoSeedRecorded(t *testing.T) {
+	store := t.TempDir()
+	// What a promote interrupted while writing its set leaves.
+	os.MkdirAll(filepath.Join(store, "sets", ".staging-0123456789abcdef"), 0o700)
+	if _, _, err := Seed(store, writeSource(t, permitAll, "{}", "[]"), "", seeder, epoch); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("Seed = %v, want ErrNotEmpty", err)
+	}
+}
+
+func TestSeedLeavesAnActiveStoreAloneWhateverElseItHolds(t *testing.T) {
 	store := t.TempDir()
 	source := writeSource(t, permitAll, "{}", "[]")
-	// The seed logs before it stores its set, so a crash while logging
-	// leaves only the start of its entry.
-	os.WriteFile(filepath.Join(store, "decisions.log"), []byte(`{"time":"1970-01-01T00:00:0`), 0o644)
-	set, seeded, err := Seed(store, source, "", seeder, epoch)
-	if err != nil || !seeded {
-		t.Fatalf("Seed = %q, %v, %v", set, seeded, err)
+	set, err := Promote(store, source, "", epoch)
+	if err != nil {
+		t.Fatal(err)
 	}
-	log, err := ReadLog(store)
-	if err != nil || len(log) != 1 || log[0].Action != SeedAction || log[0].Set != set {
-		t.Fatalf("log %+v, %v", log, err)
+	os.WriteFile(filepath.Join(store, "backup.tar"), []byte("x"), 0o644)
+	if again, seeded, err := Seed(store, source, "", seeder, epoch); err != nil || seeded || again != set {
+		t.Fatalf("Seed = %q, %v, %v", again, seeded, err)
 	}
 }
 

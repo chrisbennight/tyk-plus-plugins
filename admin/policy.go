@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -157,7 +158,7 @@ func (s *server) policyProxy(w http.ResponseWriter, r *http.Request, sess *sessi
 	for _, name := range slices.Sorted(maps.Keys(entry.Tools)) {
 		t := entry.Tools[name]
 		form := toolForm{Name: name, Shown: driftreview.ShownName(name), Facts: factsText(t.Facts), Tags: tagsText(t.Tags),
-			Arguments: argumentsText(t.Arguments), Approved: t.Definition != nil}
+			Arguments: argumentsText(t.Arguments), Approved: canonical(t.Definition) != ""}
 		tools = append(tools, form)
 	}
 	data := map[string]any{"Proxy": proxy, "ProxyShown": driftreview.ShownName(proxy), "Upstream": entry.Upstream, "Drift": entry.Drift != nil,
@@ -385,7 +386,7 @@ func (e edit) editTool(inventory map[string]map[string]jsontext.Value) error {
 	switch {
 	case e.get("kind") == "remove-tool" && !exists:
 		return errors.New("the proxy has no such tool")
-	case e.get("kind") == "remove-tool" && drift && tool["definition"] != nil:
+	case e.get("kind") == "remove-tool" && drift && canonical(tool["definition"]) != "":
 		// Under drift review, an entry goes only once its approval is
 		// withdrawn, so removing it never takes away a reviewed decision
 		// unseen.
@@ -609,12 +610,31 @@ func text(value, empty string) []byte {
 	return []byte(value + "\n")
 }
 
+// maxIndented bounds indented output. Indentation grows with nesting depth,
+// so a deeply nested definition can indent to many times its size; past the
+// bound the value is written compact, which is still valid JSON.
+const maxIndented = 8 << 20
+
+// indented writes v as indented JSON ending with a line break, or compact
+// when indenting it would pass maxIndented.
 func indented(v any) ([]byte, error) {
-	data, err := jsonv2.Marshal(v, jsonv2.Deterministic(true), jsontext.WithIndent("  "))
+	compact, err := jsonv2.Marshal(v, jsonv2.Deterministic(true))
 	if err != nil {
 		return nil, err
 	}
-	return append(data, '\n'), nil
+	var out bytes.Buffer
+	dec := jsontext.NewDecoder(bytes.NewReader(compact))
+	enc := jsontext.NewEncoder(&out, jsontext.WithIndent("  "))
+	for {
+		token, err := dec.ReadToken()
+		if err == io.EOF {
+			break
+		}
+		if err != nil || enc.WriteToken(token) != nil || out.Len() > maxIndented {
+			return append(compact, '\n'), nil
+		}
+	}
+	return out.Bytes(), nil
 }
 
 // field is a form field the preview carries to the publish form.

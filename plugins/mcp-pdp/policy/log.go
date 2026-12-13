@@ -124,6 +124,10 @@ func ReadLog(root string) ([]LogEntry, error) {
 // a rollback whose target is no longer the set the active one replaced.
 var ErrMoved = errors.New("the active set has changed")
 
+// ErrNotLoadable reports a roll back to a set this build refuses, such as
+// the set a fix replaced.
+var ErrNotLoadable = errors.New("the previous set cannot be loaded")
+
 // Rollback makes target, the set active before base, active again, provided
 // base is still the active set and target still the one it replaced, and
 // records it in the decision log. It is how a
@@ -150,7 +154,7 @@ func Rollback(root, base, target, promoted string, actor Actor, now func() time.
 	// A set this build refuses, such as one a repair replaced, cannot be
 	// made active, so it is refused before anything is logged.
 	if _, _, err := LoadSet(root, pointer.Previous); err != nil {
-		return "", fmt.Errorf("set %s cannot be made active, so nothing was rolled back: %w", pointer.Previous, err)
+		return "", fmt.Errorf("%w: set %s cannot be made active, so nothing was rolled back: %v", ErrNotLoadable, pointer.Previous, err)
 	}
 	// As in Revise, the roll back is logged before it takes effect.
 	entry := LogEntry{Time: now().UTC().Format(time.RFC3339Nano), Actor: actor, Action: "rollback", Base: base, Set: pointer.Previous}

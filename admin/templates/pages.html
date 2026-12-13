@@ -447,7 +447,7 @@
   <input type="hidden" name="promoted" value="{{.Promoted}}">
   <input type="hidden" name="kind" value="remove-proxy">
   <input type="hidden" name="proxy" value="{{.Proxy}}">
-  <p>Removing it deletes the proxy's tools, facts and approvals from the policy, so calls to its upstream tools are refused. Remove it from the gateway's API definitions too.</p>
+  <p>Removing it deletes the proxy's tools, facts and approvals from the policy, so calls to its upstream tools are refused. While the gateway still routes the proxy, its tool lists and server instructions are no longer filtered by drift review either, so remove it from the gateway's API definitions first.</p>
   <button type="submit" class="secondary">Remove {{.ProxyShown}}…</button>
 </form>
 {{end}}

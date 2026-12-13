@@ -450,7 +450,9 @@ func setToolMembers(tool, old map[string]jsontext.Value, facts, tags, arguments 
 	shown := map[string]string{"facts": factsText(oldFacts), "tags": tagsText(oldTags), "arguments": argumentsText(oldArguments)}
 	submitted := map[string]string{"facts": facts, "tags": tags, "arguments": arguments}
 	unchanged := func(key string) bool {
-		same := strings.TrimSpace(strings.ReplaceAll(submitted[key], "\r\n", "\n")) == strings.TrimSpace(shown[key])
+		// Only line endings and the final line break are ignored, since a
+		// space at either end of a tag or argument name is part of it.
+		same := strings.TrimRight(strings.ReplaceAll(submitted[key], "\r\n", "\n"), "\n") == strings.TrimRight(shown[key], "\n")
 		if same {
 			if raw, ok := old[key]; ok {
 				tool[key] = raw

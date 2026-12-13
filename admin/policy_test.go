@@ -497,6 +497,14 @@ func TestUnchangedToolMembersKeepTheirExactValues(t *testing.T) {
 	if err := setToolMembers(tool, old, `{"readOnly": true}`, tagsText([]string{"two\nlines"}), argumentsText(map[string]string{"region ": "string"})); err != nil {
 		t.Fatal(err)
 	}
+	// Removing a space at the end of a tag is a change.
+	trimmed := map[string]jsontext.Value{}
+	if err := setToolMembers(trimmed, map[string]jsontext.Value{"tags": jsontext.Value(`["billing "]`)}, "", "billing", ""); err != nil {
+		t.Fatal(err)
+	}
+	if string(trimmed["tags"]) != `["billing"]` {
+		t.Fatalf("tags %s", trimmed["tags"])
+	}
 	if string(tool["tags"]) != `["two\nlines"]` || string(tool["arguments"]) != `{"region ":"string"}` || string(tool["facts"]) != `{"readOnly":true}` {
 		t.Fatalf("tool %v", tool)
 	}

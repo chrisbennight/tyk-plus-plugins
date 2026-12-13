@@ -147,6 +147,11 @@ func Rollback(root, base, target, promoted string, actor Actor, now func() time.
 	if pointer.Previous == "" {
 		return "", errors.New("the active pointer records no previous set to roll back to")
 	}
+	// A set this build refuses, such as one a repair replaced, cannot be
+	// made active, so it is refused before anything is logged.
+	if _, _, err := LoadSet(root, pointer.Previous); err != nil {
+		return "", fmt.Errorf("set %s cannot be made active, so nothing was rolled back: %w", pointer.Previous, err)
+	}
 	// As in Revise, the roll back is logged before it takes effect.
 	entry := LogEntry{Time: now().UTC().Format(time.RFC3339Nano), Actor: actor, Action: "rollback", Base: base, Set: pointer.Previous}
 	if err := store.appendLog([]LogEntry{entry}); err != nil {

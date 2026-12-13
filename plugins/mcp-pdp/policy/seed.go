@@ -28,6 +28,21 @@ var ErrNotEmpty = errors.New("the policy store is not empty")
 // Seed again finishes an unfinished seed. The check and the publish happen
 // under the store's lock, so seeds started together publish once.
 func Seed(root, source, label string, actor Actor, now func() time.Time) (string, bool, error) {
+	store, err := openStore(root)
+	if err != nil {
+		return "", false, err
+	}
+	defer store.unlock()
+	// A store that has an active set needs nothing from the seed source,
+	// which may since have changed or gone.
+	if pointer, err := ReadPointer(root); err == nil {
+		if _, _, err := ReadSet(root, pointer.Set); err != nil {
+			return pointer.Set, false, fmt.Errorf("the active pointer names set %s, which cannot be read: %w", pointer.Set, err)
+		}
+		return pointer.Set, false, nil
+	} else if _, statErr := store.dir.Lstat(pointerFile); !errors.Is(statErr, fs.ErrNotExist) {
+		return "", false, fmt.Errorf("%w: its active pointer cannot be read: %v", ErrNotEmpty, err)
+	}
 	contents, err := readSource(source)
 	if err != nil {
 		return "", false, err
@@ -36,16 +51,6 @@ func Seed(root, source, label string, actor Actor, now func() time.Time) (string
 	set := Fingerprint(FormatVersion, hashes)
 	if _, err := Compile(InputsOf(FormatVersion, contents), set); err != nil {
 		return "", false, fmt.Errorf("the seed policy set is rejected: %w", err)
-	}
-	store, err := openStore(root)
-	if err != nil {
-		return "", false, err
-	}
-	defer store.unlock()
-	if pointer, err := ReadPointer(root); err == nil {
-		return pointer.Set, false, nil
-	} else if _, statErr := store.dir.Lstat(pointerFile); !errors.Is(statErr, fs.ErrNotExist) {
-		return "", false, fmt.Errorf("%w: its active pointer cannot be read: %v", ErrNotEmpty, err)
 	}
 	logged, err := store.unfinishedSeed(set)
 	if err != nil {
@@ -84,18 +89,16 @@ func (s *store) unfinishedSeed(set string) (bool, error) {
 	for _, e := range entries {
 		name := e.Name()
 		switch {
-		// The lock and every temporary file the store writes start with a
-		// dot.
-		case strings.HasPrefix(name, "."):
+		case name == lockFile || isStoreTemp(name, ".lock-new-", "."+pointerFile+"-", "."+logFile+"-"):
 		case name == setsDir && e.IsDir():
 			if err := s.onlySet(set); err != nil {
 				return false, err
 			}
 		case name == logFile && e.Type().IsRegular():
-			log, err := ReadLog(s.root)
-			if err != nil {
-				return false, fmt.Errorf("%w: its decision log cannot be read: %v", ErrNotEmpty, err)
-			}
+			// An unreadable line is the seed's own entry cut short by a
+			// crash, since nothing else writes a store with no active
+			// pointer; the seed is then logged again.
+			log, _ := ReadLog(s.root)
 			for _, entry := range log {
 				if entry.Action != SeedAction || entry.Set != set {
 					return false, fmt.Errorf("%w: its decision log records decisions but it has no active pointer", ErrNotEmpty)
@@ -107,6 +110,17 @@ func (s *store) unfinishedSeed(set string) (bool, error) {
 		}
 	}
 	return logged, nil
+}
+
+// isStoreTemp reports whether a name is one of the temporary names the
+// store gives files it is writing.
+func isStoreTemp(name string, prefixes ...string) bool {
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // onlySet checks that the sets directory holds nothing but set and
@@ -122,8 +136,16 @@ func (s *store) onlySet(set string) error {
 		return err
 	}
 	for _, e := range entries {
-		if name := e.Name(); name != set && !strings.HasPrefix(name, ".") {
-			return fmt.Errorf("%w: it holds policy set %q but no active pointer", ErrNotEmpty, name)
+		switch name := e.Name(); {
+		case isStoreTemp(name, ".staging-"):
+		case name == set:
+			// Only an intact copy of the seed set itself is kept; anything
+			// else under its name is someone's damaged set, never replaced.
+			if _, _, err := ReadSet(s.root, set); err != nil {
+				return fmt.Errorf("%w: it holds a damaged copy of policy set %s: %v", ErrNotEmpty, set, err)
+			}
+		default:
+			return fmt.Errorf("%w: it holds %q in its sets but no active pointer", ErrNotEmpty, name)
 		}
 	}
 	return nil

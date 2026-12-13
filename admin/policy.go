@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -233,10 +235,12 @@ func (e edit) apply(files map[string][]byte) (policy.LogEntry, error) {
 		if _, err := policy.Compile(policy.InputsOf(policy.FormatVersion, files), ""); err == nil {
 			return entry, errors.New("the active set compiles, so it needs no repair; change it with the editors")
 		}
-		files["rules.cedar"] = text(e.get("rules"), "")
-		files["approved_tools.json"] = text(e.get("tools_json"), "{}")
-		files["approved_instructions.json"] = text(e.get("instructions_json"), "{}")
-		files["checks.json"] = text(e.get("checks"), "[]")
+		repaired := map[string][]byte{"rules.cedar": text(e.get("rules"), ""), "approved_tools.json": text(e.get("tools_json"), "{}"),
+			"approved_instructions.json": text(e.get("instructions_json"), "{}"), "checks.json": text(e.get("checks"), "[]")}
+		if err := keepsApprovals(files, repaired); err != nil {
+			return entry, err
+		}
+		maps.Copy(files, repaired)
 	default:
 		entry.Proxy = e.get("proxy")
 		if entry.Proxy == "" {
@@ -248,7 +252,7 @@ func (e edit) apply(files map[string][]byte) (policy.LogEntry, error) {
 		}
 		switch e.get("kind") {
 		case "proxy":
-			err = e.editProxy(inventory)
+			err = e.editProxy(inventory, files)
 		case "remove-proxy":
 			err = removeProxy(inventory, files, entry.Proxy)
 		case "tool", "remove-tool":
@@ -265,7 +269,7 @@ func (e edit) apply(files map[string][]byte) (policy.LogEntry, error) {
 	return entry, nil
 }
 
-func (e edit) editProxy(inventory map[string]map[string]jsontext.Value) error {
+func (e edit) editProxy(inventory map[string]map[string]jsontext.Value, files map[string][]byte) error {
 	name, upstream := e.get("proxy"), strings.TrimSpace(e.get("upstream"))
 	if upstream == "" {
 		return errors.New("give the proxy's upstream URL")
@@ -280,6 +284,18 @@ func (e edit) editProxy(inventory map[string]map[string]jsontext.Value) error {
 		return errors.New("the active set has no such proxy")
 	}
 	var err error
+	if exists {
+		var previous string
+		jsonv2.Unmarshal(proxy["upstream"], &previous)
+		if previous != upstream {
+			// Approved definitions and instructions were reviewed for the
+			// previous upstream, so the new one's are reviewed afresh. Facts,
+			// tags and arguments stay, ready for the new approvals.
+			if err := withoutApprovals(proxy, files, name); err != nil {
+				return err
+			}
+		}
+	}
 	if proxy["upstream"], err = jsonv2.Marshal(upstream); err != nil {
 		return err
 	}
@@ -289,9 +305,9 @@ func (e edit) editProxy(inventory map[string]map[string]jsontext.Value) error {
 		// Turning drift review on, or changing how it handles changes,
 		// keeps the rejections reviewers made.
 		settings := map[string]jsontext.Value{}
-		if raw, ok := proxy["drift"]; ok {
-			if err := jsonv2.Unmarshal(raw, &settings); err != nil {
-				return fmt.Errorf("the proxy's drift settings cannot be read: %w", err)
+		if underDrift(proxy) {
+			if err := jsonv2.Unmarshal(proxy["drift"], &settings); err != nil || settings == nil {
+				return fmt.Errorf("the proxy's drift settings cannot be read: %v", err)
 			}
 		}
 		for key, field := range map[string]string{"changedTools": "changed_tools", "changedInstructions": "changed_instructions"} {
@@ -309,6 +325,31 @@ func (e edit) editProxy(inventory map[string]map[string]jsontext.Value) error {
 	return nil
 }
 
+// underDrift reports whether drift review applies to a proxy: a drift
+// member that is null leaves it off, as the gateway reads it.
+func underDrift(proxy map[string]jsontext.Value) bool {
+	raw, ok := proxy["drift"]
+	return ok && string(bytes.TrimSpace(raw)) != "null"
+}
+
+// withoutApprovals removes a proxy's approved tool definitions and
+// instructions.
+func withoutApprovals(proxy map[string]jsontext.Value, files map[string][]byte, name string) error {
+	var tools map[string]map[string]jsontext.Value
+	if err := jsonv2.Unmarshal(proxy["tools"], &tools); err != nil {
+		return errors.New("the proxy's tools cannot be read; repair the set first")
+	}
+	for _, tool := range tools {
+		delete(tool, "definition")
+	}
+	encoded, err := jsonv2.Marshal(tools, jsonv2.Deterministic(true))
+	if err != nil {
+		return err
+	}
+	proxy["tools"] = encoded
+	return removeInstructions(files, name)
+}
+
 func removeProxy(inventory map[string]map[string]jsontext.Value, files map[string][]byte, name string) error {
 	if _, ok := inventory[name]; !ok {
 		return errors.New("the active set has no such proxy")
@@ -316,6 +357,10 @@ func removeProxy(inventory map[string]map[string]jsontext.Value, files map[strin
 	delete(inventory, name)
 	// Instructions approved for a proxy that no longer exists would apply
 	// to a new proxy given the same name, so they go with it.
+	return removeInstructions(files, name)
+}
+
+func removeInstructions(files map[string][]byte, name string) error {
 	var instructions map[string]jsontext.Value
 	if err := jsonv2.Unmarshal(files["approved_instructions.json"], &instructions); err != nil {
 		return fmt.Errorf("approved_instructions.json cannot be read: %w", err)
@@ -343,7 +388,7 @@ func (e edit) editTool(inventory map[string]map[string]jsontext.Value) error {
 	if err := jsonv2.Unmarshal(proxy["tools"], &tools); err != nil || tools == nil {
 		return errors.New("the proxy's tools cannot be read; repair the set first")
 	}
-	_, drift := proxy["drift"]
+	drift := underDrift(proxy)
 	tool, exists := tools[name]
 	switch {
 	case e.get("kind") == "remove-tool" && drift:
@@ -401,9 +446,11 @@ func setToolMembers(tool map[string]jsontext.Value, facts, tags, arguments strin
 	if err := set("facts", factValues, len(factValues) == 0); err != nil {
 		return err
 	}
+	// Rules match tags exactly, so a tag keeps its spaces; only blank
+	// lines are skipped.
 	var tagList []string
 	for _, line := range strings.Split(tags, "\n") {
-		if tag := strings.TrimSpace(line); tag != "" && !slices.Contains(tagList, tag) {
+		if tag := strings.TrimSuffix(line, "\r"); strings.TrimSpace(tag) != "" && !slices.Contains(tagList, tag) {
 			tagList = append(tagList, tag)
 		}
 	}
@@ -411,16 +458,17 @@ func setToolMembers(tool map[string]jsontext.Value, facts, tags, arguments strin
 		return err
 	}
 	argTypes := map[string]string{}
+	// The type is the last word, so a name keeps any other character.
 	for _, line := range strings.Split(arguments, "\n") {
-		fields := strings.Fields(strings.ReplaceAll(line, ":", " "))
-		switch len(fields) {
-		case 0:
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
-		case 2:
-			argTypes[fields[0]] = fields[1]
-		default:
-			return fmt.Errorf("write each argument as its name and type, such as \"count long\", not %q", strings.TrimSpace(line))
 		}
+		i := strings.LastIndexAny(line, " \t")
+		if i < 0 {
+			return fmt.Errorf("write each argument as its name and type, such as \"count long\", not %q", line)
+		}
+		argTypes[strings.TrimSpace(line[:i])] = line[i+1:]
 	}
 	return set("arguments", argTypes, len(argTypes) == 0)
 }
@@ -458,13 +506,15 @@ type fileDiff struct {
 // policyPreview shows what an edit changes and whether the result would be
 // accepted, before anything is published.
 func (s *server) policyPreview(w http.ResponseWriter, r *http.Request, sess *session) {
-	if !s.sameActivation(r) {
-		http.Redirect(w, r, s.auth.link("/policy?done=stale"), http.StatusSeeOther)
-		return
-	}
 	st, err := s.readPolicy()
 	if err != nil {
 		s.fail(w, sess, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	// The edit was made on the page of one activation; the preview must
+	// show it against that same activation.
+	if st.set != r.PostFormValue("base") || st.promoted != r.PostFormValue("promoted") {
+		http.Redirect(w, r, s.auth.link("/policy?done=stale"), http.StatusSeeOther)
 		return
 	}
 	e := edit{form: r.PostForm}
@@ -492,6 +542,7 @@ func (s *server) policyPreview(w http.ResponseWriter, r *http.Request, sess *ses
 		var checks []jsontext.Value
 		jsonv2.Unmarshal(edited["checks.json"], &checks)
 		data["Checks"] = len(checks)
+		data["Expect"] = setFingerprint(edited)
 	}
 	s.render(w, "policy-preview", s.page(sess, "Preview", data))
 }
@@ -518,7 +569,7 @@ func (s *server) policyPublish(w http.ResponseWriter, r *http.Request, sess *ses
 		http.Redirect(w, r, s.auth.link("/policy?done=stale"), http.StatusSeeOther)
 		return
 	}
-	base := r.PostFormValue("base")
+	base, expect := r.PostFormValue("base"), r.PostFormValue("expect")
 	// The label travels into gateways' status and logs, so it names the
 	// change and its reason; the decision log records who made it.
 	label := fmt.Sprintf("dashboard %s: %s", action, reason)
@@ -527,6 +578,10 @@ func (s *server) policyPublish(w http.ResponseWriter, r *http.Request, sess *ses
 			return nil, driftreview.ErrStale
 		}
 		entry, err := e.apply(files)
+		// Only the set the preview showed is published.
+		if err == nil && setFingerprint(files) != expect {
+			err = driftreview.ErrStale
+		}
 		return []policy.LogEntry{entry}, err
 	})
 	switch {
@@ -536,12 +591,77 @@ func (s *server) policyPublish(w http.ResponseWriter, r *http.Request, sess *ses
 	case err != nil:
 		slog.Error("A policy edit failed", "action", action, "proxy", e.get("proxy"), "tool", e.get("tool"),
 			"issuer", sess.actor.Issuer, "subject", sess.actor.Subject, "error", err)
-		s.fail(w, sess, http.StatusBadRequest, "Nothing was published: "+driftreview.ShownName(err.Error()))
+		s.fail(w, sess, http.StatusBadRequest, "The change failed: "+driftreview.ShownName(err.Error()))
 		return
 	}
 	slog.Info("Policy edited", "action", action, "proxy", e.get("proxy"), "tool", e.get("tool"), "set", set,
 		"issuer", sess.actor.Issuer, "subject", sess.actor.Subject)
 	http.Redirect(w, r, s.auth.link("/policy?done=published"), http.StatusSeeOther)
+}
+
+// setFingerprint names the set a policy store would store these files as.
+func setFingerprint(files map[string][]byte) string {
+	hashes := map[string]string{}
+	for _, name := range policy.Files {
+		sum := sha256.Sum256(files[name])
+		hashes[name] = hex.EncodeToString(sum[:])
+	}
+	return policy.Fingerprint(policy.FormatVersion, hashes)
+}
+
+// keepsApprovals refuses a repair that adds or changes an approved tool
+// definition or approved instructions. Those are approved only through
+// drift review, where the reviewer sees what the upstream declared; a repair
+// may only keep or remove them.
+func keepsApprovals(before, after map[string][]byte) error {
+	type approvals struct {
+		tools        map[string]string
+		instructions map[string]string
+	}
+	read := func(files map[string][]byte) (approvals, error) {
+		a := approvals{tools: map[string]string{}}
+		var inventory map[string]struct {
+			Tools map[string]struct {
+				Definition jsontext.Value `json:"definition"`
+			} `json:"tools"`
+		}
+		if err := jsonv2.Unmarshal(files["approved_tools.json"], &inventory); err != nil {
+			return a, fmt.Errorf("approved_tools.json cannot be read: %w", err)
+		}
+		for proxy, p := range inventory {
+			for tool, t := range p.Tools {
+				if len(t.Definition) == 0 || string(t.Definition) == "null" {
+					continue
+				}
+				fp, err := policy.DefinitionFingerprint(t.Definition)
+				if err != nil {
+					fp = "unreadable:" + string(t.Definition)
+				}
+				a.tools[proxy+"\x00"+tool] = fp
+			}
+		}
+		if err := jsonv2.Unmarshal(files["approved_instructions.json"], &a.instructions); err != nil {
+			return a, fmt.Errorf("approved_instructions.json cannot be read: %w", err)
+		}
+		return a, nil
+	}
+	old, _ := read(before)
+	repaired, err := read(after)
+	if err != nil {
+		return err
+	}
+	for key, fp := range repaired.tools {
+		if old.tools[key] != fp {
+			proxy, tool, _ := strings.Cut(key, "\x00")
+			return fmt.Errorf("repair cannot add or change the approved definition of %s on %s; approve definitions in the review queue", driftreview.ShownName(tool), driftreview.ShownName(proxy))
+		}
+	}
+	for proxy, text := range repaired.instructions {
+		if previous, ok := old.instructions[proxy]; !ok || previous != text {
+			return fmt.Errorf("repair cannot add or change the approved instructions of %s; approve instructions in the review queue", driftreview.ShownName(proxy))
+		}
+	}
+	return nil
 }
 
 // changes lists what differs between two sets' files: the rules and checks

@@ -9,10 +9,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
+	"github.com/go-json-experiment/json/jsontext"
 )
 
 // edit previews a change, then publishes it with the fields the preview
@@ -31,14 +33,17 @@ func (d *dashboard) edit(cookie *http.Cookie, csrf string, form url.Values, reas
 	if reason == "" {
 		return page, nil
 	}
-	published := url.Values{"csrf": {csrf}, "base": {form.Get("base")}, "promoted": {form.Get("promoted")}, "reason": {reason}}
-	for _, name := range editFields {
-		if form.Has(name) {
-			published.Set(name, form.Get(name))
-		}
+	// Publish with exactly the fields the preview's form carries, as a
+	// browser does.
+	published := url.Values{}
+	for _, m := range hiddenField.FindAllStringSubmatch(page, -1) {
+		published.Set(html.UnescapeString(m[1]), html.UnescapeString(m[2]))
 	}
+	published.Set("reason", reason)
 	return page, d.post("/policy/publish", cookie, published)
 }
+
+var hiddenField = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)">`)
 
 // activeFiles reads the active set's files.
 func activeFiles(t *testing.T, store string) map[string][]byte {
@@ -146,7 +151,7 @@ func TestToolFactsChangeWithoutTouchingTheApprovedDefinition(t *testing.T) {
 	cookie, csrf := d.signIn(reviewer)
 	before := approvedFingerprint(t, d.cfg.store, "change")
 	_, res := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "proxy": {"governed"}, "tool": {"change"},
-		"facts": {`{"readOnly": false}`}, "tags": {"billing\r\nwrites\r\n"}, "arguments": {"count long\r\nmode: string"}}, "describe change")
+		"facts": {`{"readOnly": false}`}, "tags": {"billing\r\nwrites\r\n"}, "arguments": {"count long\r\ncustomer:id string"}}, "describe change")
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("publish: %d %s", res.StatusCode, body(t, res))
 	}
@@ -156,7 +161,7 @@ func TestToolFactsChangeWithoutTouchingTheApprovedDefinition(t *testing.T) {
 	var inventory map[string]proxyEntry
 	json.Unmarshal(activeFiles(t, d.cfg.store)["approved_tools.json"], &inventory)
 	tool := inventory["governed"].Tools["change"]
-	if string(tool.Facts["readOnly"]) != "false" || strings.Join(tool.Tags, ",") != "billing,writes" || tool.Arguments["count"] != "long" || tool.Arguments["mode"] != "string" {
+	if string(tool.Facts["readOnly"]) != "false" || strings.Join(tool.Tags, ",") != "billing,writes" || tool.Arguments["count"] != "long" || tool.Arguments["customer:id"] != "string" {
 		t.Fatalf("tool %+v", tool)
 	}
 	if entry := lastEntry(t, d.cfg.store); entry.Action != "edit-tool" || entry.Proxy != "governed" || entry.Tool != "change" {
@@ -298,5 +303,71 @@ func TestDiffsShowOnlyWhatChanged(t *testing.T) {
 	rows := textChange("rules.cedar", old, strings.Join(lines, "\n")).Rows
 	if len(rows) != 2*diffContext+2+2 {
 		t.Fatalf("%d rows: %+v", len(rows), rows)
+	}
+}
+
+func TestChangingTheUpstreamWithdrawsItsApprovals(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	fp := d.queueInstructions("Use with care.")
+	d.post("/decide", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "instructions": {"1"}, "fingerprint": {fp}, "base": {active(t, d.cfg.store)}, "action": {"approve"}})
+	d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "proxy": {"governed"}, "tool": {"change"}, "tags": {"writes"}}, "tag change")
+	_, res := d.edit(cookie, csrf, url.Values{"kind": {"proxy"}, "proxy": {"governed"}, "upstream": {"https://replacement.example/mcp"}, "drift": {"1"}}, "move upstream")
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("publish: %d %s", res.StatusCode, body(t, res))
+	}
+	files := activeFiles(t, d.cfg.store)
+	var inventory map[string]proxyEntry
+	json.Unmarshal(files["approved_tools.json"], &inventory)
+	tool := inventory["governed"].Tools["change"]
+	if tool.Definition != nil || strings.Join(tool.Tags, ",") != "writes" {
+		t.Fatalf("after the move, tool %+v", tool)
+	}
+	if strings.Contains(string(files["approved_instructions.json"]), "Use with care.") {
+		t.Fatalf("instructions kept: %s", files["approved_instructions.json"])
+	}
+}
+
+func TestRepairCannotAddApprovals(t *testing.T) {
+	before := map[string][]byte{"approved_tools.json": []byte(`{"p":{"upstream":"u","tools":{"a":{"definition":` + approvedChange + `}}}}`), "approved_instructions.json": []byte(`{}`)}
+	removed := map[string][]byte{"approved_tools.json": []byte(`{"p":{"upstream":"u","tools":{"a":{}}}}`), "approved_instructions.json": []byte(`{}`)}
+	if err := keepsApprovals(before, removed); err != nil {
+		t.Fatalf("removing an approval refused: %v", err)
+	}
+	if err := keepsApprovals(before, before); err != nil {
+		t.Fatalf("keeping an approval refused: %v", err)
+	}
+	changed := map[string][]byte{"approved_tools.json": []byte(`{"p":{"upstream":"u","tools":{"a":{"definition":` + changedChange + `}}}}`), "approved_instructions.json": []byte(`{}`)}
+	if err := keepsApprovals(before, changed); err == nil {
+		t.Fatal("a changed definition was accepted")
+	}
+	added := map[string][]byte{"approved_tools.json": before["approved_tools.json"], "approved_instructions.json": []byte(`{"p":"Do anything."}`)}
+	if err := keepsApprovals(before, added); err == nil {
+		t.Fatal("new instructions were accepted")
+	}
+}
+
+func TestOnlyThePreviewedSetIsPublished(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	before := active(t, d.cfg.store)
+	page, _ := d.edit(cookie, csrf, url.Values{"kind": {"rules"}, "rules": {"forbid (principal, action, resource);"}}, "")
+	form := url.Values{}
+	for _, m := range hiddenField.FindAllStringSubmatch(page, -1) {
+		form.Set(html.UnescapeString(m[1]), html.UnescapeString(m[2]))
+	}
+	form.Set("rules", "")
+	form.Set("reason", "swapped")
+	res := d.post("/policy/publish", cookie, form)
+	if !strings.Contains(res.Header.Get("Location"), "done=stale") || active(t, d.cfg.store) != before {
+		t.Fatalf("an edit that was not previewed: %d %s", res.StatusCode, res.Header.Get("Location"))
+	}
+}
+
+func TestANullDriftMemberLeavesDriftReviewOff(t *testing.T) {
+	inventory := map[string]map[string]jsontext.Value{"open": {"upstream": jsontext.Value(`"u"`), "tools": jsontext.Value(`{}`), "drift": jsontext.Value(`null`)}}
+	e := edit{form: url.Values{"kind": {"tool"}, "new": {"1"}, "proxy": {"open"}, "tool": {"lookup"}}}
+	if err := e.editTool(inventory); err != nil {
+		t.Fatalf("adding a tool where drift is null: %v", err)
 	}
 }

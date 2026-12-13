@@ -181,3 +181,89 @@ func TestEditMustRecordADecision(t *testing.T) {
 		t.Fatalf("the active set moved to %s", pointer.Set)
 	}
 }
+
+func TestSeedRefusesStoresAnUnfinishedSeedCannotExplain(t *testing.T) {
+	source := writeSource(t, permitAll, "{}", "[]")
+	set, _, err := Seed(t.TempDir(), source, "", seeder, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, prepare := range map[string]func(store string){
+		"a hidden directory": func(store string) { os.Mkdir(filepath.Join(store, ".backup"), 0o755) },
+		// A directory under the seed set's name that is not an intact copy
+		// of it is someone's damaged set, which a seed must not replace.
+		"a damaged set under the seed's name": func(store string) {
+			os.MkdirAll(filepath.Join(store, "sets", set), 0o755)
+			os.WriteFile(filepath.Join(store, "sets", set, "rules.cedar"), []byte("kept"), 0o644)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := t.TempDir()
+			prepare(store)
+			if _, _, err := Seed(store, source, "", seeder, epoch); !errors.Is(err, ErrNotEmpty) {
+				t.Fatalf("Seed = %v, want ErrNotEmpty", err)
+			}
+			if name == "a damaged set under the seed's name" {
+				if data, _ := os.ReadFile(filepath.Join(store, "sets", set, "rules.cedar")); string(data) != "kept" {
+					t.Fatal("the damaged set was replaced")
+				}
+			}
+		})
+	}
+}
+
+func TestSeedFinishesAfterItsLogLineWasCutShort(t *testing.T) {
+	store := t.TempDir()
+	source := writeSource(t, permitAll, "{}", "[]")
+	set, _, err := Seed(store, source, "", seeder, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(store, "active"))
+	os.WriteFile(filepath.Join(store, "decisions.log"), []byte(`{"time":"1970`), 0o644)
+	again, seeded, err := Seed(store, source, "", seeder, epoch)
+	if err != nil || !seeded || again != set {
+		t.Fatalf("Seed = %q, %v, %v", again, seeded, err)
+	}
+	if log, _ := ReadLog(store); len(log) != 1 || log[0].Action != SeedAction {
+		t.Fatalf("log %+v", log)
+	}
+}
+
+func TestSeedChecksTheActiveSetBeforeTheSource(t *testing.T) {
+	store := t.TempDir()
+	set, _, err := Seed(store, writeSource(t, permitAll, "{}", "[]"), "", seeder, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A seed source removed after the first start does not matter.
+	if again, seeded, err := Seed(store, filepath.Join(t.TempDir(), "gone"), "", seeder, epoch); err != nil || seeded || again != set {
+		t.Fatalf("Seed with no source = %q, %v, %v", again, seeded, err)
+	}
+	// An active pointer naming a set that cannot be read is reported.
+	os.RemoveAll(filepath.Join(store, "sets", set))
+	if _, _, err := Seed(store, filepath.Join(t.TempDir(), "gone"), "", seeder, epoch); err == nil {
+		t.Fatal("a pointer to a missing set was reported as nothing to do")
+	}
+}
+
+func TestRollbackToASetThatCannotLoadIsNotLogged(t *testing.T) {
+	store := t.TempDir()
+	first, err := Promote(store, writeSource(t, permitAll, "{}", "[]"), "", epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Promote(store, writeSource(t, "", "{}", "[]"), "", epoch); err != nil {
+		t.Fatal(err)
+	}
+	pointer, _ := ReadPointer(store)
+	// The previous set no longer loads, as after a repair of a set a newer
+	// build refuses.
+	os.WriteFile(filepath.Join(store, "sets", first, "rules.cedar"), []byte("not cedar"), 0o644)
+	if _, err := Rollback(store, pointer.Set, first, pointer.PromotedAt, seeder, epoch); err == nil {
+		t.Fatal("rolled back to a set that cannot load")
+	}
+	if log, _ := ReadLog(store); len(log) != 0 {
+		t.Fatalf("a rollback that did not happen was logged: %+v", log)
+	}
+}

@@ -292,7 +292,7 @@ Gateways that share the directory in `CEDAR_PENDING_DIR` (the Compose file sets 
 
 Review what gateways queued in the [review dashboard](../../admin/README.md), in a browser, signed in through your identity provider. The command line uses the same code and the same store, and is for emergencies only (see [break-glass](#break-glass-the-command-line)).
 
-On the command line, `cedar-policy drift` reviews what gateways queued, with the policy store in `-store` and the shared directory in `-pending`:
+In an emergency, when the dashboard cannot be used, `cedar-policy drift` on the command line reviews what gateways queued, with the policy store in `-store` and the shared directory in `-pending`:
 
 ```sh
 cedar-policy drift list -store /path/to/store -pending /path/to/pending

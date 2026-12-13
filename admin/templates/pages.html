@@ -375,6 +375,7 @@
   <input type="hidden" name="proxy" value="{{.Proxy}}">
   <label for="upstream">Upstream URL</label>
   <input type="text" id="upstream" name="upstream" value="{{.Upstream}}" required{{if not $.Reviewer}} readonly{{end}}>
+  <p>Changing the upstream withdraws the proxy's approved definitions and instructions, which were reviewed for the previous upstream.</p>
   <label class="check"><input type="checkbox" name="drift" value="1"{{if .Drift}} checked{{end}}{{if not $.Reviewer}} disabled{{end}}> Drift review: list and allow only tool definitions a reviewer approved</label>
   <label for="changed-tools">When an approved tool's definition changes upstream</label>
   <select id="changed-tools" name="changed_tools"{{if not $.Reviewer}} disabled{{end}}>
@@ -445,7 +446,7 @@
   <input type="hidden" name="promoted" value="{{.Promoted}}">
   <input type="hidden" name="kind" value="remove-proxy">
   <input type="hidden" name="proxy" value="{{.Proxy}}">
-  <p>Removing it refuses every call through it and drops its tools, facts and approvals.</p>
+  <p>Removing it deletes the proxy's tools, facts and approvals from the policy, so calls to its upstream tools are refused. Remove it from the gateway's API definitions too.</p>
   <button type="submit" class="secondary">Remove {{.ProxyShown}}…</button>
 </form>
 {{end}}
@@ -488,6 +489,7 @@
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="base" value="{{.Base}}">
   <input type="hidden" name="promoted" value="{{.Promoted}}">
+  <input type="hidden" name="expect" value="{{.Expect}}">
   {{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
   {{end}}
   <label for="reason">Reason, recorded with the change</label>

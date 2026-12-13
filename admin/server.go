@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"embed"
 	"errors"
 	"fmt"
@@ -54,11 +55,24 @@ type server struct {
 	auth *auth
 	now  func() time.Time
 	sets *setCache
+	// previewKey signs the preview tokens that publishing a policy edit
+	// requires; it is made at start, so a restart only asks for a fresh
+	// preview.
+	previewKey []byte
 }
 
 func newServer(cfg config, a *auth) *server {
-	return &server{cfg: cfg, auth: a, now: time.Now, sets: newSetCache(cfg.store)}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic("cedar-admin: no secure random source: " + err.Error())
+	}
+	return &server{cfg: cfg, auth: a, now: time.Now, sets: newSetCache(cfg.store), previewKey: key}
 }
+
+// maxFormBytes bounds a form's body. Fix sends a whole set's files, whose
+// approved definitions alone may each be up to the gateway's 256 KiB limit,
+// so the bound is well above net/http's 10 MiB default.
+const maxFormBytes = 64 << 20
 
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
@@ -125,7 +139,12 @@ func (s *server) signedIn(need role, form bool, page func(http.ResponseWriter, *
 			return
 		}
 		if form {
-			if err := r.ParseForm(); err != nil || s.auth.checkForm(r, sess) != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, "This form could not be read: it is malformed or larger than 64 MiB.", http.StatusBadRequest)
+				return
+			}
+			if s.auth.checkForm(r, sess) != nil {
 				http.Error(w, "This form did not come from your dashboard session. Reload the page and try again.", http.StatusForbidden)
 				return
 			}

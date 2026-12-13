@@ -389,7 +389,7 @@
     <option value="replace"{{if eq .ChangedInstructions "replace"}} selected{{end}}>send the approved text</option>
     <option value="strip"{{if eq .ChangedInstructions "strip"}} selected{{end}}>send no instructions</option>
   </select>
-  <p>Calls to a changed tool are refused either way until its new definition is approved.</p>
+  <p>Under drift review, calls to a changed tool are refused either way until its new definition is approved. Without drift review, changed tools are neither hidden nor refused, and the rules alone decide each call.</p>
   {{if $.Reviewer}}<p><button type="submit">Preview…</button></p>{{end}}
 </form>
 <h2>Tools</h2>
@@ -484,12 +484,14 @@
 <p class="warning">{{.Refused}}</p>
 <p>Go back to change it, or <a href="{{$.Base}}/policy">return to the Policy page</a>.</p>
 {{else}}
+{{range .Warnings}}<p class="warning">{{.}}</p>{{end}}
 <p class="notice">The new set compiles and passes all {{.Checks}} activation check(s).</p>
 <form method="post" action="{{$.Base}}/policy/publish" class="edit">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="base" value="{{.Base}}">
   <input type="hidden" name="promoted" value="{{.Promoted}}">
   <input type="hidden" name="expect" value="{{.Expect}}">
+  <input type="hidden" name="token" value="{{.Token}}">
   {{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
   {{end}}
   <label for="reason">Reason, recorded with the change</label>

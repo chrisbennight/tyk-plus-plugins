@@ -200,8 +200,8 @@ func TestSeedRefusesStoresAnUnfinishedSeedCannotExplain(t *testing.T) {
 		"a file named like a prepared directory": func(store string) {
 			os.WriteFile(filepath.Join(store, ".sets-new-0123456789abcdef"), nil, 0o644)
 		},
-		"a log without a set": func(store string) {
-			os.WriteFile(filepath.Join(store, "decisions.log"), []byte(`{"time":"1970`), 0o644)
+		"a cut-short entry that is not this seed's": func(store string) {
+			os.WriteFile(filepath.Join(store, "decisions.log"), []byte(`{"time":"1970-01-01T00:00:00Z","actor":{"issuer":"someone`), 0o644)
 		},
 		// A directory under the seed set's name that is not an intact copy
 		// of it is someone's damaged set, which a seed must not replace.
@@ -300,5 +300,46 @@ func TestSeedRefusesALogWithUnreadableCompleteLines(t *testing.T) {
 	os.WriteFile(filepath.Join(store, "decisions.log"), append([]byte("garbage\n"), log...), 0o644)
 	if _, _, err := Seed(store, source, "", seeder, epoch); !errors.Is(err, ErrNotEmpty) {
 		t.Fatalf("Seed = %v, want ErrNotEmpty", err)
+	}
+}
+
+func TestSeedFinishesAfterItsOwnLogEntryWasCutShort(t *testing.T) {
+	store := t.TempDir()
+	source := writeSource(t, permitAll, "{}", "[]")
+	// The seed logs before it stores its set, so a crash while logging
+	// leaves only the start of its entry.
+	os.WriteFile(filepath.Join(store, "decisions.log"), []byte(`{"time":"1970-01-01T00:00:0`), 0o644)
+	set, seeded, err := Seed(store, source, "", seeder, epoch)
+	if err != nil || !seeded {
+		t.Fatalf("Seed = %q, %v, %v", set, seeded, err)
+	}
+	log, err := ReadLog(store)
+	if err != nil || len(log) != 1 || log[0].Action != SeedAction || log[0].Set != set {
+		t.Fatalf("log %+v, %v", log, err)
+	}
+}
+
+func TestSeedRefusesASetNoSeedRecorded(t *testing.T) {
+	store := t.TempDir()
+	source := writeSource(t, permitAll, "{}", "[]")
+	// A store one promote made, which then lost its active pointer, holds
+	// the same set with no log.
+	if _, err := Promote(store, source, "", epoch); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(store, "active"))
+	if _, _, err := Seed(store, source, "", seeder, epoch); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("Seed = %v, want ErrNotEmpty", err)
+	}
+}
+
+func TestARefusedSeedLeavesAForeignDirectoryUnchanged(t *testing.T) {
+	store := t.TempDir()
+	os.WriteFile(filepath.Join(store, "rules.cedar"), []byte(permitAll), 0o644)
+	if _, _, err := Seed(store, writeSource(t, permitAll, "{}", "[]"), "", seeder, epoch); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("Seed = %v, want ErrNotEmpty", err)
+	}
+	if entries, _ := os.ReadDir(store); len(entries) != 1 {
+		t.Fatalf("the refused directory changed: %v", entries)
 	}
 }

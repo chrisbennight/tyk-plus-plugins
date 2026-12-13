@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -664,9 +665,51 @@ func (s *server) policyPreview(w http.ResponseWriter, r *http.Request, sess *ses
 		var checks []jsontext.Value
 		jsonv2.Unmarshal(edited["checks.json"], &checks)
 		data["Checks"] = len(checks)
-		data["Expect"] = setFingerprint(edited)
+		expect := setFingerprint(edited)
+		data["Expect"], data["Token"] = expect, s.previewToken(sess, st.set, st.promoted, expect)
+		data["Warnings"] = droppedRejections(e, st.files)
 	}
 	s.render(w, "policy-preview", s.page(sess, "Preview", data))
+}
+
+// previewToken signs what a preview showed: the session, the activation it
+// was made against, and the set it would publish. Publishing requires it,
+// so no change is published that the dashboard did not preview.
+func (s *server) previewToken(sess *session, base, promoted, expect string) string {
+	mac := hmac.New(sha256.New, s.previewKey)
+	for _, part := range []string{sess.csrf, base, promoted, expect} {
+		mac.Write([]byte(part))
+		mac.Write([]byte{0})
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// droppedRejections warns when turning drift review off would drop the
+// proxy's rejections, which live in its drift settings: if review is turned
+// on again, those definitions return to the queue to be decided again.
+func droppedRejections(e edit, files map[string][]byte) []string {
+	if e.get("kind") != "proxy" || e.get("new") == "1" || e.get("drift") == "1" {
+		return nil
+	}
+	var inventory map[string]struct {
+		Drift *struct {
+			RejectedTools        map[string][]string `json:"rejectedTools"`
+			RejectedInstructions []string            `json:"rejectedInstructions"`
+		} `json:"drift"`
+	}
+	jsonv2.Unmarshal(files["approved_tools.json"], &inventory)
+	d := inventory[e.get("proxy")].Drift
+	if d == nil {
+		return nil
+	}
+	n := len(d.RejectedInstructions)
+	for _, fps := range d.RejectedTools {
+		n += len(fps)
+	}
+	if n == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("Turning drift review off drops this proxy's %d rejected definition(s) and instructions. They allowed nothing; if drift review is turned on again, they return to the review queue to be decided again.", n)}
 }
 
 // maxReason bounds a change's reason, which becomes part of the set's
@@ -692,6 +735,12 @@ func (s *server) policyPublish(w http.ResponseWriter, r *http.Request, sess *ses
 		return
 	}
 	base, expect := r.PostFormValue("base"), r.PostFormValue("expect")
+	// Only a set this dashboard previewed, in this session, against this
+	// activation, is published.
+	if !hmac.Equal([]byte(r.PostFormValue("token")), []byte(s.previewToken(sess, base, r.PostFormValue("promoted"), expect))) {
+		s.fail(w, sess, http.StatusBadRequest, "This change was not previewed in this session. Preview it again, then publish.")
+		return
+	}
 	// The label travels into gateways' status and logs, so it names the
 	// change and its reason; the decision log records who made it.
 	label := fmt.Sprintf("dashboard %s: %s", action, reason)

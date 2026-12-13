@@ -522,3 +522,55 @@ func TestFixComparesValuesAsWritten(t *testing.T) {
 		t.Fatal("whitespace counts")
 	}
 }
+
+func TestPublishingNeedsThisSessionsPreview(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	before := active(t, d.cfg.store)
+	page, _ := d.edit(cookie, csrf, url.Values{"kind": {"rules"}, "rules": {"forbid (principal, action, resource);"}}, "")
+	form := url.Values{}
+	for _, m := range hiddenField.FindAllStringSubmatch(page, -1) {
+		form.Set(html.UnescapeString(m[1]), html.UnescapeString(m[2]))
+	}
+	form.Set("reason", "no preview")
+	// The fingerprint alone is public; without the preview's token nothing
+	// is published.
+	form.Del("token")
+	if res := d.post("/policy/publish", cookie, form); res.StatusCode != http.StatusBadRequest || active(t, d.cfg.store) != before {
+		t.Fatalf("publish without a token: %d", res.StatusCode)
+	}
+	// Another session's preview does not count either.
+	other, otherCSRF := d.signIn(reviewer)
+	page, _ = d.edit(other, otherCSRF, url.Values{"kind": {"rules"}, "rules": {"forbid (principal, action, resource);"}}, "")
+	token := hiddenField.FindAllStringSubmatch(page, -1)
+	for _, m := range token {
+		if m[1] == "token" {
+			form.Set("token", m[2])
+		}
+	}
+	if res := d.post("/policy/publish", cookie, form); res.StatusCode != http.StatusBadRequest || active(t, d.cfg.store) != before {
+		t.Fatalf("publish with another session's token: %d", res.StatusCode)
+	}
+}
+
+func TestTurningDriftReviewOffSaysWhichRejectionsGo(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	fp := d.queue("change", changedChange)
+	d.post("/decide", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "tool": {"change"}, "fingerprint": {fp}, "base": {active(t, d.cfg.store)}, "action": {"reject"}})
+	page, _ := d.edit(cookie, csrf, url.Values{"kind": {"proxy"}, "proxy": {"governed"}, "upstream": {upstream}}, "")
+	if !strings.Contains(page, "drops this proxy&#39;s 1 rejected") {
+		t.Fatalf("no warning about dropped rejections: %s", page)
+	}
+}
+
+func TestLargeFormsAreRead(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	// Larger than net/http's default 10 MiB form limit.
+	big := "// " + strings.Repeat("x", 11<<20) + "\n"
+	form := url.Values{"csrf": {csrf}, "base": {active(t, d.cfg.store)}, "kind": {"rules"}, "rules": {big + "permit (principal, action, resource);"}}
+	if res := d.post("/policy/preview", cookie, form); res.StatusCode != http.StatusOK {
+		t.Fatalf("large preview: %d", res.StatusCode)
+	}
+}

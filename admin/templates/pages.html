@@ -299,7 +299,7 @@
 {{define "policy"}}{{template "head" .}}{{with .Content}}
 <h1>Policy</h1>
 {{if .Done}}<p class="notice" role="status">{{.Done}}</p>{{end}}
-{{if .Problem}}<div class="warning"><p>The active set does not compile, so gateways that load it refuse it, and review is unavailable: {{.Problem}}</p><p>Fix it with the editors below. They change the active set's files without compiling it first: edit the rules or activation checks, or open the proxy and save the tool the problem names, which drops settings this build no longer accepts and can withdraw its approved definition.</p></div>{{end}}
+{{if .Problem}}<div class="warning"><p>The active set does not compile, so gateways that load it refuse it, and review is unavailable: {{.Problem}}</p><p>Fix it with the editors below. They change the active set's files without compiling it first: edit the rules or activation checks, or open the proxy and save the tool the problem names, which drops settings this build no longer accepts and can withdraw its approved definition. When the set is refused in more than one place, so that no single edit can fix it, use <a href="{{$.Base}}/policy/fix">Fix</a>, which edits the rules, checks and tools together.</p></div>{{end}}
 <p>Every change is previewed, then published as a new set with your reason, recorded in the <a href="{{$.Base}}/history">decision history</a>, where the last change can be rolled back. Approved tool definitions and instructions change only through drift review.</p>
 <section>
   <h2>Active policy set</h2>
@@ -327,7 +327,7 @@
     {{end}}
     </tbody>
   </table>
-  {{else}}<p>The active set has no proxies, so every tool call is refused.</p>{{end}}
+  {{else}}<p>The active set has no proxies, so every call to an upstream tool is refused.</p>{{end}}
   {{if $.Reviewer}}
   <h3>Add a proxy</h3>
   <form method="post" action="{{$.Base}}/policy/preview" class="edit">
@@ -406,7 +406,7 @@
   <label>Facts (a JSON object)<textarea name="facts" rows="4" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Facts}}</textarea></label>
   <label>Tags (one per line)<textarea name="tags" rows="3" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Tags}}</textarea></label>
   <label>Arguments (one per line: name and type)<textarea name="arguments" rows="3" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Arguments}}</textarea></label>
-  {{if and .Approved $.Reviewer}}<label class="check"><input type="checkbox" name="withdraw" value="1"> Withdraw the approved definition, so calls are refused until a definition is approved again</label>{{end}}
+  {{if and .Approved $.Reviewer $.Content.Drift}}<label class="check"><input type="checkbox" name="withdraw" value="1"> Withdraw the approved definition, so calls are refused until a definition is approved again</label>{{end}}
   {{if $.Reviewer}}<p><button type="submit">Preview…</button></p>{{end}}
 </form>
 {{if and $.Reviewer (or (not $.Content.Drift) (not .Approved))}}
@@ -451,6 +451,23 @@
   <button type="submit" class="secondary">Remove {{.ProxyShown}}…</button>
 </form>
 {{end}}
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "policy-fix"}}{{template "head" .}}{{with .Content}}
+<p class="crumbs"><a href="{{$.Base}}/policy">Policy</a></p>
+<h1>Fix the active set</h1>
+<p class="warning">The active set does not compile: {{.Problem}}</p>
+<p>Correct the files below together. A fix cannot change proxies, upstreams, drift settings or approved instructions, or add or change an approved definition. It can remove a tool, remove an approved definition under drift review, and change anything else.</p>
+<form method="post" action="{{$.Base}}/policy/preview" class="edit">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="base" value="{{.Base}}">
+  <input type="hidden" name="promoted" value="{{.Promoted}}">
+  <input type="hidden" name="kind" value="fix">
+  <label>rules.cedar<textarea name="rules" rows="15" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Rules}}</textarea></label>
+  <label>approved_tools.json<textarea name="tools_json" rows="20" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Tools}}</textarea></label>
+  <label>checks.json<textarea name="checks" rows="10" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Checks}}</textarea></label>
+  {{if $.Reviewer}}<p><button type="submit">Preview…</button></p>{{end}}
+</form>
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "policy-preview"}}{{template "head" .}}{{with .Content}}

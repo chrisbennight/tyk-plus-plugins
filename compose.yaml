@@ -99,10 +99,11 @@ services:
   # Gives a new, empty policy store its first set before the gateway starts,
   # and records it in the decision log. A store that already has an active
   # set, or holds anything else, is left as it is, so this runs at every
-  # start. Set POLICY_SEED_DIR to a directory holding your starting
-  # rules.cedar, approved_tools.json, approved_instructions.json and
-  # checks.json; without it, the store starts with the built-in policy, which
-  # grants nothing. After the first start, change policy in the review
+  # start. Set POLICY_SEED_DIR to the path of a directory, such as
+  # ./my-policy or /srv/policy-seed, holding your starting rules.cedar,
+  # approved_tools.json, approved_instructions.json and checks.json; without
+  # it, the store starts with the policy built into the image, which grants
+  # nothing, through a named volume Docker fills from the image. After the first start, change policy in the review
   # dashboard. It exits 0 even when it cannot seed, saying why, so the
   # gateway still starts and reports the missing policy.
   policy-init:
@@ -110,7 +111,7 @@ services:
     entrypoint: ["/opt/tyk-gateway/bin/cedar-policy", "seed", "-store", "/opt/tyk-gateway/cedar", "/opt/tyk-gateway/policy-seed"]
     volumes:
       - policy:/opt/tyk-gateway/cedar
-      - ${POLICY_SEED_DIR:-./gateway/policy}:/opt/tyk-gateway/policy-seed:ro
+      - ${POLICY_SEED_DIR:-policy-seed}:/opt/tyk-gateway/policy-seed:ro
   # The drift review dashboard, at http://127.0.0.1:8080/extensions/admin/.
   # It starts only with the admin profile: docker compose --profile admin up.
   # It signs operators in with your OpenID Connect identity provider; see
@@ -160,3 +161,4 @@ services:
 volumes:
   policy:
   pending:
+  policy-seed:

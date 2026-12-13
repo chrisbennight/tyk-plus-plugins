@@ -193,6 +193,10 @@ func TestSeedRefusesStoresAnUnfinishedSeedCannotExplain(t *testing.T) {
 		// Only the store's own temporary names, a prefix and 16 hex digits.
 		"a file named like a temporary one": func(store string) { os.WriteFile(filepath.Join(store, ".active-backup"), nil, 0o644) },
 		// A seed writes its set before its log.
+		"a lock file with content": func(store string) { os.WriteFile(filepath.Join(store, ".lock"), []byte("x"), 0o644) },
+		"a file named like a prepared directory": func(store string) {
+			os.WriteFile(filepath.Join(store, ".sets-new-0123456789abcdef"), nil, 0o644)
+		},
 		"a log without a set": func(store string) {
 			os.WriteFile(filepath.Join(store, "decisions.log"), []byte(`{"time":"1970`), 0o644)
 		},
@@ -276,8 +280,23 @@ func TestRollbackToASetThatCannotLoadIsNotLogged(t *testing.T) {
 
 func TestSeedAcceptsTheStoresOwnTemporaryNames(t *testing.T) {
 	store := t.TempDir()
-	os.WriteFile(filepath.Join(store, ".sets-new-0123456789abcdef"), nil, 0o644)
+	os.Mkdir(filepath.Join(store, ".sets-new-0123456789abcdef"), 0o700)
+	os.WriteFile(filepath.Join(store, ".lock"), nil, 0o644)
 	if _, seeded, err := Seed(store, writeSource(t, permitAll, "{}", "[]"), "", seeder, epoch); err != nil || !seeded {
 		t.Fatalf("Seed = %v, %v", seeded, err)
+	}
+}
+
+func TestSeedRefusesALogWithUnreadableCompleteLines(t *testing.T) {
+	store := t.TempDir()
+	source := writeSource(t, permitAll, "{}", "[]")
+	if _, _, err := Seed(store, source, "", seeder, epoch); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(store, "active"))
+	log, _ := os.ReadFile(filepath.Join(store, "decisions.log"))
+	os.WriteFile(filepath.Join(store, "decisions.log"), append([]byte("garbage\n"), log...), 0o644)
+	if _, _, err := Seed(store, source, "", seeder, epoch); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("Seed = %v, want ErrNotEmpty", err)
 	}
 }

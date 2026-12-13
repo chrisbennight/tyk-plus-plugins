@@ -86,6 +86,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /policy/rules", s.signedIn(viewer, false, s.policyFile("rules", "rules.cedar", "Rules")))
 	mux.HandleFunc("GET /policy/checks", s.signedIn(viewer, false, s.policyFile("checks", "checks.json", "Activation checks")))
 	mux.HandleFunc("GET /policy/proxy", s.signedIn(viewer, false, s.policyProxy))
+	mux.HandleFunc("GET /policy/fix", s.signedIn(viewer, false, s.policyFix))
 	mux.HandleFunc("POST /policy/preview", s.signedIn(reviewer, true, s.policyPreview))
 	mux.HandleFunc("POST /policy/publish", s.signedIn(reviewer, true, s.policyPublish))
 	return headers(mux)

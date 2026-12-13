@@ -155,14 +155,8 @@ func (s *server) policyProxy(w http.ResponseWriter, r *http.Request, sess *sessi
 	var tools []toolForm
 	for _, name := range slices.Sorted(maps.Keys(entry.Tools)) {
 		t := entry.Tools[name]
-		form := toolForm{Name: name, Shown: driftreview.ShownName(name), Tags: strings.Join(t.Tags, "\n"), Approved: t.Definition != nil}
-		if len(t.Facts) > 0 {
-			facts, _ := jsonv2.Marshal(t.Facts, jsonv2.Deterministic(true), jsontext.WithIndent("  "))
-			form.Facts = string(facts)
-		}
-		for _, arg := range slices.Sorted(maps.Keys(t.Arguments)) {
-			form.Arguments += arg + " " + t.Arguments[arg] + "\n"
-		}
+		form := toolForm{Name: name, Shown: driftreview.ShownName(name), Facts: factsText(t.Facts), Tags: tagsText(t.Tags),
+			Arguments: argumentsText(t.Arguments), Approved: t.Definition != nil}
 		tools = append(tools, form)
 	}
 	data := map[string]any{"Proxy": proxy, "ProxyShown": driftreview.ShownName(proxy), "Upstream": entry.Upstream, "Drift": entry.Drift != nil,
@@ -173,11 +167,26 @@ func (s *server) policyProxy(w http.ResponseWriter, r *http.Request, sess *sessi
 	s.render(w, "policy-proxy", s.page(sess, "Proxy "+driftreview.ShownName(proxy), data))
 }
 
+func (s *server) policyFix(w http.ResponseWriter, r *http.Request, sess *session) {
+	st, err := s.readPolicy()
+	if err != nil {
+		s.fail(w, sess, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if st.problem == nil {
+		s.fail(w, sess, http.StatusConflict, "The active set compiles, so it needs no fix. Change it with the editors on the Policy page.")
+		return
+	}
+	s.render(w, "policy-fix", s.page(sess, "Fix", map[string]any{"Problem": driftreview.ShownName(st.problem.Error()),
+		"Rules": string(st.files["rules.cedar"]), "Tools": string(st.files["approved_tools.json"]), "Checks": string(st.files["checks.json"]),
+		"Base": st.set, "Promoted": st.promoted}))
+}
+
 // editFields are the form fields an edit is made of. The preview carries
 // them unchanged to the publish form, which applies them again to the set
 // active then.
 var editFields = []string{"kind", "proxy", "tool", "new", "upstream", "drift", "changed_tools", "changed_instructions",
-	"facts", "tags", "arguments", "withdraw", "rules", "checks"}
+	"facts", "tags", "arguments", "withdraw", "rules", "checks", "tools_json"}
 
 // edit is one change an editor asks for.
 type edit struct{ form url.Values }
@@ -195,7 +204,7 @@ func (e edit) action() (string, error) {
 			return "add-" + kind, nil
 		}
 		return "edit-" + kind, nil
-	case "remove-proxy", "remove-tool":
+	case "remove-proxy", "remove-tool", "fix":
 		return kind, nil
 	}
 	return "", errors.New("unknown kind of edit")
@@ -214,6 +223,19 @@ func (e edit) apply(files map[string][]byte) (policy.LogEntry, error) {
 		files["rules.cedar"] = text(e.get("rules"), "")
 	case "checks":
 		files["checks.json"] = text(e.get("checks"), "[]")
+	case "fix":
+		// Fix edits several files at once, for a set that a newer build
+		// refuses in more than one place, so it is offered only while the
+		// active set does not compile, and onlyFixes limits what it may
+		// change.
+		if _, err := policy.Compile(policy.InputsOf(policy.FormatVersion, files), ""); err == nil {
+			return entry, errors.New("the active set compiles, so it needs no fix; change it with the editors")
+		}
+		tools := text(e.get("tools_json"), "{}")
+		if err := onlyFixes(files["approved_tools.json"], tools); err != nil {
+			return entry, err
+		}
+		files["rules.cedar"], files["approved_tools.json"], files["checks.json"] = text(e.get("rules"), ""), tools, text(e.get("checks"), "[]")
 	default:
 		entry.Proxy = e.get("proxy")
 		if entry.Proxy == "" {
@@ -253,10 +275,16 @@ func (e edit) editProxy(inventory map[string]map[string]jsontext.Value, files ma
 		return errors.New("the active set already has a proxy with that name")
 	case e.get("new") == "1":
 		proxy = map[string]jsontext.Value{"tools": jsontext.Value("{}")}
+		// Instructions left under this name were approved for another
+		// upstream.
+		if err := removeInstructions(files, name); err != nil {
+			return err
+		}
 	case !exists:
 		return errors.New("the active set has no such proxy")
 	}
 	var err error
+	upstreamChanged := false
 	if exists {
 		var previous string
 		jsonv2.Unmarshal(proxy["upstream"], &previous)
@@ -268,6 +296,7 @@ func (e edit) editProxy(inventory map[string]map[string]jsontext.Value, files ma
 			if err := removeInstructions(files, name); err != nil {
 				return err
 			}
+			upstreamChanged = true
 		}
 	}
 	if proxy["upstream"], err = jsonv2.Marshal(upstream); err != nil {
@@ -283,6 +312,12 @@ func (e edit) editProxy(inventory map[string]map[string]jsontext.Value, files ma
 			if err := jsonv2.Unmarshal(proxy["drift"], &settings); err != nil || settings == nil {
 				return fmt.Errorf("the proxy's drift settings cannot be read: %v", err)
 			}
+		}
+		if upstreamChanged {
+			// Rejections, like approvals, were decisions about the previous
+			// upstream's tools.
+			delete(settings, "rejectedTools")
+			delete(settings, "rejectedInstructions")
 		}
 		for key, field := range map[string]string{"changedTools": "changed_tools", "changedInstructions": "changed_instructions"} {
 			if value := e.get(field); value == "" {
@@ -368,6 +403,13 @@ func (e edit) editTool(inventory map[string]map[string]jsontext.Value) error {
 		return errors.New("the proxy has no such tool")
 	}
 	if e.get("kind") == "tool" {
+		if e.get("withdraw") == "1" && !drift {
+			// Without drift review, calls do not need an approved
+			// definition, and rules that read its annotations would stop
+			// matching, which can allow more.
+			return errors.New("withdrawing a definition stops calls only under drift review; on this proxy, remove the tool instead")
+		}
+		old := maps.Clone(tool)
 		// The entry keeps only what the gateway reads, so editing a tool
 		// also drops a setting a newer build refuses, such as the removed
 		// undeclaredArguments.
@@ -381,7 +423,7 @@ func (e edit) editTool(inventory map[string]map[string]jsontext.Value) error {
 			// one is left to drift review.
 			delete(tool, "definition")
 		}
-		if err := setToolMembers(tool, e.get("facts"), e.get("tags"), e.get("arguments")); err != nil {
+		if err := setToolMembers(tool, old, e.get("facts"), e.get("tags"), e.get("arguments")); err != nil {
 			return err
 		}
 		tools[name] = tool
@@ -395,10 +437,31 @@ func (e edit) editTool(inventory map[string]map[string]jsontext.Value) error {
 }
 
 // setToolMembers sets a tool's facts, tags and arguments from their editor
-// text, removing those left empty, and leaves its other members, such as its
-// approved definition, as they are.
-func setToolMembers(tool map[string]jsontext.Value, facts, tags, arguments string) error {
+// text, removing those left empty. A member whose text is what the page
+// showed for it in old is kept exactly as it was, since some values, such as
+// a tag holding a line break, have no exact form as editor text.
+func setToolMembers(tool, old map[string]jsontext.Value, facts, tags, arguments string) error {
+	var oldFacts map[string]jsontext.Value
+	var oldTags []string
+	var oldArguments map[string]string
+	jsonv2.Unmarshal(old["facts"], &oldFacts)
+	jsonv2.Unmarshal(old["tags"], &oldTags)
+	jsonv2.Unmarshal(old["arguments"], &oldArguments)
+	shown := map[string]string{"facts": factsText(oldFacts), "tags": tagsText(oldTags), "arguments": argumentsText(oldArguments)}
+	submitted := map[string]string{"facts": facts, "tags": tags, "arguments": arguments}
+	unchanged := func(key string) bool {
+		same := strings.TrimSpace(strings.ReplaceAll(submitted[key], "\r\n", "\n")) == strings.TrimSpace(shown[key])
+		if same {
+			if raw, ok := old[key]; ok {
+				tool[key] = raw
+			}
+		}
+		return same
+	}
 	set := func(key string, value any, empty bool) error {
+		if unchanged(key) {
+			return nil
+		}
 		if empty {
 			delete(tool, key)
 			return nil
@@ -408,7 +471,7 @@ func setToolMembers(tool map[string]jsontext.Value, facts, tags, arguments strin
 		return err
 	}
 	var factValues map[string]jsontext.Value
-	if strings.TrimSpace(facts) != "" {
+	if strings.TrimSpace(facts) != "" && !unchanged("facts") {
 		if err := jsonv2.Unmarshal([]byte(facts), &factValues); err != nil || factValues == nil {
 			return errors.New(`write facts as a JSON object, such as {"readOnly": true}`)
 		}
@@ -441,6 +504,88 @@ func setToolMembers(tool map[string]jsontext.Value, facts, tags, arguments strin
 		argTypes[strings.TrimSpace(line[:i])] = line[i+1:]
 	}
 	return set("arguments", argTypes, len(argTypes) == 0)
+}
+
+// factsText, tagsText and argumentsText write a tool's members as the
+// editor shows them.
+func factsText(facts map[string]jsontext.Value) string {
+	if len(facts) == 0 {
+		return ""
+	}
+	data, _ := jsonv2.Marshal(facts, jsonv2.Deterministic(true), jsontext.WithIndent("  "))
+	return string(data)
+}
+
+func tagsText(tags []string) string { return strings.Join(tags, "\n") }
+
+func argumentsText(arguments map[string]string) string {
+	var b strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(arguments)) {
+		b.WriteString(name + " " + arguments[name] + "\n")
+	}
+	return b.String()
+}
+
+// onlyFixes refuses a fix that changes what drift review or the proxy
+// editor decides: proxies, their upstreams and drift settings, and approved
+// definitions. A fix may remove a tool, or, under drift review, its
+// approved definition; it may change anything else in a tool entry.
+// Definitions are compared exactly, including members their fingerprint
+// leaves out, such as _meta.
+func onlyFixes(before, after []byte) error {
+	var old, fixed map[string]map[string]jsontext.Value
+	if err := jsonv2.Unmarshal(before, &old); err != nil {
+		return errors.New("the active approved_tools.json cannot be read, so it can only be fixed with the break-glass command line")
+	}
+	if err := jsonv2.Unmarshal(after, &fixed); err != nil || fixed == nil {
+		return fmt.Errorf("approved_tools.json cannot be read: %v", err)
+	}
+	if len(old) != len(fixed) {
+		return errors.New("a fix cannot add or remove proxies; use the proxy editor once the set compiles")
+	}
+	for name, proxy := range fixed {
+		before, ok := old[name]
+		if !ok {
+			return errors.New("a fix cannot add or remove proxies; use the proxy editor once the set compiles")
+		}
+		shown := driftreview.ShownName(name)
+		for _, key := range []string{"upstream", "drift"} {
+			if canonical(before[key]) != canonical(proxy[key]) {
+				return fmt.Errorf("a fix cannot change the upstream or drift settings of %s", shown)
+			}
+		}
+		var oldTools, tools map[string]map[string]jsontext.Value
+		jsonv2.Unmarshal(before["tools"], &oldTools)
+		if err := jsonv2.Unmarshal(proxy["tools"], &tools); err != nil {
+			return fmt.Errorf("the tools of %s cannot be read: %v", shown, err)
+		}
+		for tool, entry := range tools {
+			previous, ok := oldTools[tool]
+			if !ok {
+				return fmt.Errorf("a fix cannot add tool %s to %s", driftreview.ShownName(tool), shown)
+			}
+			was, is := canonical(previous["definition"]), canonical(entry["definition"])
+			switch {
+			case is != "" && is != was:
+				return fmt.Errorf("a fix cannot add or change the approved definition of %s on %s; approve definitions in the review queue", driftreview.ShownName(tool), shown)
+			case is == "" && was != "" && !underDrift(before):
+				return fmt.Errorf("on %s, which is not under drift review, removing the definition of %s can allow more; remove the tool instead", shown, driftreview.ShownName(tool))
+			}
+		}
+	}
+	return nil
+}
+
+// canonical writes a JSON value in canonical form, or "" for none or null.
+func canonical(v jsontext.Value) string {
+	if len(bytes.TrimSpace(v)) == 0 || string(bytes.TrimSpace(v)) == "null" {
+		return ""
+	}
+	c := v.Clone()
+	if err := c.Canonicalize(); err != nil {
+		return string(v)
+	}
+	return string(c)
 }
 
 // text turns editor text into a file: browsers send line breaks as CRLF,

@@ -1,9 +1,13 @@
 package policy
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -89,23 +93,28 @@ func (s *store) unfinishedSeed(set string) (bool, error) {
 	for _, e := range entries {
 		name := e.Name()
 		switch {
-		case name == lockFile || isStoreTemp(name, ".lock-new-", "."+pointerFile+"-", "."+logFile+"-", "."+setsDir+"-new-"):
+		// The lock and the files the store prepares before renaming them
+		// into place are empty regular files, and a prepared directory is
+		// empty; anything else under such a name is not the store's.
+		case name == lockFile || isStoreTemp(name, ".lock-new-", "."+pointerFile+"-", "."+logFile+"-"):
+			if info, err := e.Info(); err != nil || !info.Mode().IsRegular() || (info.Size() != 0 && name == lockFile) {
+				return false, fmt.Errorf("%w: it holds %q, which is not a file the store left", ErrNotEmpty, name)
+			}
+		case isStoreTemp(name, "."+setsDir+"-new-"):
+			if !e.IsDir() || !s.emptyDir(name) {
+				return false, fmt.Errorf("%w: it holds %q, which is not a directory the store left", ErrNotEmpty, name)
+			}
 		case name == setsDir && e.IsDir():
 			var err error
 			if hasSet, err = s.onlySet(set); err != nil {
 				return false, err
 			}
 		case name == logFile && e.Type().IsRegular():
-			// An unreadable line is the seed's own entry cut short by a
-			// crash, since nothing else writes a store with no active
-			// pointer; the seed is then logged again.
-			log, _ := ReadLog(s.root)
-			for _, entry := range log {
-				if entry.Action != SeedAction || entry.Set != set {
-					return false, fmt.Errorf("%w: its decision log records decisions but it has no active pointer", ErrNotEmpty)
-				}
+			var err error
+			if logged, err = s.seedLog(set); err != nil {
+				return false, err
 			}
-			logged, hasLog = len(log) > 0, true
+			hasLog = true
 		default:
 			return false, fmt.Errorf("%w: it holds %q but no active pointer", ErrNotEmpty, name)
 		}
@@ -114,6 +123,47 @@ func (s *store) unfinishedSeed(set string) (bool, error) {
 	// set is not one a seed left.
 	if hasLog && !hasSet {
 		return false, fmt.Errorf("%w: it has a decision log but no policy set", ErrNotEmpty)
+	}
+	return logged, nil
+}
+
+// emptyDir reports whether a store directory can be read and is empty.
+func (s *store) emptyDir(name string) bool {
+	dir, err := s.dir.Open(name)
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	_, err = dir.Readdirnames(1)
+	return errors.Is(err, io.EOF)
+}
+
+// seedLog checks that the decision log records only seeds of set, and
+// reports whether it records one. Only its last line may be unreadable, and
+// only when the log does not end with a line break: that is the seed's own
+// entry, cut short by a crash, and the seed is then logged again.
+func (s *store) seedLog(set string) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(s.root, logFile))
+	if err != nil {
+		return false, err
+	}
+	lines := strings.Split(string(data), "\n")
+	logged := false
+	for i, line := range lines {
+		if line == "" {
+			continue
+		}
+		var entry LogEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			if i == len(lines)-1 {
+				continue
+			}
+			return false, fmt.Errorf("%w: its decision log holds an unreadable line but it has no active pointer", ErrNotEmpty)
+		}
+		if entry.Action != SeedAction || entry.Set != set {
+			return false, fmt.Errorf("%w: its decision log records decisions but it has no active pointer", ErrNotEmpty)
+		}
+		logged = true
 	}
 	return logged, nil
 }

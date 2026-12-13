@@ -300,6 +300,13 @@ func writeBrokenSet(t *testing.T, store string) string {
 	t.Helper()
 	files := activeFiles(t, store)
 	files["approved_tools.json"] = []byte(`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + approvedChange + `,"undeclaredArguments":"refuse"}}}}`)
+	return writeActiveSet(t, store, files)
+}
+
+// writeActiveSet stores files as an intact set, whether or not it compiles,
+// and makes it active.
+func writeActiveSet(t *testing.T, store string, files map[string][]byte) string {
+	t.Helper()
 	set := setFingerprint(files)
 	hashes := map[string]string{}
 	for _, name := range policy.Files {
@@ -400,5 +407,89 @@ func TestAPreviewForAnEarlierActivationPublishesNothing(t *testing.T) {
 	res := d.post("/policy/publish", cookie, form)
 	if !strings.Contains(res.Header.Get("Location"), "done=stale") || active(t, d.cfg.store) != form.Get("base") {
 		t.Fatalf("stale publish: %d %s", res.StatusCode, res.Header.Get("Location"))
+	}
+}
+
+func TestFixEditsSeveralFilesButNotApprovals(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	if res := d.get("/policy/fix", cookie); res.StatusCode != http.StatusConflict {
+		t.Fatalf("fix of a working set: %d", res.StatusCode)
+	}
+	writeBrokenSet(t, d.cfg.store)
+	files := activeFiles(t, d.cfg.store)
+	// A check's hypothetical tool holds the removed setting too, so no
+	// single editor save can fix the set.
+	files["checks.json"] = []byte(`[{"caller":{"issuer":"i","subject":"s"},"proxy":"governed","upstream":"` + upstream + `","tool":"x","hypotheticalTool":{"undeclaredArguments":"refuse"},"expect":"permitted"}]`)
+	writeActiveSet(t, d.cfg.store, files)
+	if page, _ := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "proxy": {"governed"}, "tool": {"change"}}, ""); !strings.Contains(page, "would be refused") {
+		t.Fatalf("a single save fixed a set broken in two places: %s", page)
+	}
+	fixed := `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + approvedChange + `}}}}`
+	goodCheck := `[{"caller":{"issuer":"i","subject":"s"},"proxy":"governed","upstream":"` + upstream + `","tool":"x","hypotheticalTool":{},"expect":"permitted"}]`
+	fix := func(tools, checks string) url.Values {
+		return url.Values{"kind": {"fix"}, "rules": {string(files["rules.cedar"])}, "tools_json": {tools}, "checks": {checks}}
+	}
+	for name, tools := range map[string]string{
+		"a changed definition":   `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + changedChange + `}}}}`,
+		"a changed upstream":     `{"governed":{"upstream":"https://other.example","drift":{},"tools":{"change":{"definition":` + approvedChange + `}}}}`,
+		"a new tool":             `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + approvedChange + `},"x":{}}}}`,
+		"changed drift settings": `{"governed":{"upstream":"` + upstream + `","drift":{"rejectedTools":{"change":["f"]}},"tools":{"change":{"definition":` + approvedChange + `}}}}`,
+	} {
+		if page, _ := d.edit(cookie, csrf, fix(tools, goodCheck), ""); !strings.Contains(page, "a fix cannot") {
+			t.Fatalf("%s was accepted: %s", name, page)
+		}
+	}
+	if _, res := d.edit(cookie, csrf, fix(fixed, goodCheck), "drop removed setting everywhere"); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("fix: %d %s", res.StatusCode, body(t, res))
+	}
+	if _, _, err := policy.LoadSet(d.cfg.store, active(t, d.cfg.store)); err != nil {
+		t.Fatalf("the fixed set does not load: %v", err)
+	}
+	if entry := lastEntry(t, d.cfg.store); entry.Action != "fix" {
+		t.Fatalf("log entry %+v", entry)
+	}
+}
+
+func TestWithdrawingIsOnlyForDriftReview(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	d.edit(cookie, csrf, url.Values{"kind": {"proxy"}, "proxy": {"governed"}, "upstream": {upstream}}, "drift off")
+	page, _ := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "proxy": {"governed"}, "tool": {"change"}, "withdraw": {"1"}}, "")
+	if !strings.Contains(page, "remove the tool instead") {
+		t.Fatalf("withdrawal without drift review: %s", page)
+	}
+}
+
+func TestANewUpstreamOrProxyStartsWithoutOldDecisions(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	fp := d.queue("change", changedChange)
+	d.post("/decide", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "tool": {"change"}, "fingerprint": {fp}, "base": {active(t, d.cfg.store)}, "action": {"reject"}})
+	d.edit(cookie, csrf, url.Values{"kind": {"proxy"}, "proxy": {"governed"}, "upstream": {"https://replacement.example/mcp"}, "drift": {"1"}}, "move")
+	snapshot, _, _ := policy.LoadSet(d.cfg.store, active(t, d.cfg.store))
+	if view, _ := snapshot.Drift("governed"); view.Rejected("change", fp) {
+		t.Fatal("a rejection made for the previous upstream was kept")
+	}
+	// Instructions left under a name no proxy has do not apply to a new
+	// proxy given that name.
+	files := map[string][]byte{"approved_tools.json": []byte(`{}`), "approved_instructions.json": []byte(`{"billing":"Old text."}`)}
+	e := edit{form: url.Values{"kind": {"proxy"}, "new": {"1"}, "proxy": {"billing"}, "upstream": {"https://billing.example"}, "drift": {"1"}}}
+	if _, err := e.apply(files); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(files["approved_instructions.json"]), "Old text.") {
+		t.Fatalf("stale instructions kept: %s", files["approved_instructions.json"])
+	}
+}
+
+func TestUnchangedToolMembersKeepTheirExactValues(t *testing.T) {
+	old := map[string]jsontext.Value{"tags": jsontext.Value(`["two\nlines"]`), "arguments": jsontext.Value(`{"region ":"string"}`)}
+	tool := map[string]jsontext.Value{}
+	if err := setToolMembers(tool, old, `{"readOnly": true}`, tagsText([]string{"two\nlines"}), argumentsText(map[string]string{"region ": "string"})); err != nil {
+		t.Fatal(err)
+	}
+	if string(tool["tags"]) != `["two\nlines"]` || string(tool["arguments"]) != `{"region ":"string"}` || string(tool["facts"]) != `{"readOnly":true}` {
+		t.Fatalf("tool %v", tool)
 	}
 }

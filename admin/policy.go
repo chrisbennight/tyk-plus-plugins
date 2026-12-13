@@ -411,7 +411,6 @@ func (e edit) editTool(inventory map[string]map[string]jsontext.Value) error {
 			// matching, which can allow more.
 			return errors.New("withdrawing a definition stops calls only under drift review; on this proxy, remove the tool instead")
 		}
-		old := maps.Clone(tool)
 		// The entry keeps only what the gateway reads, so editing a tool
 		// also drops a setting a newer build refuses, such as the removed
 		// undeclaredArguments.
@@ -425,7 +424,7 @@ func (e edit) editTool(inventory map[string]map[string]jsontext.Value) error {
 			// one is left to drift review.
 			delete(tool, "definition")
 		}
-		if err := setToolMembers(tool, old, e.get("facts"), e.get("tags"), e.get("arguments")); err != nil {
+		if err := setToolMembers(tool, e.get("facts"), e.get("tags"), e.get("arguments")); err != nil {
 			return err
 		}
 		tools[name] = tool
@@ -439,98 +438,50 @@ func (e edit) editTool(inventory map[string]map[string]jsontext.Value) error {
 }
 
 // setToolMembers sets a tool's facts, tags and arguments from their editor
-// text, removing those left empty. A member whose text is what the page
-// showed for it in old is kept exactly as it was, since some values, such as
-// a tag holding a line break, have no exact form as editor text.
-func setToolMembers(tool, old map[string]jsontext.Value, facts, tags, arguments string) error {
-	var oldFacts map[string]jsontext.Value
-	var oldTags []string
-	var oldArguments map[string]string
-	jsonv2.Unmarshal(old["facts"], &oldFacts)
-	jsonv2.Unmarshal(old["tags"], &oldTags)
-	jsonv2.Unmarshal(old["arguments"], &oldArguments)
-	shown := map[string]string{"facts": factsText(oldFacts), "tags": tagsText(oldTags), "arguments": argumentsText(oldArguments)}
-	submitted := map[string]string{"facts": facts, "tags": tags, "arguments": arguments}
-	unchanged := func(key string) bool {
-		// Only line endings, on both sides as a browser sends them, and the
-		// final line break are ignored, since a space at either end of a tag
-		// or argument name is part of it.
-		same := strings.TrimRight(strings.ReplaceAll(submitted[key], "\r\n", "\n"), "\n") == strings.TrimRight(strings.ReplaceAll(shown[key], "\r\n", "\n"), "\n")
-		if same {
-			if raw, ok := old[key]; ok {
-				tool[key] = raw
-			}
-		}
-		return same
-	}
-	set := func(key string, value any, empty bool) error {
-		if unchanged(key) {
-			return nil
-		}
-		if empty {
+// text, each written as JSON so every value, spaces and line breaks
+// included, round-trips exactly, and removes those left empty.
+func setToolMembers(tool map[string]jsontext.Value, facts, tags, arguments string) error {
+	set := func(key, text, example string, value any) error {
+		if strings.TrimSpace(text) == "" {
 			delete(tool, key)
 			return nil
 		}
+		if err := jsonv2.Unmarshal([]byte(text), value); err != nil {
+			return fmt.Errorf("write %s as JSON, such as %s: %v", key, example, err)
+		}
 		encoded, err := jsonv2.Marshal(value, jsonv2.Deterministic(true))
+		if err != nil {
+			return err
+		}
 		tool[key] = encoded
-		return err
+		return nil
 	}
 	var factValues map[string]jsontext.Value
-	if strings.TrimSpace(facts) != "" && !unchanged("facts") {
-		if err := jsonv2.Unmarshal([]byte(facts), &factValues); err != nil || factValues == nil {
-			return errors.New(`write facts as a JSON object, such as {"readOnly": true}`)
-		}
-	}
-	if err := set("facts", factValues, len(factValues) == 0); err != nil {
-		return err
-	}
-	// Rules match tags exactly, so a tag keeps its spaces; only blank
-	// lines are skipped.
 	var tagList []string
-	for _, line := range strings.Split(tags, "\n") {
-		if tag := strings.TrimSuffix(line, "\r"); strings.TrimSpace(tag) != "" && !slices.Contains(tagList, tag) {
-			tagList = append(tagList, tag)
-		}
-	}
-	if err := set("tags", tagList, len(tagList) == 0); err != nil {
+	var argTypes map[string]string
+	if err := set("facts", facts, `{"readOnly": true}`, &factValues); err != nil {
 		return err
 	}
-	argTypes := map[string]string{}
-	// The type is the last word, and the name everything before the space
-	// that precedes it, so a name keeps any other character, spaces
-	// included, as the editor shows it.
-	for _, line := range strings.Split(arguments, "\n") {
-		line = strings.TrimRight(line, " \t\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		i := strings.LastIndexAny(line, " \t")
-		if i < 0 {
-			return fmt.Errorf("write each argument as its name and type, such as \"count long\", not %q", line)
-		}
-		argTypes[line[:i]] = line[i+1:]
+	if err := set("tags", tags, `["billing", "read"]`, &tagList); err != nil {
+		return err
 	}
-	return set("arguments", argTypes, len(argTypes) == 0)
+	return set("arguments", arguments, `{"count": "long"}`, &argTypes)
 }
 
 // factsText, tagsText and argumentsText write a tool's members as the
-// editor shows them.
-func factsText(facts map[string]jsontext.Value) string {
-	if len(facts) == 0 {
+// editor shows them: as JSON, or nothing when empty.
+func factsText(facts map[string]jsontext.Value) string { return jsonText(facts, len(facts)) }
+
+func tagsText(tags []string) string { return jsonText(tags, len(tags)) }
+
+func argumentsText(arguments map[string]string) string { return jsonText(arguments, len(arguments)) }
+
+func jsonText(v any, n int) string {
+	if n == 0 {
 		return ""
 	}
-	data, _ := jsonv2.Marshal(facts, jsonv2.Deterministic(true), jsontext.WithIndent("  "))
+	data, _ := jsonv2.Marshal(v, jsonv2.Deterministic(true), jsontext.WithIndent("  "))
 	return string(data)
-}
-
-func tagsText(tags []string) string { return strings.Join(tags, "\n") }
-
-func argumentsText(arguments map[string]string) string {
-	var b strings.Builder
-	for _, name := range slices.Sorted(maps.Keys(arguments)) {
-		b.WriteString(name + " " + arguments[name] + "\n")
-	}
-	return b.String()
 }
 
 // onlyFixes refuses a fix that changes what drift review or the proxy

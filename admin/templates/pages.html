@@ -395,7 +395,7 @@
   {{if $.Reviewer}}<p><button type="submit">Preview…</button></p>{{end}}
 </form>
 <h2>Tools</h2>
-<p>Facts and tags are what rules read about a tool; arguments are the call arguments rules may read, each with its type: string, long or boolean.</p>
+<p>Facts and tags are what rules read about a tool; arguments are the call arguments rules may read, each with its type: string, long or boolean. Each is written as JSON, so names and values are exact.</p>
 {{range .Tools}}
 <form method="post" action="{{$.Base}}/policy/preview" class="edit">
   <h3>{{.Shown}}{{if .Approved}} <span class="ok">definition approved</span>{{else if $.Content.Drift}} <span class="refused">no approved definition</span>{{end}}</h3>
@@ -406,8 +406,8 @@
   <input type="hidden" name="proxy" value="{{$.Content.Proxy}}">
   <input type="hidden" name="tool" value="{{.Name}}">
   <label>Facts (a JSON object)<textarea name="facts" rows="4" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Facts}}</textarea></label>
-  <label>Tags (one per line)<textarea name="tags" rows="3" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Tags}}</textarea></label>
-  <label>Arguments (one per line: name and type)<textarea name="arguments" rows="3" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Arguments}}</textarea></label>
+  <label>Tags (a JSON array of strings)<textarea name="tags" rows="3" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Tags}}</textarea></label>
+  <label>Arguments (a JSON object of names and types)<textarea name="arguments" rows="3" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Arguments}}</textarea></label>
   {{if and .Approved $.Reviewer $.Content.Drift}}<label class="check"><input type="checkbox" name="withdraw" value="1"> Withdraw the approved definition, so calls are refused until a definition is approved again</label>{{end}}
   {{if $.Reviewer}}<p><button type="submit">Preview…</button></p>{{end}}
 </form>
@@ -436,8 +436,8 @@
   <label for="new-tool">Name, as the upstream lists it</label>
   <input type="text" id="new-tool" name="tool" required>
   <label>Facts (a JSON object)<textarea name="facts" rows="4" spellcheck="false"></textarea></label>
-  <label>Tags (one per line)<textarea name="tags" rows="3" spellcheck="false"></textarea></label>
-  <label>Arguments (one per line: name and type)<textarea name="arguments" rows="3" spellcheck="false"></textarea></label>
+  <label>Tags (a JSON array of strings)<textarea name="tags" rows="3" spellcheck="false"></textarea></label>
+  <label>Arguments (a JSON object of names and types)<textarea name="arguments" rows="3" spellcheck="false"></textarea></label>
   <p>Without drift review, a tool in the set can be called whenever the rules permit it.</p>
   <p><button type="submit">Preview…</button></p>
 </form>

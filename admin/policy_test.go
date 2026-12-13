@@ -153,7 +153,7 @@ func TestToolFactsChangeWithoutTouchingTheApprovedDefinition(t *testing.T) {
 	cookie, csrf := d.signIn(reviewer)
 	before := approvedFingerprint(t, d.cfg.store, "change")
 	_, res := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "proxy": {"governed"}, "tool": {"change"},
-		"facts": {`{"readOnly": false}`}, "tags": {"billing\r\nwrites\r\n"}, "arguments": {"count long\r\ncustomer:id string"}}, "describe change")
+		"facts": {`{"readOnly": false}`}, "tags": {"[\"billing\",\r\n \"writes\"]"}, "arguments": {"{\"count\": \"long\", \"customer:id\": \"string\"}"}}, "describe change")
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("publish: %d %s", res.StatusCode, body(t, res))
 	}
@@ -171,7 +171,7 @@ func TestToolFactsChangeWithoutTouchingTheApprovedDefinition(t *testing.T) {
 	}
 	// The page shows them for the next edit.
 	page := html.UnescapeString(body(t, d.get("/policy/proxy?proxy=governed", cookie)))
-	if !strings.Contains(page, `"readOnly": false`) || !strings.Contains(page, "count long") {
+	if !strings.Contains(page, `"readOnly": false`) || !strings.Contains(page, `"count": "long"`) {
 		t.Fatalf("proxy page: %s", page)
 	}
 }
@@ -189,7 +189,7 @@ func TestDriftReviewAloneAddsAndRemovesTools(t *testing.T) {
 	}
 	// Without drift review, the editors add and remove tools.
 	d.edit(cookie, csrf, url.Values{"kind": {"proxy"}, "new": {"1"}, "proxy": {"open"}, "upstream": {"https://open.example"}}, "unreviewed upstream")
-	if _, res := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "new": {"1"}, "proxy": {"open"}, "tool": {"lookup"}, "tags": {"read"}}, "add lookup"); res.StatusCode != http.StatusSeeOther {
+	if _, res := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "new": {"1"}, "proxy": {"open"}, "tool": {"lookup"}, "tags": {`["read"]`}}, "add lookup"); res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("add tool: %d %s", res.StatusCode, body(t, res))
 	}
 	if _, res := d.edit(cookie, csrf, url.Values{"kind": {"remove-tool"}, "proxy": {"open"}, "tool": {"lookup"}}, "drop lookup"); res.StatusCode != http.StatusSeeOther {
@@ -253,7 +253,7 @@ func TestChangingTheUpstreamStartsItsReviewAgain(t *testing.T) {
 	cookie, csrf := d.signIn(reviewer)
 	fp := d.queueInstructions("Use with care.")
 	d.post("/decide", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "instructions": {"1"}, "fingerprint": {fp}, "base": {active(t, d.cfg.store)}, "action": {"approve"}})
-	d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "proxy": {"governed"}, "tool": {"change"}, "tags": {"writes"}}, "tag change")
+	d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "proxy": {"governed"}, "tool": {"change"}, "tags": {`["writes"]`}}, "tag change")
 	_, res := d.edit(cookie, csrf, url.Values{"kind": {"proxy"}, "proxy": {"governed"}, "upstream": {"https://replacement.example/mcp"}, "drift": {"1"}}, "move upstream")
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("publish: %d %s", res.StatusCode, body(t, res))
@@ -483,39 +483,32 @@ func TestANewUpstreamOrProxyStartsWithoutOldDecisions(t *testing.T) {
 	}
 }
 
-func TestUnchangedToolMembersKeepTheirExactValues(t *testing.T) {
-	// An added argument leaves the spelling of the others alone.
-	added := map[string]jsontext.Value{}
-	if err := setToolMembers(added, map[string]jsontext.Value{"arguments": jsontext.Value(`{"region ":"string"}`)}, "", "", argumentsText(map[string]string{"region ": "string", " count": "long"})); err != nil {
-		t.Fatal(err)
-	}
-	if string(added["arguments"]) != `{" count":"long","region ":"string"}` {
-		t.Fatalf("arguments %s", added["arguments"])
-	}
-	old := map[string]jsontext.Value{"tags": jsontext.Value(`["two\nlines"]`), "arguments": jsontext.Value(`{"region ":"string"}`)}
+func TestToolMembersRoundTripExactly(t *testing.T) {
+	// Values the old line-per-entry form could not hold: line breaks,
+	// spaces at either end, and colons.
+	tags := []string{"two\r\nlines", "billing ", " read"}
+	arguments := map[string]string{"region ": "string", "customer:id": "long"}
 	tool := map[string]jsontext.Value{}
-	if err := setToolMembers(tool, old, `{"readOnly": true}`, tagsText([]string{"two\nlines"}), argumentsText(map[string]string{"region ": "string"})); err != nil {
+	if err := setToolMembers(tool, factsText(map[string]jsontext.Value{"cost": jsontext.Value("1")}), tagsText(tags), argumentsText(arguments)); err != nil {
 		t.Fatal(err)
 	}
-	// A tag holding CRLF, shown and sent back as the browser sends it, is
-	// unchanged.
-	crlf := map[string]jsontext.Value{}
-	if err := setToolMembers(crlf, map[string]jsontext.Value{"tags": jsontext.Value(`["billing\r\nread"]`)}, "", "billing\r\nread", ""); err != nil {
-		t.Fatal(err)
-	}
-	if string(crlf["tags"]) != `["billing\r\nread"]` {
-		t.Fatalf("tags %s", crlf["tags"])
-	}
-	// Removing a space at the end of a tag is a change.
-	trimmed := map[string]jsontext.Value{}
-	if err := setToolMembers(trimmed, map[string]jsontext.Value{"tags": jsontext.Value(`["billing "]`)}, "", "billing", ""); err != nil {
-		t.Fatal(err)
-	}
-	if string(trimmed["tags"]) != `["billing"]` {
-		t.Fatalf("tags %s", trimmed["tags"])
-	}
-	if string(tool["tags"]) != `["two\nlines"]` || string(tool["arguments"]) != `{"region ":"string"}` || string(tool["facts"]) != `{"readOnly":true}` {
+	var gotTags []string
+	var gotArguments map[string]string
+	json.Unmarshal(tool["tags"], &gotTags)
+	json.Unmarshal(tool["arguments"], &gotArguments)
+	if !slices.Equal(gotTags, tags) || len(gotArguments) != 2 || gotArguments["region "] != "string" || string(tool["facts"]) != `{"cost":1}` {
 		t.Fatalf("tool %v", tool)
+	}
+	// Adding a tag leaves the others exactly as they were.
+	if err := setToolMembers(tool, "", tagsText(append(tags, "new")), ""); err != nil {
+		t.Fatal(err)
+	}
+	json.Unmarshal(tool["tags"], &gotTags)
+	if !slices.Equal(gotTags, append(tags, "new")) {
+		t.Fatalf("tags %v", gotTags)
+	}
+	if err := setToolMembers(tool, "", "billing", ""); err == nil {
+		t.Fatal("tags that are not JSON were accepted")
 	}
 }
 

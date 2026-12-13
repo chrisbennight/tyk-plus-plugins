@@ -88,7 +88,19 @@ func Seed(root, source, label string, actor Actor, now func() time.Time) (string
 // be read, or that names a set that cannot be read, is an error: the gateway
 // cannot enforce it, and seeding over it could replace someone's policy.
 func activeSet(root string) (string, bool, error) {
+	// Only a regular file is read, so a special file in its place, such as
+	// a pipe no one writes, cannot hang the seed.
+	if info, err := os.Lstat(filepath.Join(root, pointerFile)); err == nil && !info.Mode().IsRegular() {
+		return "", false, fmt.Errorf("%w: its active pointer is not a regular file", ErrNotEmpty)
+	}
 	pointer, err := ReadPointer(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Another seed may rename its pointer into place between the read
+		// and the check below; read it once more before deciding.
+		if _, statErr := os.Lstat(filepath.Join(root, pointerFile)); statErr == nil {
+			pointer, err = ReadPointer(root)
+		}
+	}
 	if err == nil {
 		if _, _, err := ReadSet(root, pointer.Set); err != nil {
 			return pointer.Set, false, fmt.Errorf("the active pointer names set %s, which cannot be read: %w", pointer.Set, err)
@@ -122,7 +134,7 @@ func inspectSeed(root, set string) (bool, error) {
 	} else if err != nil {
 		return false, err
 	}
-	logged, hasSets := false, false
+	logged, hasSets, hasPointer := false, false, false
 	for _, e := range entries {
 		name := e.Name()
 		path := filepath.Join(root, name)
@@ -140,6 +152,8 @@ func inspectSeed(root, set string) (bool, error) {
 				return false, fmt.Errorf("%w: it holds %q, which is not a file the store left", ErrNotEmpty, name)
 			}
 		case isStoreTemp(name, "."+pointerFile+"-", "."+logFile+"-"):
+			// A seed prepares its pointer only after its log and set.
+			hasPointer = hasPointer || isStoreTemp(name, "."+pointerFile+"-")
 			info, err := e.Info()
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
@@ -175,6 +189,9 @@ func inspectSeed(root, set string) (bool, error) {
 	if hasSets && !logged {
 		return false, fmt.Errorf("%w: it holds a policy set, or one being written, that no seed recorded", ErrNotEmpty)
 	}
+	if hasPointer && (!logged || !hasSets) {
+		return false, fmt.Errorf("%w: it holds an active pointer being written, which a seed writes only after its log and set", ErrNotEmpty)
+	}
 	return logged, nil
 }
 
@@ -202,10 +219,17 @@ func seedLog(path, set string) (bool, error) {
 	line, ok := strings.CutSuffix(string(data), "\n")
 	var recorded LogEntry
 	if !ok || strings.Contains(line, "\n") || json.Unmarshal([]byte(line), &recorded) != nil ||
-		recorded.Action != SeedAction || recorded.Set != set || recorded.Time == "" || recorded.Actor.Issuer == "" {
+		recorded.Action != SeedAction || recorded.Set != set || recorded.Base != "" ||
+		recorded.Actor.Issuer == "" || recorded.Actor.Subject == "" || !validTime(recorded.Time) {
 		return false, fmt.Errorf("%w: its decision log is not one a seed of this policy wrote, but it has no active pointer", ErrNotEmpty)
 	}
 	return true, nil
+}
+
+// validTime reports whether t is a time as the seed writes it.
+func validTime(t string) bool {
+	_, err := time.Parse(time.RFC3339Nano, t)
+	return err == nil
 }
 
 // replaceLog replaces the decision log with entries by renaming a completed,
@@ -254,9 +278,10 @@ func onlySet(root, set string) error {
 	for _, e := range entries {
 		switch name := e.Name(); {
 		case isStoreTemp(name, ".staging-") && e.IsDir():
-		case name == set:
-			// Only an intact copy of the seed set itself is kept; anything
-			// else under its name is someone's damaged set, never replaced.
+		case name == set && e.IsDir():
+			// Only an intact copy of the seed set itself is kept, stored in
+			// the store rather than linked from elsewhere; anything else
+			// under its name is someone's, never replaced.
 			if _, _, err := ReadSet(root, set); err != nil {
 				return fmt.Errorf("%w: it holds a damaged copy of policy set %s: %v", ErrNotEmpty, set, err)
 			}

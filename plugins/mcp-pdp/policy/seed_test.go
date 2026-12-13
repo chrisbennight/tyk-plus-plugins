@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -283,7 +284,7 @@ func TestRollbackToASetThatCannotLoadIsNotLogged(t *testing.T) {
 func TestSeedAcceptsTheStoresOwnTemporaryNames(t *testing.T) {
 	store := t.TempDir()
 	os.WriteFile(filepath.Join(store, ".lock"), nil, 0o644)
-	os.WriteFile(filepath.Join(store, ".active-0123456789abcdef"), []byte("{"), 0o644)
+	os.WriteFile(filepath.Join(store, ".decisions.log-0123456789abcdef"), []byte("{"), 0o644)
 	if _, seeded, err := Seed(store, writeSource(t, permitAll, "{}", "[]"), "", seeder, epoch); err != nil || !seeded {
 		t.Fatalf("Seed = %v, %v", seeded, err)
 	}
@@ -382,6 +383,32 @@ func TestSeedRefusesWhatOnlyAnotherWriterLeaves(t *testing.T) {
 		},
 		"a prepared lock with content": func(store string) {
 			os.WriteFile(filepath.Join(store, ".lock-new-0123456789abcdef"), []byte("x"), 0o644)
+		},
+		"a prepared pointer with no log or set": func(store string) {
+			os.WriteFile(filepath.Join(store, ".active-0123456789abcdef"), []byte("{}"), 0o644)
+		},
+		"a seed entry with a base": func(store string) {
+			line, _ := json.Marshal(LogEntry{Time: "1970-01-01T00:00:00Z", Actor: seeder, Action: SeedAction, Set: set, Base: "x"})
+			os.WriteFile(filepath.Join(store, "decisions.log"), append(line, '\n'), 0o644)
+		},
+		"a seed entry with a malformed time": func(store string) {
+			line, _ := json.Marshal(LogEntry{Time: "yesterday", Actor: seeder, Action: SeedAction, Set: set})
+			os.WriteFile(filepath.Join(store, "decisions.log"), append(line, '\n'), 0o644)
+		},
+		"the seed set linked from outside the store": func(store string) {
+			outside := t.TempDir()
+			if _, _, err := Seed(outside, source, "", seeder, epoch); err != nil {
+				t.Fatal(err)
+			}
+			line, _ := json.Marshal(LogEntry{Time: "1970-01-01T00:00:00Z", Actor: seeder, Action: SeedAction, Set: set})
+			os.WriteFile(filepath.Join(store, "decisions.log"), append(line, '\n'), 0o644)
+			os.Mkdir(filepath.Join(store, "sets"), 0o755)
+			os.Symlink(filepath.Join(outside, "sets", set), filepath.Join(store, "sets", set))
+		},
+		"a pipe for the active pointer": func(store string) {
+			if err := syscall.Mkfifo(filepath.Join(store, "active"), 0o644); err != nil {
+				t.Skip("no named pipes here:", err)
+			}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

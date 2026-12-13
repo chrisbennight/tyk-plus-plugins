@@ -729,3 +729,13 @@ func TestFixLeavesValuesItDidNotChange(t *testing.T) {
 		t.Fatalf("an untouched upstream counted as changed: %v", err)
 	}
 }
+
+func TestEveryWithdrawnApprovalIsLogged(t *testing.T) {
+	before := []byte(`{"p":{"upstream":"u","drift":{},"tools":{"a":{"definition":` + approvedChange + `},"b":{"definition":` + approvedChange + `},"c":{}}},"q":{"upstream":"v","tools":{"d":{"definition":` + approvedChange + `}}}}`)
+	after := []byte(`{"p":{"upstream":"u","drift":{},"tools":{"a":{"definition":` + approvedChange + `},"b":{},"c":{}}}}`)
+	got := withdrawals(before, after)
+	if len(got) != 2 || got[0].Proxy != "p" || got[0].Tool != "b" || got[1].Proxy != "q" || got[1].Tool != "d" ||
+		got[0].Action != "withdraw-definition" || got[0].Fingerprint != fingerprint(t, approvedChange) {
+		t.Fatalf("withdrawals %+v", got)
+	}
+}

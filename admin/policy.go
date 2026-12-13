@@ -272,12 +272,7 @@ func (e edit) apply(files map[string][]byte) (policy.LogEntry, error) {
 			err = removeProxy(inventory, files, entry.Proxy)
 		case "tool", "remove-tool":
 			entry.Tool = e.get("tool")
-			withdrawn := e.withdrawnFingerprint(inventory)
-			if err = e.editTool(inventory); err == nil && withdrawn != "" {
-				// Withdrawing an approval is logged as such, with the
-				// fingerprint withdrawn, as Revoke logs it.
-				entry.Action, entry.Fingerprint = "withdraw-definition", withdrawn
-			}
+			err = e.editTool(inventory)
 		}
 		if err != nil {
 			return entry, err
@@ -389,27 +384,6 @@ func removeInstructions(files map[string][]byte, name string) error {
 		}
 	}
 	return nil
-}
-
-// withdrawnFingerprint returns the fingerprint of the approved definition a
-// tool edit withdraws, or "" when it withdraws none.
-func (e edit) withdrawnFingerprint(inventory map[string]map[string]jsontext.Value) string {
-	if e.get("kind") != "tool" || e.get("withdraw") != "1" {
-		return ""
-	}
-	var tools map[string]map[string]jsontext.Value
-	if jsonv2.Unmarshal(inventory[e.get("proxy")]["tools"], &tools) != nil {
-		return ""
-	}
-	definition := tools[e.get("tool")]["definition"]
-	if canonical(definition) == "" {
-		return ""
-	}
-	fingerprint, err := policy.DefinitionFingerprint(definition)
-	if err != nil {
-		return "unreadable"
-	}
-	return fingerprint
 }
 
 func (e edit) editTool(inventory map[string]map[string]jsontext.Value) error {
@@ -526,6 +500,45 @@ func jsonText(v any, n int) string {
 	}
 	data, _ := jsonv2.Marshal(v, jsonv2.Deterministic(true), jsontext.WithIndent("  "))
 	return string(data)
+}
+
+// withdrawals lists, as decisions to log, each approved definition an edit
+// removed, whether by withdrawing it, removing its tool or proxy, changing
+// the proxy's upstream or a fix, with the fingerprint withdrawn, as Revoke
+// logs it, so History shows every approval an edit took away.
+func withdrawals(before, after []byte) []policy.LogEntry {
+	approved := func(data []byte) map[[2]string]jsontext.Value {
+		out := map[[2]string]jsontext.Value{}
+		var inventory map[string]struct {
+			Tools map[string]struct {
+				Definition jsontext.Value `json:"definition"`
+			} `json:"tools"`
+		}
+		jsonv2.Unmarshal(data, &inventory)
+		for proxy, p := range inventory {
+			for tool, t := range p.Tools {
+				if canonical(t.Definition) != "" {
+					out[[2]string{proxy, tool}] = t.Definition
+				}
+			}
+		}
+		return out
+	}
+	old, kept := approved(before), approved(after)
+	var entries []policy.LogEntry
+	for _, key := range slices.SortedFunc(maps.Keys(old), func(a, b [2]string) int {
+		return strings.Compare(a[0]+"\x00"+a[1], b[0]+"\x00"+b[1])
+	}) {
+		if _, ok := kept[key]; ok {
+			continue
+		}
+		fingerprint, err := policy.DefinitionFingerprint(old[key])
+		if err != nil {
+			fingerprint = "unreadable"
+		}
+		entries = append(entries, policy.LogEntry{Action: "withdraw-definition", Proxy: key[0], Tool: key[1], Fingerprint: fingerprint})
+	}
+	return entries
 }
 
 // placeholderPrefix starts the text Fix shows in place of an approved
@@ -843,12 +856,13 @@ func (s *server) policyPublish(w http.ResponseWriter, r *http.Request, sess *ses
 		if active.Set != base || active.PromotedAt != promoted {
 			return nil, driftreview.ErrStale
 		}
+		before := files["approved_tools.json"]
 		entry, err := e.apply(files)
 		// Only the set the preview showed is published.
 		if err == nil && setFingerprint(files) != expect {
 			err = driftreview.ErrStale
 		}
-		return []policy.LogEntry{entry}, err
+		return append([]policy.LogEntry{entry}, withdrawals(before, files["approved_tools.json"])...), err
 	})
 	switch {
 	case errors.Is(err, driftreview.ErrStale):

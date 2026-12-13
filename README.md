@@ -37,7 +37,7 @@ On proxies with [Code Mode](gateway/code-mode.md) enabled, a client can find too
 
 ### Atomic policy sets and verifiable releases
 
-Rules, approved tools, approved instructions, and [activation checks](gateway/policy/README.md#activation-checks) (`checks.json`) publish together as an immutable, content-addressed policy set with `cedar-policy promote`. Candidate sets whose activation checks do not all pass are rejected before taking effect, and running gateways validate and swap sets in the background without locking the request path. Tagged releases build Tyk Gateway from source with the same Go toolchain as the plug-in and publish distroless Debian 13 images (`gateway`, `admin`, `sandbox`) to GitHub Container Registry, each tested, scanned, and attested with SLSA build provenance and an SPDX SBOM you can verify with `gh attestation verify`; see [RELEASING.md](RELEASING.md).
+Rules, approved tools, approved instructions, and [activation checks](gateway/policy/README.md#activation-checks) (`checks.json`) publish together as an immutable, content-addressed policy set, changed by reviewers in the [review dashboard](admin/README.md) and recorded with who changed it and why. Candidate sets whose activation checks do not all pass are rejected before taking effect, and running gateways validate and swap sets in the background without locking the request path. Tagged releases build Tyk Gateway from source with the same Go toolchain as the plug-in and publish distroless Debian 13 images (`gateway`, `admin`, `sandbox`) to GitHub Container Registry, each tested, scanned, and attested with SLSA build provenance and an SPDX SBOM you can verify with `gh attestation verify`; see [RELEASING.md](RELEASING.md).
 
 ## Architecture
 
@@ -99,7 +99,7 @@ Docker Compose refuses to start the gateway without these three secrets. `TYK_GW
 
 In the same shell, stop the stack with `docker compose down`.
 
-To run the drift review dashboard at `/extensions/admin/`, start Compose with `docker compose --profile admin up -d` after setting your OpenID Connect provider variables; see [`admin/README.md`](admin/README.md#running-it). To enable Code Mode, start the sandbox host with `docker compose -f sandbox/compose.yaml up -d` after providing its mutual-TLS certificates and publishing port `8443` to the gateway (or connecting them on a shared network; see [`sandbox/README.md`](sandbox/README.md#run-it)), then configure the gateway's [Code Mode settings](gateway/code-mode.md#settings).
+On first start, the one-shot `policy-init` service gives the empty policy store its starting set: the files in `POLICY_SEED_DIR` if you set it, or otherwise the built-in policy, which grants nothing. After that, change policy in the review dashboard at `/extensions/admin/`: start Compose with `docker compose --profile admin up -d` after setting your OpenID Connect provider variables; see [`admin/README.md`](admin/README.md#running-it). To enable Code Mode, start the sandbox host with `docker compose -f sandbox/compose.yaml up -d` after providing its mutual-TLS certificates and publishing port `8443` to the gateway (or connecting them on a shared network; see [`sandbox/README.md`](sandbox/README.md#run-it)), then configure the gateway's [Code Mode settings](gateway/code-mode.md#settings).
 
 ### Health checks
 

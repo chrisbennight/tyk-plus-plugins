@@ -126,7 +126,7 @@ func (s *server) revoke(w http.ResponseWriter, r *http.Request, sess *session) {
 		// Activation checks that expect the tool to be permitted refuse a
 		// set without its approval; the reviewer decides whether they go.
 		if n := s.permitChecks(r.PostFormValue("base"), proxy, tool); n > 0 {
-			s.fail(w, sess, http.StatusConflict, fmt.Sprintf("%d activation check(s) expect calls to this tool to be permitted, so its approval cannot be revoked while they stay. Tick the box to remove them with it, or change them with cedar-policy promote.", n))
+			s.fail(w, sess, http.StatusConflict, fmt.Sprintf("%d activation check(s) expect calls to this tool to be permitted, so its approval cannot be revoked while they stay. Tick the box to remove them with it, or change them on the Policy page.", n))
 			return
 		}
 	} else {

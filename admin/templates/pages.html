@@ -10,7 +10,7 @@
 <body>
 <header>
   <a class="brand" href="{{.Base}}/"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 128 128" fill="none"><g stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M22 42 A48 48 0 0 1 103 31 M111 62 A48 48 0 0 1 68 112 M54 112 A48 48 0 0 1 17 70"/><path d="M22 56 H48 M48 38 V76 M48 56 L66 74 L84 52 L106 42"/><circle class="hole" cx="16" cy="56" r="6" stroke-width="4"/><circle class="hole" cx="66" cy="74" r="5" stroke-width="4"/><circle class="dot" cx="108" cy="40" r="7" stroke-width="3.2"/></g></svg>Tyk Plus · Drift review</a>
-  {{if .User}}<nav aria-label="Pages"><a href="{{.Base}}/">Overview</a> <a href="{{.Base}}/history">History</a> <a href="{{.Base}}/maintenance">Maintenance</a></nav>{{end}}
+  {{if .User}}<nav aria-label="Pages"><a href="{{.Base}}/">Overview</a> <a href="{{.Base}}/policy">Policy</a> <a href="{{.Base}}/history">History</a> <a href="{{.Base}}/maintenance">Maintenance</a></nav>{{end}}
   {{if .User}}<span class="who">{{.User}} · {{.Role}}</span>
   <form method="post" action="{{.Base}}/logout" class="inline">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -294,4 +294,207 @@
   </tbody>
 </table>
 {{else}}<p>No gateway has shared declarations.</p>{{end}}
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "policy"}}{{template "head" .}}{{with .Content}}
+<h1>Policy</h1>
+{{if .Done}}<p class="notice" role="status">{{.Done}}</p>{{end}}
+{{if .Problem}}<div class="warning"><p>The active set does not compile, so gateways that load it refuse it, and review is unavailable: {{.Problem}}</p>{{if $.Reviewer}}<p><a href="{{$.Base}}/policy/repair">Repair the active set</a></p>{{end}}</div>{{end}}
+<p>Every change is previewed, then published as a new set with your reason, recorded in the <a href="{{$.Base}}/history">decision history</a>, where the last change can be rolled back. Approved tool definitions and instructions change only through drift review.</p>
+<section>
+  <h2>Active policy set</h2>
+  <dl>
+    <dt>Label</dt><dd>{{if .Label}}{{.Label}}{{else}}(none){{end}}</dd>
+    <dt>Fingerprint</dt><dd><code>{{.Set}}</code></dd>
+    <dt>Active since</dt><dd>{{if .Promoted}}{{.Promoted}}{{else}}unknown{{end}}</dd>
+  </dl>
+  <p><a href="{{$.Base}}/policy/rules">Rules</a> · <a href="{{$.Base}}/policy/checks">Activation checks</a></p>
+</section>
+<section>
+  <h2>Proxies</h2>
+  {{if .InventoryProblem}}<p class="problem">{{.InventoryProblem}}</p>{{end}}
+  {{if .Proxies}}
+  <table>
+    <thead><tr><th scope="col">Proxy</th><th scope="col">Upstream</th><th scope="col">Drift review</th><th scope="col">Tools</th></tr></thead>
+    <tbody>
+    {{range .Proxies}}
+      <tr>
+        <td><a href="{{$.Base}}/policy/proxy?proxy={{.Name}}">{{.Shown}}</a></td>
+        <td><code>{{.Upstream}}</code></td>
+        <td>{{if .Drift}}<a href="{{$.Base}}/queue?proxy={{.Name}}">on</a>{{else}}off{{end}}</td>
+        <td>{{.Tools}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}<p>The active set has no proxies, so every tool call is refused.</p>{{end}}
+  {{if $.Reviewer}}
+  <h3>Add a proxy</h3>
+  <form method="post" action="{{$.Base}}/policy/preview" class="edit">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="base" value="{{.Set}}">
+    <input type="hidden" name="promoted" value="{{.Promoted}}">
+    <input type="hidden" name="kind" value="proxy">
+    <input type="hidden" name="new" value="1">
+    <label for="new-proxy">Name, as the gateway's API definition names it</label>
+    <input type="text" id="new-proxy" name="proxy" required>
+    <label for="new-upstream">Upstream URL</label>
+    <input type="text" id="new-upstream" name="upstream" required>
+    <label class="check"><input type="checkbox" name="drift" value="1" checked> Drift review: list and allow only tool definitions a reviewer approved</label>
+    <p><button type="submit">Preview…</button></p>
+  </form>
+  {{end}}
+</section>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "policy-file"}}{{template "head" .}}{{with .Content}}
+<p class="crumbs"><a href="{{$.Base}}/policy">Policy</a></p>
+<h1>{{$.Title}}</h1>
+<p>{{if eq .Kind "rules"}}The Cedar rules that decide each tool call. A call is allowed only when a rule permits it and none forbids it.{{else}}Activation checks: calls the set must decide as expected, or it is refused before it becomes active. A JSON array.{{end}} See the <a href="https://github.com/chrisbennight/tyk-plus-plugins/blob/main/gateway/policy/README.md">policy guide</a>.</p>
+<form method="post" action="{{$.Base}}/policy/preview" class="edit">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="base" value="{{.Base}}">
+  <input type="hidden" name="promoted" value="{{.Promoted}}">
+  <input type="hidden" name="kind" value="{{.Kind}}">
+  <label for="text">{{.File}}</label>
+  <textarea id="text" name="{{.Kind}}" rows="30" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Text}}</textarea>
+  {{if $.Reviewer}}<p><button type="submit">Preview…</button></p>{{end}}
+</form>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "policy-proxy"}}{{template "head" .}}{{with .Content}}
+<p class="crumbs"><a href="{{$.Base}}/policy">Policy</a> › {{.ProxyShown}}</p>
+<h1>Proxy {{.ProxyShown}}</h1>
+{{if .Drift}}<p><a href="{{$.Base}}/queue?proxy={{.Proxy}}">Review queue</a> · <a href="{{$.Base}}/tools?proxy={{.Proxy}}">Why each tool is allowed or refused</a></p>{{end}}
+<h2>Settings</h2>
+<form method="post" action="{{$.Base}}/policy/preview" class="edit">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="base" value="{{.Base}}">
+  <input type="hidden" name="promoted" value="{{.Promoted}}">
+  <input type="hidden" name="kind" value="proxy">
+  <input type="hidden" name="proxy" value="{{.Proxy}}">
+  <label for="upstream">Upstream URL</label>
+  <input type="text" id="upstream" name="upstream" value="{{.Upstream}}" required{{if not $.Reviewer}} readonly{{end}}>
+  <label class="check"><input type="checkbox" name="drift" value="1"{{if .Drift}} checked{{end}}{{if not $.Reviewer}} disabled{{end}}> Drift review: list and allow only tool definitions a reviewer approved</label>
+  <label for="changed-tools">When an approved tool's definition changes upstream</label>
+  <select id="changed-tools" name="changed_tools"{{if not $.Reviewer}} disabled{{end}}>
+    <option value=""{{if eq .ChangedTools ""}} selected{{end}}>hide it (default)</option>
+    <option value="hide"{{if eq .ChangedTools "hide"}} selected{{end}}>hide it</option>
+    <option value="serve-approved"{{if eq .ChangedTools "serve-approved"}} selected{{end}}>list the approved definition</option>
+  </select>
+  <label for="changed-instructions">When the server's instructions change upstream</label>
+  <select id="changed-instructions" name="changed_instructions"{{if not $.Reviewer}} disabled{{end}}>
+    <option value=""{{if eq .ChangedInstructions ""}} selected{{end}}>send the approved text (default)</option>
+    <option value="replace"{{if eq .ChangedInstructions "replace"}} selected{{end}}>send the approved text</option>
+    <option value="strip"{{if eq .ChangedInstructions "strip"}} selected{{end}}>send no instructions</option>
+  </select>
+  <p>Calls to a changed tool are refused either way until its new definition is approved.</p>
+  {{if $.Reviewer}}<p><button type="submit">Preview…</button></p>{{end}}
+</form>
+<h2>Tools</h2>
+<p>Facts and tags are what rules read about a tool; arguments are the call arguments rules may read, each with its type: string, long or boolean.</p>
+{{range .Tools}}
+<form method="post" action="{{$.Base}}/policy/preview" class="edit">
+  <h3>{{.Shown}}{{if .Approved}} <span class="ok">definition approved</span>{{else if $.Content.Drift}} <span class="refused">no approved definition</span>{{end}}</h3>
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="base" value="{{$.Content.Base}}">
+  <input type="hidden" name="promoted" value="{{$.Content.Promoted}}">
+  <input type="hidden" name="kind" value="tool">
+  <input type="hidden" name="proxy" value="{{$.Content.Proxy}}">
+  <input type="hidden" name="tool" value="{{.Name}}">
+  <label>Facts (a JSON object)<textarea name="facts" rows="4" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Facts}}</textarea></label>
+  <label>Tags (one per line)<textarea name="tags" rows="3" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Tags}}</textarea></label>
+  <label>Arguments (one per line: name and type)<textarea name="arguments" rows="3" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Arguments}}</textarea></label>
+  {{if $.Reviewer}}<p><button type="submit">Preview…</button></p>{{end}}
+</form>
+{{if and $.Reviewer (not $.Content.Drift)}}
+<form method="post" action="{{$.Base}}/policy/preview" class="inline">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="base" value="{{$.Content.Base}}">
+  <input type="hidden" name="promoted" value="{{$.Content.Promoted}}">
+  <input type="hidden" name="kind" value="remove-tool">
+  <input type="hidden" name="proxy" value="{{$.Content.Proxy}}">
+  <input type="hidden" name="tool" value="{{.Name}}">
+  <button type="submit" class="secondary" aria-label="Remove {{.Shown}}">Remove {{.Shown}}…</button>
+</form>
+{{end}}
+{{else}}<p>This proxy has no tools.{{if .Drift}} Tools appear here once their definitions are approved in the review queue.{{end}}</p>{{end}}
+{{if $.Reviewer}}
+{{if not .Drift}}
+<h3>Add a tool</h3>
+<form method="post" action="{{$.Base}}/policy/preview" class="edit">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="base" value="{{.Base}}">
+  <input type="hidden" name="promoted" value="{{.Promoted}}">
+  <input type="hidden" name="kind" value="tool">
+  <input type="hidden" name="new" value="1">
+  <input type="hidden" name="proxy" value="{{.Proxy}}">
+  <label for="new-tool">Name, as the upstream lists it</label>
+  <input type="text" id="new-tool" name="tool" required>
+  <label>Facts (a JSON object)<textarea name="facts" rows="4" spellcheck="false"></textarea></label>
+  <label>Tags (one per line)<textarea name="tags" rows="3" spellcheck="false"></textarea></label>
+  <label>Arguments (one per line: name and type)<textarea name="arguments" rows="3" spellcheck="false"></textarea></label>
+  <p>Without drift review, a tool in the set can be called whenever the rules permit it.</p>
+  <p><button type="submit">Preview…</button></p>
+</form>
+{{end}}
+<h2>Remove this proxy</h2>
+<form method="post" action="{{$.Base}}/policy/preview" class="inline">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="base" value="{{.Base}}">
+  <input type="hidden" name="promoted" value="{{.Promoted}}">
+  <input type="hidden" name="kind" value="remove-proxy">
+  <input type="hidden" name="proxy" value="{{.Proxy}}">
+  <p>Removing it refuses every call through it and drops its tools, facts and approvals.</p>
+  <button type="submit" class="secondary">Remove {{.ProxyShown}}…</button>
+</form>
+{{end}}
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "policy-repair"}}{{template "head" .}}{{with .Content}}
+<p class="crumbs"><a href="{{$.Base}}/policy">Policy</a></p>
+<h1>Repair the active set</h1>
+<p class="warning">The active set does not compile: {{.Problem}}</p>
+<p>Correct the files below. Repair replaces them as written, so it is offered only while the active set does not compile.</p>
+<form method="post" action="{{$.Base}}/policy/preview" class="edit">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="base" value="{{.Base}}">
+  <input type="hidden" name="promoted" value="{{.Promoted}}">
+  <input type="hidden" name="kind" value="repair">
+  <label>rules.cedar<textarea name="rules" rows="15" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Rules}}</textarea></label>
+  <label>approved_tools.json<textarea name="tools_json" rows="20" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Tools}}</textarea></label>
+  <label>approved_instructions.json<textarea name="instructions_json" rows="6" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Instructions}}</textarea></label>
+  <label>checks.json<textarea name="checks" rows="10" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Checks}}</textarea></label>
+  {{if $.Reviewer}}<p><button type="submit">Preview…</button></p>{{end}}
+</form>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "policy-preview"}}{{template "head" .}}{{with .Content}}
+<p class="crumbs"><a href="{{$.Base}}/policy">Policy</a></p>
+<h1>Preview: {{if .Action}}{{.Action}}{{else}}change{{end}}</h1>
+{{range .Diffs}}
+<h2>{{.Title}}</h2>
+<div class="diff" role="table" aria-label="Changes to {{.Title}}">
+{{range .Rows}}<div class="row op{{.Op}}" role="row"><span class="mark" aria-hidden="true">{{if eq .Op "-"}}−{{else if eq .Op "+"}}+{{end}}</span><span class="text" role="cell">{{if eq .Op "-"}}<span class="sr">removed: </span>{{else if eq .Op "+"}}<span class="sr">added: </span>{{end}}{{range .Parts}}{{if .Changed}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</span></div>
+{{end}}
+</div>
+{{end}}
+{{if .Refused}}
+<p class="warning">{{.Refused}}</p>
+<p>Go back to change it, or <a href="{{$.Base}}/policy">return to the Policy page</a>.</p>
+{{else}}
+<p class="notice">The new set compiles and passes all {{.Checks}} activation check(s).</p>
+<form method="post" action="{{$.Base}}/policy/publish" class="edit">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="base" value="{{.Base}}">
+  <input type="hidden" name="promoted" value="{{.Promoted}}">
+  {{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+  {{end}}
+  <label for="reason">Reason, recorded with the change</label>
+  <input type="text" id="reason" name="reason" required maxlength="200">
+  <p>This publishes exactly the change shown, against the set active when this page loaded. If the set has moved on, nothing changes.</p>
+  <button type="submit">Publish</button>
+  <a href="{{$.Base}}/policy">Cancel</a>
+</form>
+{{end}}
 {{end}}{{template "foot" .}}{{end}}

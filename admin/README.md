@@ -1,6 +1,6 @@
 # Drift review dashboard
 
-A web interface for reviewing upstream drift: what gateways queued for review, why each tool is allowed or refused, and decisions to approve or reject a change. It uses the same review code as `cedar-policy drift`, writes the same policy store, and records every decision in the store's decision log with the operator's verified identity.
+A web interface for changing policy and reviewing upstream drift: rules, activation checks, proxies and tool facts; what gateways queued for review; why each tool is allowed or refused; and decisions to approve or reject a change. It is the normal way to change policy. The `cedar-policy` command line is for emergencies only (see [break-glass](../gateway/policy/README.md#break-glass-the-command-line)). It uses the same review code as `cedar-policy drift`, writes the same policy store, and records every decision in the store's decision log with the operator's verified identity.
 
 Operators reach it through the gateway at `/extensions/admin/`.
 
@@ -12,6 +12,7 @@ Operators reach it through the gateway at `/extensions/admin/`.
 - **Tools** ([light](../docs/screenshots/tools-light.png) · [dark](../docs/screenshots/tools-dark.png)). Every tool the set reviews, and every new one waiting, with whether drift review lets calls through and why, linking to the change that resolves it. Reviewers can revoke an approval here.
 - **History** ([light](../docs/screenshots/history-light.png) · [dark](../docs/screenshots/history-dark.png)). Every decision in the store's decision log, newest first: when, who, what, and the set it made active. Reviewers can roll back here.
 - **Maintenance.** Remove review entries the active set already settles, and retire gateways that will not run again.
+- **Policy.** The rules (`rules.cedar`), the activation checks (`checks.json`), and each proxy: its upstream, whether it is under drift review and how drift review handles changes, and the facts, tags and arguments of its tools. Reviewers add and remove proxies, and add and remove tools on proxies without drift review; under drift review, a tool is added by approving its definition and withdrawn with Revoke. Approved tool definitions, approved instructions and rejections change only through drift review. When the active set no longer compiles, for example after an upgrade that refuses a setting it holds, this page says why and offers **Repair**, which edits the set's files directly.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/screenshots/queue-dark.png">
@@ -41,7 +42,8 @@ Every decision applies to exactly what the page showed, against the policy set a
 - **Approve and Reject** decide one change, by fingerprint. A tool definition can be approved only when it is what gateways last saw the upstream declare: approving one the upstream has replaced could only refuse calls, and one no gateway has seen it declare may have been queued before the upstream changed. Either can still be rejected. Any waiting instructions text can be approved: when the upstream sends something other than the approved text, gateways send the approved text instead (or no instructions, with `changedInstructions` set to `strip`), so clients see only reviewed text, and the upstream's text is queued for review in turn.
 - **Bulk review.** Select changes in the queue, then choose Approve or Reject. Nothing is selected for you. A confirmation page lists exactly the selected changes with their flags. Flagged changes are included only if you also tick that you have read each one; otherwise they stay waiting. Selected changes that are no longer waiting, and approvals the rules above refuse, are skipped, and the result says how many.
 - **Revoke** withdraws a tool's approved definition. Gateways then refuse the tool's calls until a definition is approved again. Its entry in the set stays, so the tool remains under review. Activation checks that expect calls to the tool to be permitted would fail the new set, so the Tools page counts them and offers to remove them with the approval; each removal is logged. Without that choice the revocation is refused and the checks stay.
-- **Roll back** makes the set the active one replaced active again. It undoes the last change to the store, whoever made it, and applies only if the set the page showed is still active. `cedar-policy activate` with an older set goes further back.
+- **Policy edits** are previewed first: the preview shows what changes, proxy by proxy and tool by tool, and whether the new set compiles and passes every activation check. A set that would be refused cannot be published. Publishing needs a reason, which is recorded in the decision log and becomes part of the set's label.
+- **Roll back** makes the set the active one replaced active again. It undoes the last change to the store, whoever made it, and applies only if the set the page showed is still active.
 - **Remove settled entries** deletes review entries the active set already approves or rejects. It changes no decision.
 - **Retire a gateway** deletes the declarations it shared, so they stop counting as what the upstream declares. Only retire a gateway that will not run again: a running gateway's declarations would be lost until it next lists tools.
 
@@ -75,7 +77,7 @@ An account in neither group is refused. A sign-in in progress is kept only in th
 
 ## Running it
 
-The repository's [`compose.yaml`](../compose.yaml) runs it with the `admin` profile, sharing the gateway's store and drift directory volumes. The `policy` volume is filled from the gateway image only when it is first created; after that, publish policy changes with `cedar-policy promote` into the volume, or remove the volume to fill it again from a rebuilt image:
+The repository's [`compose.yaml`](../compose.yaml) runs it with the `admin` profile, sharing the gateway's store and drift directory volumes. On first start, the `policy-init` service gives the empty store its starting set, from `POLICY_SEED_DIR` or the built-in policy, which grants nothing; after that, change policy here:
 
 ```sh
 export ADMIN_PUBLIC_URL=https://gateway.example.com/extensions/admin

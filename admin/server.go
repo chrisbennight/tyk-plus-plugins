@@ -82,6 +82,13 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /maintenance", s.signedIn(viewer, false, s.maintenance))
 	mux.HandleFunc("POST /prune", s.signedIn(reviewer, true, s.prune))
 	mux.HandleFunc("POST /retire", s.signedIn(reviewer, true, s.retire))
+	mux.HandleFunc("GET /policy", s.signedIn(viewer, false, s.policyPage))
+	mux.HandleFunc("GET /policy/rules", s.signedIn(viewer, false, s.policyFile("rules", "rules.cedar", "Rules")))
+	mux.HandleFunc("GET /policy/checks", s.signedIn(viewer, false, s.policyFile("checks", "checks.json", "Activation checks")))
+	mux.HandleFunc("GET /policy/proxy", s.signedIn(viewer, false, s.policyProxy))
+	mux.HandleFunc("GET /policy/repair", s.signedIn(viewer, false, s.policyRepair))
+	mux.HandleFunc("POST /policy/preview", s.signedIn(reviewer, true, s.policyPreview))
+	mux.HandleFunc("POST /policy/publish", s.signedIn(reviewer, true, s.policyPublish))
 	return headers(mux)
 }
 
@@ -187,7 +194,7 @@ func (s *server) read() (*state, error) {
 	}
 	snapshot, manifest, err := s.sets.load(pointer.Set)
 	if err != nil {
-		return nil, fmt.Errorf("the active policy set cannot be loaded: %w", err)
+		return nil, fmt.Errorf("the active policy set cannot be loaded, so review is unavailable until it is repaired on the Policy page: %w", err)
 	}
 	review, err := drift.OpenReview(s.cfg.pending)
 	if err != nil {

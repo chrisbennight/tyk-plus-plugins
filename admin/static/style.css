@@ -66,3 +66,7 @@ button { font: inherit; padding: 0.4rem 0.9rem; border: 1px solid var(--accent);
 button.secondary, header button { background: transparent; color: var(--accent); }
 button[disabled] { opacity: 0.5; cursor: not-allowed; }
 .flag { display: inline-block; padding: 0 0.4rem; border: 1px solid var(--warn); border-radius: 4px; color: var(--warn); background: var(--warn-bg); font-size: 0.85rem; }
+textarea { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9rem; border: 1px solid var(--line); padding: 0.5rem; box-sizing: border-box; }
+form.edit label { display: block; margin: 0.75rem 0 0.25rem; font-weight: 600; }
+form.edit input[type=text] { width: 100%; box-sizing: border-box; }
+form.edit label.check { font-weight: normal; }

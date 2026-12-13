@@ -1,0 +1,183 @@
+package policy
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+)
+
+var seeder = Actor{Issuer: "local", Subject: "seed"}
+
+func TestSeedGivesAnEmptyStoreItsFirstSetOnce(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "store")
+	source := writeSource(t, permitAll, "{}", "[]")
+	set, seeded, err := Seed(store, source, "starting policy", seeder, epoch)
+	if err != nil || !seeded {
+		t.Fatalf("Seed = %q, %v, %v", set, seeded, err)
+	}
+	if pointer, err := ReadPointer(store); err != nil || pointer.Set != set {
+		t.Fatalf("pointer %+v, %v", pointer, err)
+	}
+	log, err := ReadLog(store)
+	if err != nil || len(log) != 1 || log[0].Action != SeedAction || log[0].Set != set || log[0].Actor != seeder || log[0].Label != "starting policy" {
+		t.Fatalf("log %+v, %v", log, err)
+	}
+	// A seed of other files leaves a store with an active set alone.
+	again, seeded, err := Seed(store, writeSource(t, "", "{}", "[]"), "other", seeder, epoch)
+	if err != nil || seeded || again != set {
+		t.Fatalf("second Seed = %q, %v, %v", again, seeded, err)
+	}
+	if log, _ := ReadLog(store); len(log) != 1 {
+		t.Fatalf("a second seed was logged: %+v", log)
+	}
+}
+
+func TestSeedNeverOverwritesAStoreThatHoldsSomething(t *testing.T) {
+	source := writeSource(t, permitAll, "{}", "[]")
+	for name, prepare := range map[string]func(t *testing.T, store string){
+		"files of the earlier layout": func(t *testing.T, store string) {
+			os.WriteFile(filepath.Join(store, "rules.cedar"), []byte(permitAll), 0o644)
+		},
+		"another set": func(t *testing.T, store string) {
+			other, err := Promote(t.TempDir(), writeSource(t, "", "{}", "[]"), "", epoch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			os.MkdirAll(filepath.Join(store, "sets", other), 0o755)
+		},
+		"an unreadable pointer": func(t *testing.T, store string) {
+			os.WriteFile(filepath.Join(store, "active"), []byte("not json"), 0o644)
+		},
+		"a log of other decisions": func(t *testing.T, store string) {
+			os.WriteFile(filepath.Join(store, "decisions.log"), []byte(`{"action":"approve","set":"x"}`+"\n"), 0o644)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := t.TempDir()
+			prepare(t, store)
+			if _, _, err := Seed(store, source, "", seeder, epoch); !errors.Is(err, ErrNotEmpty) {
+				t.Fatalf("Seed = %v, want ErrNotEmpty", err)
+			}
+			if _, err := os.Stat(filepath.Join(store, "decisions.log")); name != "a log of other decisions" && err == nil {
+				t.Fatal("a refused seed wrote the decision log")
+			}
+		})
+	}
+}
+
+func TestSeedFinishesAnUnfinishedSeed(t *testing.T) {
+	store := t.TempDir()
+	source := writeSource(t, permitAll, "{}", "[]")
+	set, _, err := Seed(store, source, "", seeder, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A seed that stopped after logging, before making its set active.
+	if err := os.Remove(filepath.Join(store, "active")); err != nil {
+		t.Fatal(err)
+	}
+	again, seeded, err := Seed(store, source, "", seeder, epoch)
+	if err != nil || !seeded || again != set {
+		t.Fatalf("Seed = %q, %v, %v", again, seeded, err)
+	}
+	if log, _ := ReadLog(store); len(log) != 1 {
+		t.Fatalf("the finished seed was logged again: %+v", log)
+	}
+}
+
+func TestSeedsStartedTogetherPublishOnce(t *testing.T) {
+	store := t.TempDir()
+	source := writeSource(t, permitAll, "{}", "[]")
+	var wg sync.WaitGroup
+	results := make([]bool, 8)
+	for i := range results {
+		wg.Go(func() {
+			_, seeded, err := Seed(store, source, "", seeder, epoch)
+			if err != nil {
+				t.Error(err)
+			}
+			results[i] = seeded
+		})
+	}
+	wg.Wait()
+	count := 0
+	for _, seeded := range results {
+		if seeded {
+			count++
+		}
+	}
+	if log, _ := ReadLog(store); count != 1 || len(log) != 1 {
+		t.Fatalf("%d seeds published, log %+v", count, log)
+	}
+}
+
+func TestSeedRefusesAnInvalidSet(t *testing.T) {
+	store := t.TempDir()
+	if _, _, err := Seed(store, writeSource(t, "not cedar", "{}", "[]"), "", seeder, epoch); err == nil {
+		t.Fatal("an invalid seed was accepted")
+	}
+	if _, err := ReadPointer(store); err == nil {
+		t.Fatal("an invalid seed was made active")
+	}
+}
+
+func TestEditRepairsASetThatNoLongerCompiles(t *testing.T) {
+	store := t.TempDir()
+	// An intact set that does not compile, as a set an older build accepted
+	// looks to a newer build that refuses it.
+	broken := map[string][]byte{"rules.cedar": []byte("not cedar"), "approved_tools.json": []byte("{}"),
+		"approved_instructions.json": []byte("{}"), "checks.json": []byte("[]")}
+	hashes := hashFiles(Files, broken)
+	brokenSet := Fingerprint(FormatVersion, hashes)
+	dir := filepath.Join(store, "sets", brokenSet)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range broken {
+		os.WriteFile(filepath.Join(dir, name), data, 0o644)
+	}
+	manifest, _ := json.Marshal(Manifest{Format: FormatVersion, Files: hashes})
+	os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o644)
+	pointer, _ := json.Marshal(Pointer{Set: brokenSet})
+	os.WriteFile(filepath.Join(store, "active"), pointer, 0o644)
+	if _, err := Revise(store, "", seeder, epoch, func(string, *Snapshot, map[string][]byte) ([]LogEntry, error) { return nil, nil }); err == nil {
+		t.Fatal("Revise accepted an active set that does not compile")
+	}
+	editor := Actor{Issuer: "https://issuer.test", Subject: "alice"}
+	set, err := Edit(store, "fix rules", editor, epoch, func(_ string, files map[string][]byte) ([]LogEntry, error) {
+		files["rules.cedar"] = []byte("forbid (principal, action, resource);\n")
+		return []LogEntry{{Action: "repair"}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, files, err := ReadFiles(store, set)
+	if err != nil || string(files["rules.cedar"]) != "forbid (principal, action, resource);\n" {
+		t.Fatalf("ReadFiles = %q, %v", files["rules.cedar"], err)
+	}
+	log, _ := ReadLog(store)
+	if len(log) != 1 || log[0].Action != "repair" || log[0].Actor != editor || log[0].Label != "fix rules" {
+		t.Fatalf("log %+v", log)
+	}
+}
+
+func TestEditMustRecordADecision(t *testing.T) {
+	store := t.TempDir()
+	first, err := Promote(store, writeSource(t, permitAll, "{}", "[]"), "", epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Edit(store, "", seeder, epoch, func(_ string, files map[string][]byte) ([]LogEntry, error) {
+		files["rules.cedar"] = nil
+		return nil, nil
+	})
+	if err == nil {
+		t.Fatal("an edit without a decision was published")
+	}
+	if pointer, _ := ReadPointer(store); pointer.Set != first {
+		t.Fatalf("the active set moved to %s", pointer.Set)
+	}
+}

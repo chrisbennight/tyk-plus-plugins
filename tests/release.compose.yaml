@@ -27,3 +27,7 @@ services:
   admin:
     build: !reset null
     image: ${ADMIN_IMAGE:?set ADMIN_IMAGE}
+  policy-init:
+    build:
+      additional_contexts:
+        gateway: docker-image://${GATEWAY_IMAGE:?set GATEWAY_IMAGE}

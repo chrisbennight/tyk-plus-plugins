@@ -240,6 +240,25 @@ func Locked(root string, fn func(set string, active *Snapshot) error) error {
 // validated like any promoted set. Once it is active, the decisions are
 // appended to the decision log with the actor, the time, and both sets.
 func Revise(root, label string, actor Actor, now func() time.Time, change func(set string, active *Snapshot, files map[string][]byte) ([]LogEntry, error)) (string, error) {
+	return revise(root, label, actor, now, true, change)
+}
+
+// Edit is Revise for changes that do not need the active set compiled, such
+// as an operator's edit of rules, tool facts or activation checks. Because
+// the active set is not compiled first, an edit can also repair a set that a
+// newer build no longer accepts. change must return at least one decision,
+// so every published edit is logged.
+func Edit(root, label string, actor Actor, now func() time.Time, change func(set string, files map[string][]byte) ([]LogEntry, error)) (string, error) {
+	return revise(root, label, actor, now, false, func(set string, _ *Snapshot, files map[string][]byte) ([]LogEntry, error) {
+		entries, err := change(set, files)
+		if err == nil && len(entries) == 0 {
+			err = errors.New("an edit must record at least one decision")
+		}
+		return entries, err
+	})
+}
+
+func revise(root, label string, actor Actor, now func() time.Time, compileActive bool, change func(set string, active *Snapshot, files map[string][]byte) ([]LogEntry, error)) (string, error) {
 	store, err := openStore(root)
 	if err != nil {
 		return "", err
@@ -253,15 +272,13 @@ func Revise(root, label string, actor Actor, now func() time.Time, change func(s
 	if err != nil {
 		return "", fmt.Errorf("active policy set %s: %w", pointer.Set, err)
 	}
-	active, err := Compile(InputsOf(manifest.Format, contents), pointer.Set)
-	if err != nil {
-		return "", fmt.Errorf("active policy set %s: %w", pointer.Set, err)
+	var active *Snapshot
+	if compileActive {
+		if active, err = Compile(InputsOf(manifest.Format, contents), pointer.Set); err != nil {
+			return "", fmt.Errorf("active policy set %s: %w", pointer.Set, err)
+		}
 	}
-	files := contents
-	if manifest.Format == legacyFormat {
-		files = map[string][]byte{"rules.cedar": contents["rules.cedar"], "approved_tools.json": contents["tools.json"],
-			"approved_instructions.json": []byte("{}\n"), "checks.json": contents["checks.json"]}
-	}
+	files := asFormat2(manifest.Format, contents)
 	entries, err := change(pointer.Set, active, files)
 	if err != nil {
 		return "", err
@@ -290,6 +307,27 @@ func Revise(root, label string, actor Actor, now func() time.Time, change func(s
 		return "", fmt.Errorf("the decision is logged, but making set %s active failed, so it may or may not be active: %w", set, err)
 	}
 	return set, nil
+}
+
+// asFormat2 lays a set's files out as format 2. A format-1 set has
+// tools.json and approves no instructions.
+func asFormat2(format int, contents map[string][]byte) map[string][]byte {
+	if format != legacyFormat {
+		return contents
+	}
+	return map[string][]byte{"rules.cedar": contents["rules.cedar"], "approved_tools.json": contents["tools.json"],
+		"approved_instructions.json": []byte("{}\n"), "checks.json": contents["checks.json"]}
+}
+
+// ReadFiles returns a set's files, checked against its manifest and laid
+// out as format 2 whatever format the set was published in. It does not
+// compile the set, so it also reads a set a newer build no longer accepts.
+func ReadFiles(root, set string) (Manifest, map[string][]byte, error) {
+	manifest, contents, err := ReadSet(root, set)
+	if err != nil {
+		return manifest, nil, err
+	}
+	return manifest, asFormat2(manifest.Format, contents), nil
 }
 
 // readSource reads policy files laid out as either format and returns them

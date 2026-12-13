@@ -23,9 +23,10 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go build -trimpath -tags=goplugin -o /tyk -ldflags "\
       -X $build.Version=${version#v} -X $build.Commit=$commit -X $build.BuiltBy=tyk-plus-plugins" . && \
     /tyk version && test "$(/tyk version | sed -n 's/^Go version: *//p')" = "$(go env GOVERSION)"
-# The default store activates the shipped policy, which grants nothing.
-COPY policy/rules.cedar policy/approved_tools.json policy/approved_instructions.json policy/checks.json /default-policy/
-RUN /cedar-policy promote -store /store -label default /default-policy && mkdir /status /pending
+# The store starts empty. "cedar-policy seed", run before the gateway,
+# gives it its first set, so the first set is recorded in the decision log
+# like every later change.
+RUN mkdir /store /status /pending
 
 # Tyk's release image supplies the gateway's other files, such as templates.
 # Its binary is left out, after checking it is the same Tyk release as the
@@ -49,9 +50,13 @@ COPY --from=compiler /cedar-policy /opt/tyk-gateway/bin/cedar-policy
 COPY tyk.conf /opt/tyk-gateway/tyk.conf
 COPY apps /opt/tyk-gateway/mcp-apps
 COPY policies /opt/tyk-gateway/policies
-# The gateway reads the store; the review dashboard, running as the same
-# user, writes it when the two share a volume.
+# The gateway reads the store; the seed step and the review dashboard,
+# running as the same user, write it when they share a volume. A new named
+# volume takes this empty directory's owner, so they can.
 COPY --from=compiler --chown=65532:65532 /store /opt/tyk-gateway/cedar
+# The starting policy "cedar-policy seed" uses when a deployment names no
+# other. It grants nothing.
+COPY policy/rules.cedar policy/approved_tools.json policy/approved_instructions.json policy/checks.json /opt/tyk-gateway/policy-seed/
 # The gateway's user writes its enforcement report here.
 COPY --from=compiler --chown=65532:65532 /status /opt/tyk-gateway/cedar-status
 # Gateways share what upstreams declare, and queue changes for review, here.

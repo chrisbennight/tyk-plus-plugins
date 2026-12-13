@@ -70,8 +70,9 @@ func policySuite(k keys) {
 	annotations := catalog["change"]["annotations"].(map[string]any)
 	check(annotations["readOnlyHint"] == true, "change should claim to be read-only: %v", annotations)
 
-	// The gateway ships a store whose active set has no rules, tools, or checks,
-	// and it reports enforcing that set.
+	// policy-init seeds the empty store with the built-in set, which has no
+	// rules, tools, or checks, records that as the only decision, and the
+	// gateway reports enforcing that set.
 	pointer := readJSON(filepath.Join(policyDir, "active"))
 	shipped := pointer["set"].(string)
 	entries, _ := os.ReadDir(policyDir)
@@ -81,7 +82,11 @@ func policySuite(k keys) {
 			names = append(names, e.Name())
 		}
 	}
-	check(slices.Equal(names, []string{"active", "sets"}), "store contents %v", names)
+	check(slices.Equal(names, []string{"active", "decisions.log", "sets"}), "store contents %v", names)
+	seed := lastDecision("seed")
+	check(seed.Action == "seed" && seed.Set == shipped && seed.Base == "", "seed decision %+v", seed)
+	log, _ := os.ReadFile(filepath.Join(policyDir, "decisions.log"))
+	check(strings.Count(strings.TrimSpace(string(log)), "\n") == 0, "the seed must be the only decision: %s", log)
 	setEntries, _ := os.ReadDir(filepath.Join(policyDir, "sets", shipped))
 	var setFiles []string
 	for _, e := range setEntries {

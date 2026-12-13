@@ -167,7 +167,7 @@ docker compose run --rm review reject -store /store -pending /pending -proxy cha
 docker compose run --rm runner version 0   # back to the approved tools
 ```
 
-Approving a change makes a new policy set active, so the runner's expectations no longer hold until you publish the example policy again with `docker compose up -d --force-recreate policy gateway`. The [policy guide](../gateway/policy/README.md#reviewing-changes) describes every review command. The runner's own walk leaves its changes in the queue, waiting for review; `docker compose down -v` starts afresh.
+Approving a change makes a new policy set active, so the runner's expectations no longer hold until you publish the example policy again with `docker compose up -d --force-recreate policy gateway`. The [policy guide](../gateway/policy/README.md#drift-review-on-the-command-line) describes every review command. The runner's own walk leaves its changes in the queue, waiting for review; `docker compose down -v` starts afresh.
 
 ## Callers
 

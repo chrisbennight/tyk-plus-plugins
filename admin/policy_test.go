@@ -497,6 +497,15 @@ func TestUnchangedToolMembersKeepTheirExactValues(t *testing.T) {
 	if err := setToolMembers(tool, old, `{"readOnly": true}`, tagsText([]string{"two\nlines"}), argumentsText(map[string]string{"region ": "string"})); err != nil {
 		t.Fatal(err)
 	}
+	// A tag holding CRLF, shown and sent back as the browser sends it, is
+	// unchanged.
+	crlf := map[string]jsontext.Value{}
+	if err := setToolMembers(crlf, map[string]jsontext.Value{"tags": jsontext.Value(`["billing\r\nread"]`)}, "", "billing\r\nread", ""); err != nil {
+		t.Fatal(err)
+	}
+	if string(crlf["tags"]) != `["billing\r\nread"]` {
+		t.Fatalf("tags %s", crlf["tags"])
+	}
 	// Removing a space at the end of a tag is a change.
 	trimmed := map[string]jsontext.Value{}
 	if err := setToolMembers(trimmed, map[string]jsontext.Value{"tags": jsontext.Value(`["billing "]`)}, "", "billing", ""); err != nil {

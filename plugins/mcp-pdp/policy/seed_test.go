@@ -282,8 +282,8 @@ func TestRollbackToASetThatCannotLoadIsNotLogged(t *testing.T) {
 
 func TestSeedAcceptsTheStoresOwnTemporaryNames(t *testing.T) {
 	store := t.TempDir()
-	os.Mkdir(filepath.Join(store, ".sets-new-0123456789abcdef"), 0o700)
 	os.WriteFile(filepath.Join(store, ".lock"), nil, 0o644)
+	os.WriteFile(filepath.Join(store, ".active-0123456789abcdef"), []byte("{"), 0o644)
 	if _, seeded, err := Seed(store, writeSource(t, permitAll, "{}", "[]"), "", seeder, epoch); err != nil || !seeded {
 		t.Fatalf("Seed = %v, %v", seeded, err)
 	}
@@ -360,5 +360,53 @@ func TestARefusedSeedLeavesAForeignDirectoryUnchanged(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(store); len(entries) != 1 {
 		t.Fatalf("the refused directory changed: %v", entries)
+	}
+}
+
+func TestSeedRefusesWhatOnlyAnotherWriterLeaves(t *testing.T) {
+	source := writeSource(t, permitAll, "{}", "[]")
+	set, _, err := Seed(t.TempDir(), source, "", seeder, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedLine, _ := json.Marshal(LogEntry{Time: "t", Actor: seeder, Action: SeedAction, Set: set})
+	noActor, _ := json.Marshal(LogEntry{Action: SeedAction, Set: set})
+	for name, prepare := range map[string]func(store string){
+		"an empty sets directory":     func(store string) { os.Mkdir(filepath.Join(store, "sets"), 0o755) },
+		"a prepared sets directory":   func(store string) { os.Mkdir(filepath.Join(store, ".sets-new-0123456789abcdef"), 0o700) },
+		"an empty log":                func(store string) { os.WriteFile(filepath.Join(store, "decisions.log"), nil, 0o644) },
+		"a log of blank lines":        func(store string) { os.WriteFile(filepath.Join(store, "decisions.log"), []byte("\n\n"), 0o644) },
+		"a seed entry with no author": func(store string) { os.WriteFile(filepath.Join(store, "decisions.log"), append(noActor, '\n'), 0o644) },
+		"two seed entries": func(store string) {
+			os.WriteFile(filepath.Join(store, "decisions.log"), []byte(string(seedLine)+"\n"+string(seedLine)+"\n"), 0o644)
+		},
+		"a prepared lock with content": func(store string) {
+			os.WriteFile(filepath.Join(store, ".lock-new-0123456789abcdef"), []byte("x"), 0o644)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := t.TempDir()
+			prepare(store)
+			before, _ := os.ReadDir(store)
+			if _, _, err := Seed(store, source, "", seeder, epoch); !errors.Is(err, ErrNotEmpty) {
+				t.Fatalf("Seed = %v, want ErrNotEmpty", err)
+			}
+			if after, _ := os.ReadDir(store); len(after) != len(before) {
+				t.Fatalf("the refused store changed: %v", after)
+			}
+		})
+	}
+}
+
+func TestASeedThatLosesARaceReportsTheActiveSet(t *testing.T) {
+	store := t.TempDir()
+	first, _, err := Seed(store, writeSource(t, permitAll, "{}", "[]"), "", seeder, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A later seed, of other files, finds the active set and reports it,
+	// as one that compiled while the first published does on its recheck.
+	if set, seeded, err := Seed(store, writeSource(t, "", "{}", "[]"), "", seeder, epoch); err != nil || seeded || set != first {
+		t.Fatalf("Seed = %q, %v, %v", set, seeded, err)
 	}
 }

@@ -47,7 +47,12 @@ func Seed(root, source, label string, actor Actor, now func() time.Time) (string
 	if _, err := Compile(InputsOf(FormatVersion, contents), set); err != nil {
 		return "", false, fmt.Errorf("the seed policy set is rejected: %w", err)
 	}
-	if _, err := inspectSeed(root, set, false); err != nil {
+	if _, err := inspectSeed(root, set); err != nil {
+		// Another seed may have published while this one compiled; then
+		// the store is healthy, not damaged.
+		if active, done, activeErr := activeSet(root); done || activeErr != nil {
+			return active, false, activeErr
+		}
 		return "", false, err
 	}
 	store, err := openStore(root)
@@ -59,7 +64,7 @@ func Seed(root, source, label string, actor Actor, now func() time.Time) (string
 	if active, done, err := activeSet(root); done || err != nil {
 		return active, false, err
 	}
-	logged, err := inspectSeed(root, set, true)
+	logged, err := inspectSeed(root, set)
 	if err != nil {
 		return "", false, err
 	}
@@ -90,7 +95,13 @@ func activeSet(root string) (string, bool, error) {
 		}
 		return pointer.Set, true, nil
 	}
-	if _, statErr := os.Lstat(filepath.Join(root, pointerFile)); !errors.Is(statErr, fs.ErrNotExist) {
+	_, statErr := os.Lstat(filepath.Join(root, pointerFile))
+	switch {
+	case errors.Is(statErr, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrPermission) || errors.Is(statErr, fs.ErrPermission):
+		// A store this user cannot read is not known to hold anything.
+		return "", false, fmt.Errorf("the store cannot be read: %w", errors.Join(err, statErr))
+	default:
 		return "", false, fmt.Errorf("%w: its active pointer cannot be read: %v", ErrNotEmpty, err)
 	}
 	return "", false, nil
@@ -101,10 +112,10 @@ func activeSet(root string) (string, bool, error) {
 // stops early: the lock, the store's own temporary files, a log recording
 // only that seed, and, once the log records it, the set or its staging
 // directory. It reports whether the log records the seed. A store that does
-// not exist yet is empty. Before the lock is held, another seed may be
-// writing the store's own temporary files, so those are judged by name
-// only; locked, their contents are checked too.
-func inspectSeed(root, set string, locked bool) (bool, error) {
+// not exist yet is empty. Seeds waiting for the lock write and remove the
+// store's temporary files even while it is held, so one that vanishes while
+// it is checked is skipped.
+func inspectSeed(root, set string) (bool, error) {
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -116,14 +127,11 @@ func inspectSeed(root, set string, locked bool) (bool, error) {
 		name := e.Name()
 		path := filepath.Join(root, name)
 		switch {
-		case !locked && (name == lockFile || isStoreTemp(name, ".lock-new-", "."+pointerFile+"-", "."+logFile+"-", "."+setsDir+"-new-")):
 		// The lock and a prepared lock are empty regular files; the files
 		// the store prepares before renaming them into place are regular
 		// files, and a prepared directory is empty. Anything else under
 		// such a name is not the store's.
 		case name == lockFile || isStoreTemp(name, ".lock-new-"):
-			// Seeds waiting for the lock prepare and remove .lock-new
-			// files even while it is held, so one may vanish meanwhile.
 			info, err := e.Info()
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
@@ -132,15 +140,26 @@ func inspectSeed(root, set string, locked bool) (bool, error) {
 				return false, fmt.Errorf("%w: it holds %q, which is not a file the store left", ErrNotEmpty, name)
 			}
 		case isStoreTemp(name, "."+pointerFile+"-", "."+logFile+"-"):
-			if !e.Type().IsRegular() {
+			info, err := e.Info()
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil || !info.Mode().IsRegular() {
 				return false, fmt.Errorf("%w: it holds %q, which is not a file the store left", ErrNotEmpty, name)
 			}
 		case isStoreTemp(name, "."+setsDir+"-new-"):
+			// A seed prepares the sets directory only after its log entry.
+			hasSets = true
+			if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
 			if !e.IsDir() || !emptyDir(path) {
 				return false, fmt.Errorf("%w: it holds %q, which is not a directory the store left", ErrNotEmpty, name)
 			}
 		case name == setsDir && e.IsDir():
-			if hasSets, err = onlySet(root, set); err != nil {
+			// Even an empty sets directory is written only after the log.
+			hasSets = true
+			if err := onlySet(root, set); err != nil {
 				return false, err
 			}
 		case name == logFile && e.Type().IsRegular():
@@ -170,33 +189,23 @@ func emptyDir(path string) bool {
 	return errors.Is(err, io.EOF)
 }
 
-// seedLog checks that a decision log records only seeds of set, each on a
-// complete line, and reports whether it records one. A seed writes its log
-// whole, so an unreadable or unfinished line is damage, and the store is
-// left alone.
+// seedLog checks that a decision log is exactly what a seed of set writes:
+// one complete line recording the seed, with its time and who made it. A
+// seed writes its log whole, by renaming a finished file into place, so
+// anything else, an empty log included, is someone else's or damage, and
+// the store is left alone.
 func seedLog(path, set string) (bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false, err
 	}
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		return false, fmt.Errorf("%w: its decision log ends with an unfinished line but it has no active pointer", ErrNotEmpty)
+	line, ok := strings.CutSuffix(string(data), "\n")
+	var recorded LogEntry
+	if !ok || strings.Contains(line, "\n") || json.Unmarshal([]byte(line), &recorded) != nil ||
+		recorded.Action != SeedAction || recorded.Set != set || recorded.Time == "" || recorded.Actor.Issuer == "" {
+		return false, fmt.Errorf("%w: its decision log is not one a seed of this policy wrote, but it has no active pointer", ErrNotEmpty)
 	}
-	logged := false
-	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
-		if line == "" {
-			continue
-		}
-		var recorded LogEntry
-		if err := json.Unmarshal([]byte(line), &recorded); err != nil {
-			return false, fmt.Errorf("%w: its decision log holds an unreadable line but it has no active pointer", ErrNotEmpty)
-		}
-		if recorded.Action != SeedAction || recorded.Set != set {
-			return false, fmt.Errorf("%w: its decision log records decisions but it has no active pointer", ErrNotEmpty)
-		}
-		logged = true
-	}
-	return logged, nil
+	return true, nil
 }
 
 // replaceLog replaces the decision log with entries by renaming a completed,
@@ -236,11 +245,11 @@ func isStoreTemp(name string, prefixes ...string) bool {
 }
 
 // onlySet checks that the sets directory holds nothing but set and its
-// staging directories, and reports whether it holds anything.
-func onlySet(root, set string) (bool, error) {
+// staging directories.
+func onlySet(root, set string) error {
 	entries, err := os.ReadDir(filepath.Join(root, setsDir))
 	if err != nil {
-		return false, err
+		return err
 	}
 	for _, e := range entries {
 		switch name := e.Name(); {
@@ -249,11 +258,11 @@ func onlySet(root, set string) (bool, error) {
 			// Only an intact copy of the seed set itself is kept; anything
 			// else under its name is someone's damaged set, never replaced.
 			if _, _, err := ReadSet(root, set); err != nil {
-				return false, fmt.Errorf("%w: it holds a damaged copy of policy set %s: %v", ErrNotEmpty, set, err)
+				return fmt.Errorf("%w: it holds a damaged copy of policy set %s: %v", ErrNotEmpty, set, err)
 			}
 		default:
-			return false, fmt.Errorf("%w: it holds %q in its sets but no active pointer", ErrNotEmpty, name)
+			return fmt.Errorf("%w: it holds %q in its sets but no active pointer", ErrNotEmpty, name)
 		}
 	}
-	return len(entries) > 0, nil
+	return nil
 }

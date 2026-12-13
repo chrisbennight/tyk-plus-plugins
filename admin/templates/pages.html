@@ -459,7 +459,7 @@
 <p class="crumbs"><a href="{{$.Base}}/policy">Policy</a></p>
 <h1>Fix the active set</h1>
 <p class="warning">The active set does not compile: {{.Problem}}</p>
-<p>Correct the files below together. A fix cannot change proxies, upstreams, drift settings or approved instructions, or add or change an approved definition. It can remove a tool, remove an approved definition under drift review, and change anything else.</p>
+<p>Correct the files below together. Each approved definition is shown as a placeholder: leave it to keep the definition, or delete it to remove the definition (under drift review only). A fix cannot change proxies, upstreams, drift settings or approved instructions, or add or change an approved definition. It can remove a tool and change anything else.</p>
 <form method="post" action="{{$.Base}}/policy/preview" class="edit">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="base" value="{{.Base}}">

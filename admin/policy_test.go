@@ -422,10 +422,16 @@ func TestFixEditsSeveralFilesButNotApprovals(t *testing.T) {
 	// single editor save can fix the set.
 	files["checks.json"] = []byte(`[{"caller":{"issuer":"i","subject":"s"},"proxy":"governed","upstream":"` + upstream + `","tool":"x","hypotheticalTool":{"undeclaredArguments":"refuse"},"expect":"permitted"}]`)
 	writeActiveSet(t, d.cfg.store, files)
+	page := html.UnescapeString(body(t, d.get("/policy/fix", cookie)))
+	if strings.Contains(page, "Change a record") || !strings.Contains(page, placeholderPrefix) {
+		t.Fatalf("the fix page sent a definition to the browser: %s", page)
+	}
 	if page, _ := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "proxy": {"governed"}, "tool": {"change"}}, ""); !strings.Contains(page, "would be refused") {
 		t.Fatalf("a single save fixed a set broken in two places: %s", page)
 	}
-	fixed := `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + approvedChange + `}}}}`
+	// The page shows each approved definition as its placeholder.
+	kept := `"definition":"` + placeholder(jsontext.Value(approvedChange)) + `"`
+	fixed := `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{` + kept + `}}}}`
 	goodCheck := `[{"caller":{"issuer":"i","subject":"s"},"proxy":"governed","upstream":"` + upstream + `","tool":"x","hypotheticalTool":{},"expect":"permitted"}]`
 	fix := func(tools, checks string) url.Values {
 		return url.Values{"kind": {"fix"}, "rules": {string(files["rules.cedar"])}, "tools_json": {tools}, "checks": {checks}}
@@ -592,7 +598,7 @@ func TestNoRollBackToASetThisBuildRefuses(t *testing.T) {
 	cookie, csrf := d.signIn(reviewer)
 	writeBrokenSet(t, d.cfg.store)
 	files := activeFiles(t, d.cfg.store)
-	fixed := `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + approvedChange + `}}}}`
+	fixed := `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":"` + placeholder(jsontext.Value(approvedChange)) + `"}}}}`
 	if _, res := d.edit(cookie, csrf, url.Values{"kind": {"fix"}, "rules": {string(files["rules.cedar"])}, "tools_json": {fixed}, "checks": {"[]"}}, "fix"); res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("fix: %d %s", res.StatusCode, body(t, res))
 	}
@@ -626,5 +632,13 @@ func TestDeepJSONIsWrittenCompact(t *testing.T) {
 	}
 	if out, _ := indented(map[string]int{"a": 1}); string(out) != "{\n  \"a\": 1\n}\n" {
 		t.Fatalf("shallow value written as %q", out)
+	}
+}
+
+func TestLongTextsAreNotComparedLineByLine(t *testing.T) {
+	long := strings.Repeat("\n", 3000)
+	d := textChange("checks.json", "[]", "["+long+"]")
+	if len(d.Rows) != 1 || !strings.Contains(d.Rows[0].Parts[0].Text, "Too long to compare") {
+		t.Fatalf("rows %d", len(d.Rows))
 	}
 }

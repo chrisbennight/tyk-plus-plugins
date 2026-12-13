@@ -314,7 +314,7 @@ The image ships an empty store, owned by the gateway's user (uid 65532). Keep th
 `cedar-policy seed -store /opt/tyk-gateway/cedar <directory>` gives an empty store its first set from the policy files in a directory, and records it in `decisions.log` with the action `seed`. The Compose deployment runs it before the gateway as the one-shot `policy-init` service, from `POLICY_SEED_DIR`, or from the policy built into the image (this directory's files, which grant nothing) when that is unset. Set `POLICY_SEED_DIR` to the path of your reviewed starting policy, such as `./my-policy` or `/srv/policy-seed`, so a new deployment starts with it; Compose reads a value without a `/` as a volume name.
 
 - A store that already has an active set is left as it is, so the seed runs safely at every start, and later changes to the seed directory do nothing. After the first start, change policy in the review dashboard.
-- A store holding anything else, such as a damaged store or files in an earlier layout, is never overwritten. If a seed stopped partway, the next run finishes it.
+- Any other store must be empty apart from its lock file, or it is never overwritten: a damaged store, files in an earlier layout, or what an interrupted seed left. No policy was ever active in a store a seed was interrupted in, so empty the directory and start again.
 - The seed always exits 0, so the gateway still starts. When it cannot seed, it says why; the gateway then denies every call and its health check fails until the store has an active set.
 - A bind-mounted store directory must be writable by uid 65532, for example `mkdir -p /srv/tyk/policy && chown 65532:65532 /srv/tyk/policy`. A new named volume takes the owner of the image's empty store, so it needs nothing.
 

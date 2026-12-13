@@ -179,8 +179,13 @@ func (s *server) policyFix(w http.ResponseWriter, r *http.Request, sess *session
 		s.fail(w, sess, http.StatusConflict, "The active set compiles, so it needs no fix. Change it with the editors on the Policy page.")
 		return
 	}
+	tools, err := withPlaceholders(st.files["approved_tools.json"])
+	if err != nil {
+		s.fail(w, sess, http.StatusServiceUnavailable, driftreview.ShownName(err.Error())+" Fix it with the break-glass command line.")
+		return
+	}
 	s.render(w, "policy-fix", s.page(sess, "Fix", map[string]any{"Problem": driftreview.ShownName(st.problem.Error()),
-		"Rules": string(st.files["rules.cedar"]), "Tools": string(st.files["approved_tools.json"]), "Checks": string(st.files["checks.json"]),
+		"Rules": string(st.files["rules.cedar"]), "Tools": string(tools), "Checks": string(st.files["checks.json"]),
 		"Base": st.set, "Promoted": st.promoted}))
 }
 
@@ -233,7 +238,10 @@ func (e edit) apply(files map[string][]byte) (policy.LogEntry, error) {
 		if _, err := policy.Compile(policy.InputsOf(policy.FormatVersion, files), ""); err == nil {
 			return entry, errors.New("the active set compiles, so it needs no fix; change it with the editors")
 		}
-		tools := text(e.get("tools_json"), "{}")
+		tools, err := restoreDefinitions(files["approved_tools.json"], text(e.get("tools_json"), "{}"))
+		if err != nil {
+			return entry, err
+		}
 		if err := onlyFixes(files["approved_tools.json"], tools); err != nil {
 			return entry, err
 		}
@@ -482,6 +490,78 @@ func jsonText(v any, n int) string {
 	}
 	data, _ := jsonv2.Marshal(v, jsonv2.Deterministic(true), jsontext.WithIndent("  "))
 	return string(data)
+}
+
+// placeholderPrefix starts the text Fix shows in place of an approved
+// definition. The definition itself is never sent to the browser and back:
+// that keeps the form small, and a fix can only keep a definition, by
+// leaving its placeholder, or remove it.
+const placeholderPrefix = "approved definition sha256:"
+
+func placeholder(definition jsontext.Value) string {
+	sum := sha256.Sum256([]byte(canonical(definition)))
+	return placeholderPrefix + hex.EncodeToString(sum[:])
+}
+
+// withPlaceholders writes approved_tools.json with each approved definition
+// replaced by its placeholder.
+func withPlaceholders(data []byte) ([]byte, error) {
+	return mapDefinitions(data, func(proxy, tool string, definition jsontext.Value) (jsontext.Value, error) {
+		return jsonv2.Marshal(placeholder(definition))
+	})
+}
+
+// restoreDefinitions turns the placeholders in a fix back into the active
+// set's definitions. Anything else written as a definition is refused.
+func restoreDefinitions(active, fixed []byte) ([]byte, error) {
+	var inventory map[string]struct {
+		Tools map[string]struct {
+			Definition jsontext.Value `json:"definition"`
+		} `json:"tools"`
+	}
+	if err := jsonv2.Unmarshal(active, &inventory); err != nil {
+		return nil, errors.New("the active approved_tools.json cannot be read, so it can only be fixed with the break-glass command line")
+	}
+	return mapDefinitions(fixed, func(proxy, tool string, definition jsontext.Value) (jsontext.Value, error) {
+		var text string
+		original := inventory[proxy].Tools[tool].Definition
+		if jsonv2.Unmarshal(definition, &text) != nil || canonical(original) == "" || text != placeholder(original) {
+			return nil, fmt.Errorf("a fix cannot add or change the approved definition of %s on %s: leave its placeholder to keep it, or delete it; approve definitions in the review queue",
+				driftreview.ShownName(tool), driftreview.ShownName(proxy))
+		}
+		return original, nil
+	})
+}
+
+// mapDefinitions rewrites each tool's definition that is present and not
+// null, and writes the inventory indented.
+func mapDefinitions(data []byte, change func(proxy, tool string, definition jsontext.Value) (jsontext.Value, error)) ([]byte, error) {
+	var inventory map[string]map[string]jsontext.Value
+	if err := jsonv2.Unmarshal(data, &inventory); err != nil || inventory == nil {
+		return nil, fmt.Errorf("approved_tools.json cannot be read: %v", err)
+	}
+	for proxy, entry := range inventory {
+		var tools map[string]map[string]jsontext.Value
+		if err := jsonv2.Unmarshal(entry["tools"], &tools); err != nil {
+			return nil, fmt.Errorf("the tools of %s cannot be read: %v", driftreview.ShownName(proxy), err)
+		}
+		for tool, t := range tools {
+			if canonical(t["definition"]) == "" {
+				continue
+			}
+			changed, err := change(proxy, tool, t["definition"])
+			if err != nil {
+				return nil, err
+			}
+			t["definition"] = changed
+		}
+		encoded, err := jsonv2.Marshal(tools, jsonv2.Deterministic(true))
+		if err != nil {
+			return nil, err
+		}
+		entry["tools"] = encoded
+	}
+	return indented(inventory)
 }
 
 // onlyFixes refuses a fix that changes what drift review or the proxy
@@ -773,7 +853,15 @@ func changes(before, after map[string][]byte) []fileDiff {
 	return diffs
 }
 
+// maxComparedLines bounds the lines a preview compares; a longer text is
+// not compared line by line, since that would mark and keep every line.
+const maxComparedLines = 2000
+
 func textChange(title, before, after string) fileDiff {
+	if n, m := strings.Count(before, "\n")+1, strings.Count(after, "\n")+1; n > maxComparedLines || m > maxComparedLines {
+		return fileDiff{Title: driftreview.ShownName(title), Rows: []diffRow{{Op: "h", Parts: []diffPart{{Text: fmt.Sprintf(
+			"Too long to compare line by line: %d lines before, %d after. The new set is still compiled and checked in full.", n, m)}}}}}
+	}
 	var b strings.Builder
 	driftreview.LineDiff(&b, strings.TrimSuffix(before, "\n"), strings.TrimSuffix(after, "\n"))
 	return fileDiff{Title: driftreview.ShownName(title), Rows: aroundChanges(highlight(driftreview.ParseDiff(b.String())))}

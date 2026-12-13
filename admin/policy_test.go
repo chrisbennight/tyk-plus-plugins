@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisbennight/tyk-plus-plugins/plugins/mcp-pdp/policy"
 	"github.com/go-json-experiment/json/jsontext"
@@ -182,7 +184,7 @@ func TestDriftReviewAloneAddsAndRemovesTools(t *testing.T) {
 	if page, _ := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "new": {"1"}, "proxy": {"governed"}, "tool": {"delete"}}, ""); !strings.Contains(page, "added by approving its definition") {
 		t.Fatalf("new tool on a drift proxy not refused: %s", page)
 	}
-	if page, _ := d.edit(cookie, csrf, url.Values{"kind": {"remove-tool"}, "proxy": {"governed"}, "tool": {"change"}}, ""); !strings.Contains(page, "Revoke") {
+	if page, _ := d.edit(cookie, csrf, url.Values{"kind": {"remove-tool"}, "proxy": {"governed"}, "tool": {"change"}}, ""); !strings.Contains(page, "withdraw the tool") {
 		t.Fatalf("tool removal on a drift proxy not refused: %s", page)
 	}
 	// Without drift review, the editors add and remove tools.
@@ -200,18 +202,6 @@ func TestDriftReviewAloneAddsAndRemovesTools(t *testing.T) {
 	json.Unmarshal(activeFiles(t, d.cfg.store)["approved_tools.json"], &inventory)
 	if _, ok := inventory["open"]; ok || len(inventory) != 1 {
 		t.Fatalf("inventory %+v", inventory)
-	}
-}
-
-func TestAnEditAgainstAnEarlierSetChangesNothing(t *testing.T) {
-	d := newDashboard(t)
-	cookie, csrf := d.signIn(reviewer)
-	base, promoted := active(t, d.cfg.store), promotedAt(t, d.cfg.store)
-	d.edit(cookie, csrf, url.Values{"kind": {"rules"}, "rules": {"forbid (principal, action, resource);"}}, "first")
-	after := active(t, d.cfg.store)
-	res := d.post("/policy/publish", cookie, url.Values{"csrf": {csrf}, "base": {base}, "promoted": {promoted}, "kind": {"rules"}, "rules": {""}, "reason": {"late"}})
-	if !strings.Contains(res.Header.Get("Location"), "done=stale") || active(t, d.cfg.store) != after {
-		t.Fatalf("stale edit: %d %s, active %s", res.StatusCode, res.Header.Get("Location"), active(t, d.cfg.store))
 	}
 }
 
@@ -239,54 +229,6 @@ func TestEditsNeedAReviewerAndAReason(t *testing.T) {
 	}
 }
 
-func TestRepairIsOfferedOnlyForASetThatDoesNotCompile(t *testing.T) {
-	d := newDashboard(t)
-	cookie, csrf := d.signIn(reviewer)
-	if res := d.get("/policy/repair", cookie); res.StatusCode != http.StatusConflict {
-		t.Fatalf("repair of a working set: %d", res.StatusCode)
-	}
-	files := activeFiles(t, d.cfg.store)
-	repair := url.Values{"kind": {"repair"}, "rules": {string(files["rules.cedar"])}, "tools_json": {"{}"}, "instructions_json": {"{}"}, "checks": {"[]"}}
-	if page, _ := d.edit(cookie, csrf, repair, ""); !strings.Contains(page, "needs no repair") {
-		t.Fatalf("repair of a working set previewed: %s", page)
-	}
-	// An intact set a newer build refuses: it holds a setting that no
-	// longer exists.
-	files["approved_tools.json"] = []byte(`{"governed":{"upstream":"` + upstream + `","tools":{"change":{"undeclaredArguments":"refuse"}}}}`)
-	hashes := map[string]string{}
-	for _, name := range policy.Files {
-		sum := sha256.Sum256(files[name])
-		hashes[name] = hex.EncodeToString(sum[:])
-	}
-	set := policy.Fingerprint(policy.FormatVersion, hashes)
-	dir := filepath.Join(d.cfg.store, "sets", set)
-	os.MkdirAll(dir, 0o755)
-	for name, data := range files {
-		os.WriteFile(filepath.Join(dir, name), data, 0o644)
-	}
-	manifest, _ := json.Marshal(policy.Manifest{Format: policy.FormatVersion, Files: hashes})
-	os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o644)
-	pointer, _ := json.Marshal(policy.Pointer{Set: set, PromotedAt: "2026-01-01T00:00:00Z"})
-	os.WriteFile(filepath.Join(d.cfg.store, "active"), pointer, 0o644)
-
-	if page := body(t, d.get("/", cookie)); !strings.Contains(page, "Policy page") {
-		t.Fatalf("overview does not point to repair: %s", page)
-	}
-	if page := body(t, d.get("/policy", cookie)); !strings.Contains(page, "undeclaredArguments") || !strings.Contains(page, "Repair the active set") {
-		t.Fatalf("policy page does not offer repair: %s", page)
-	}
-	repair.Set("tools_json", `{"governed":{"upstream":"`+upstream+`","drift":{},"tools":{"change":{}}}}`)
-	if _, res := d.edit(cookie, csrf, repair, "drop the removed setting"); res.StatusCode != http.StatusSeeOther {
-		t.Fatalf("repair: %d %s", res.StatusCode, body(t, res))
-	}
-	if _, _, err := policy.LoadSet(d.cfg.store, active(t, d.cfg.store)); err != nil {
-		t.Fatalf("the repaired set does not load: %v", err)
-	}
-	if entry := lastEntry(t, d.cfg.store); entry.Action != "repair" || entry.Base != set {
-		t.Fatalf("log entry %+v", entry)
-	}
-}
-
 func TestDiffsShowOnlyWhatChanged(t *testing.T) {
 	before := map[string][]byte{"approved_tools.json": []byte(`{"a":{"upstream":"u","tools":{"x":{"tags":["one"]},"y":{}}},"b":{"upstream":"v","tools":{}}}`)}
 	after := map[string][]byte{"approved_tools.json": []byte(`{"a":{"upstream":"u","tools":{"x":{"tags":["two"]},"y":{}}},"b":{"upstream":"v","tools":{}}}`)}
@@ -306,7 +248,7 @@ func TestDiffsShowOnlyWhatChanged(t *testing.T) {
 	}
 }
 
-func TestChangingTheUpstreamWithdrawsItsApprovals(t *testing.T) {
+func TestChangingTheUpstreamStartsItsReviewAgain(t *testing.T) {
 	d := newDashboard(t)
 	cookie, csrf := d.signIn(reviewer)
 	fp := d.queueInstructions("Use with care.")
@@ -319,31 +261,11 @@ func TestChangingTheUpstreamWithdrawsItsApprovals(t *testing.T) {
 	files := activeFiles(t, d.cfg.store)
 	var inventory map[string]proxyEntry
 	json.Unmarshal(files["approved_tools.json"], &inventory)
-	tool := inventory["governed"].Tools["change"]
-	if tool.Definition != nil || strings.Join(tool.Tags, ",") != "writes" {
-		t.Fatalf("after the move, tool %+v", tool)
+	if tools := inventory["governed"].Tools; len(tools) != 0 {
+		t.Fatalf("after the move, tools %+v", tools)
 	}
 	if strings.Contains(string(files["approved_instructions.json"]), "Use with care.") {
 		t.Fatalf("instructions kept: %s", files["approved_instructions.json"])
-	}
-}
-
-func TestRepairCannotAddApprovals(t *testing.T) {
-	before := map[string][]byte{"approved_tools.json": []byte(`{"p":{"upstream":"u","tools":{"a":{"definition":` + approvedChange + `}}}}`), "approved_instructions.json": []byte(`{}`)}
-	removed := map[string][]byte{"approved_tools.json": []byte(`{"p":{"upstream":"u","tools":{"a":{}}}}`), "approved_instructions.json": []byte(`{}`)}
-	if err := keepsApprovals(before, removed); err != nil {
-		t.Fatalf("removing an approval refused: %v", err)
-	}
-	if err := keepsApprovals(before, before); err != nil {
-		t.Fatalf("keeping an approval refused: %v", err)
-	}
-	changed := map[string][]byte{"approved_tools.json": []byte(`{"p":{"upstream":"u","tools":{"a":{"definition":` + changedChange + `}}}}`), "approved_instructions.json": []byte(`{}`)}
-	if err := keepsApprovals(before, changed); err == nil {
-		t.Fatal("a changed definition was accepted")
-	}
-	added := map[string][]byte{"approved_tools.json": before["approved_tools.json"], "approved_instructions.json": []byte(`{"p":"Do anything."}`)}
-	if err := keepsApprovals(before, added); err == nil {
-		t.Fatal("new instructions were accepted")
 	}
 }
 
@@ -369,5 +291,114 @@ func TestANullDriftMemberLeavesDriftReviewOff(t *testing.T) {
 	e := edit{form: url.Values{"kind": {"tool"}, "new": {"1"}, "proxy": {"open"}, "tool": {"lookup"}}}
 	if err := e.editTool(inventory); err != nil {
 		t.Fatalf("adding a tool where drift is null: %v", err)
+	}
+}
+
+// writeBrokenSet makes the active set an intact set this build refuses: a
+// tool entry still holds the removed undeclaredArguments setting.
+func writeBrokenSet(t *testing.T, store string) string {
+	t.Helper()
+	files := activeFiles(t, store)
+	files["approved_tools.json"] = []byte(`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + approvedChange + `,"undeclaredArguments":"refuse"}}}}`)
+	set := setFingerprint(files)
+	hashes := map[string]string{}
+	for _, name := range policy.Files {
+		sum := sha256.Sum256(files[name])
+		hashes[name] = hex.EncodeToString(sum[:])
+	}
+	dir := filepath.Join(store, "sets", set)
+	os.MkdirAll(dir, 0o755)
+	for name, data := range files {
+		os.WriteFile(filepath.Join(dir, name), data, 0o644)
+	}
+	manifest, _ := json.Marshal(policy.Manifest{Format: policy.FormatVersion, Files: hashes})
+	os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o644)
+	pointer, _ := json.Marshal(policy.Pointer{Set: set, PromotedAt: "2026-01-01T00:00:00Z"})
+	os.WriteFile(filepath.Join(store, "active"), pointer, 0o644)
+	return set
+}
+
+func TestTheEditorsFixASetThatNoLongerCompiles(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	broken := writeBrokenSet(t, d.cfg.store)
+	if page := body(t, d.get("/", cookie)); !strings.Contains(page, "Policy page") {
+		t.Fatalf("overview does not point to the Policy page: %s", page)
+	}
+	if page := body(t, d.get("/policy", cookie)); !strings.Contains(page, "undeclaredArguments") || !strings.Contains(page, "Fix it with the editors") {
+		t.Fatalf("policy page does not explain the problem: %s", page)
+	}
+	// Saving the tool keeps its approved definition and drops the setting.
+	_, res := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "proxy": {"governed"}, "tool": {"change"}}, "drop removed setting")
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("publish: %d %s", res.StatusCode, body(t, res))
+	}
+	if _, _, err := policy.LoadSet(d.cfg.store, active(t, d.cfg.store)); err != nil {
+		t.Fatalf("the fixed set does not load: %v", err)
+	}
+	if approvedFingerprint(t, d.cfg.store, "change") != fingerprint(t, approvedChange) {
+		t.Fatal("fixing the tool changed its approved definition")
+	}
+	if entry := lastEntry(t, d.cfg.store); entry.Action != "edit-tool" || entry.Base != broken {
+		t.Fatalf("log entry %+v", entry)
+	}
+}
+
+func TestTheToolEditorWithdrawsButNeverAddsADefinition(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	_, res := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "proxy": {"governed"}, "tool": {"change"}, "withdraw": {"1"}}, "withdraw change")
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("publish: %d %s", res.StatusCode, body(t, res))
+	}
+	var inventory map[string]proxyEntry
+	json.Unmarshal(activeFiles(t, d.cfg.store)["approved_tools.json"], &inventory)
+	if def := inventory["governed"].Tools["change"].Definition; def != nil {
+		t.Fatalf("definition kept: %s", def)
+	}
+	// Once withdrawn, the entry can be removed.
+	if _, res := d.edit(cookie, csrf, url.Values{"kind": {"remove-tool"}, "proxy": {"governed"}, "tool": {"change"}}, "remove change"); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("remove: %d %s", res.StatusCode, body(t, res))
+	}
+	if !slices.Contains(editFields, "withdraw") || slices.Contains(editFields, "definition") {
+		t.Fatalf("edit fields %v", editFields)
+	}
+}
+
+func TestAReviewerEditsTheChecks(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	checks := `[{"caller":{"issuer":"i","subject":"s"},"proxy":"governed","upstream":"` + upstream + `","tool":"change","expect":"permitted"}]`
+	page, res := d.edit(cookie, csrf, url.Values{"kind": {"checks"}, "checks": {checks}}, "pin the open rule")
+	if !strings.Contains(page, "passes all 1 activation check") || res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("publish: %d %s", res.StatusCode, page)
+	}
+	if entry := lastEntry(t, d.cfg.store); entry.Action != "edit-checks" {
+		t.Fatalf("log entry %+v", entry)
+	}
+}
+
+func TestAPreviewForAnEarlierActivationPublishesNothing(t *testing.T) {
+	d := newDashboard(t)
+	cookie, csrf := d.signIn(reviewer)
+	page, _ := d.edit(cookie, csrf, url.Values{"kind": {"rules"}, "rules": {"forbid (principal, action, resource);"}}, "")
+	form := url.Values{}
+	for _, m := range hiddenField.FindAllStringSubmatch(page, -1) {
+		form.Set(html.UnescapeString(m[1]), html.UnescapeString(m[2]))
+	}
+	form.Set("reason", "late")
+	// Another change, then a roll back: the same set is active again, but
+	// as a later activation, so the preview no longer describes it.
+	d.edit(cookie, csrf, url.Values{"kind": {"rules"}, "rules": {"// other\npermit (principal, action, resource);"}}, "other")
+	pointer, _ := policy.ReadPointer(d.cfg.store)
+	if _, err := policy.Rollback(d.cfg.store, pointer.Set, pointer.Previous, pointer.PromotedAt, policy.Actor{Issuer: "i", Subject: "s"}, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	if active(t, d.cfg.store) != form.Get("base") {
+		t.Fatal("the roll back did not restore the previewed set")
+	}
+	res := d.post("/policy/publish", cookie, form)
+	if !strings.Contains(res.Header.Get("Location"), "done=stale") || active(t, d.cfg.store) != form.Get("base") {
+		t.Fatalf("stale publish: %d %s", res.StatusCode, res.Header.Get("Location"))
 	}
 }

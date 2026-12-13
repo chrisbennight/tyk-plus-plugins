@@ -299,7 +299,7 @@
 {{define "policy"}}{{template "head" .}}{{with .Content}}
 <h1>Policy</h1>
 {{if .Done}}<p class="notice" role="status">{{.Done}}</p>{{end}}
-{{if .Problem}}<div class="warning"><p>The active set does not compile, so gateways that load it refuse it, and review is unavailable: {{.Problem}}</p>{{if $.Reviewer}}<p><a href="{{$.Base}}/policy/repair">Repair the active set</a></p>{{end}}</div>{{end}}
+{{if .Problem}}<div class="warning"><p>The active set does not compile, so gateways that load it refuse it, and review is unavailable: {{.Problem}}</p><p>Fix it with the editors below. They change the active set's files without compiling it first: edit the rules or activation checks, or open the proxy and save the tool the problem names, which drops settings this build no longer accepts and can withdraw its approved definition.</p></div>{{end}}
 <p>Every change is previewed, then published as a new set with your reason, recorded in the <a href="{{$.Base}}/history">decision history</a>, where the last change can be rolled back. Approved tool definitions and instructions change only through drift review.</p>
 <section>
   <h2>Active policy set</h2>
@@ -375,7 +375,7 @@
   <input type="hidden" name="proxy" value="{{.Proxy}}">
   <label for="upstream">Upstream URL</label>
   <input type="text" id="upstream" name="upstream" value="{{.Upstream}}" required{{if not $.Reviewer}} readonly{{end}}>
-  <p>Changing the upstream withdraws the proxy's approved definitions and instructions, which were reviewed for the previous upstream.</p>
+  <p>Changing the upstream removes the proxy's tools and approved instructions, which were reviewed for the previous upstream, so the new upstream's tools are reviewed afresh.</p>
   <label class="check"><input type="checkbox" name="drift" value="1"{{if .Drift}} checked{{end}}{{if not $.Reviewer}} disabled{{end}}> Drift review: list and allow only tool definitions a reviewer approved</label>
   <label for="changed-tools">When an approved tool's definition changes upstream</label>
   <select id="changed-tools" name="changed_tools"{{if not $.Reviewer}} disabled{{end}}>
@@ -406,9 +406,10 @@
   <label>Facts (a JSON object)<textarea name="facts" rows="4" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Facts}}</textarea></label>
   <label>Tags (one per line)<textarea name="tags" rows="3" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Tags}}</textarea></label>
   <label>Arguments (one per line: name and type)<textarea name="arguments" rows="3" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Arguments}}</textarea></label>
+  {{if and .Approved $.Reviewer}}<label class="check"><input type="checkbox" name="withdraw" value="1"> Withdraw the approved definition, so calls are refused until a definition is approved again</label>{{end}}
   {{if $.Reviewer}}<p><button type="submit">Preview…</button></p>{{end}}
 </form>
-{{if and $.Reviewer (not $.Content.Drift)}}
+{{if and $.Reviewer (or (not $.Content.Drift) (not .Approved))}}
 <form method="post" action="{{$.Base}}/policy/preview" class="inline">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="base" value="{{$.Content.Base}}">
@@ -450,24 +451,6 @@
   <button type="submit" class="secondary">Remove {{.ProxyShown}}…</button>
 </form>
 {{end}}
-{{end}}{{template "foot" .}}{{end}}
-
-{{define "policy-repair"}}{{template "head" .}}{{with .Content}}
-<p class="crumbs"><a href="{{$.Base}}/policy">Policy</a></p>
-<h1>Repair the active set</h1>
-<p class="warning">The active set does not compile: {{.Problem}}</p>
-<p>Correct the files below. Repair replaces them as written, so it is offered only while the active set does not compile.</p>
-<form method="post" action="{{$.Base}}/policy/preview" class="edit">
-  <input type="hidden" name="csrf" value="{{$.CSRF}}">
-  <input type="hidden" name="base" value="{{.Base}}">
-  <input type="hidden" name="promoted" value="{{.Promoted}}">
-  <input type="hidden" name="kind" value="repair">
-  <label>rules.cedar<textarea name="rules" rows="15" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Rules}}</textarea></label>
-  <label>approved_tools.json<textarea name="tools_json" rows="20" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Tools}}</textarea></label>
-  <label>approved_instructions.json<textarea name="instructions_json" rows="6" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Instructions}}</textarea></label>
-  <label>checks.json<textarea name="checks" rows="10" spellcheck="false"{{if not $.Reviewer}} readonly{{end}}>{{.Checks}}</textarea></label>
-  {{if $.Reviewer}}<p><button type="submit">Preview…</button></p>{{end}}
-</form>
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "policy-preview"}}{{template "head" .}}{{with .Content}}

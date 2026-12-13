@@ -147,7 +147,7 @@ func TestEditRepairsASetThatNoLongerCompiles(t *testing.T) {
 		t.Fatal("Revise accepted an active set that does not compile")
 	}
 	editor := Actor{Issuer: "https://issuer.test", Subject: "alice"}
-	set, err := Edit(store, "fix rules", editor, epoch, func(_ string, files map[string][]byte) ([]LogEntry, error) {
+	set, err := Edit(store, "fix rules", editor, epoch, func(_ Pointer, files map[string][]byte) ([]LogEntry, error) {
 		files["rules.cedar"] = []byte("forbid (principal, action, resource);\n")
 		return []LogEntry{{Action: "repair"}}, nil
 	})
@@ -170,7 +170,7 @@ func TestEditMustRecordADecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Edit(store, "", seeder, epoch, func(_ string, files map[string][]byte) ([]LogEntry, error) {
+	_, err = Edit(store, "", seeder, epoch, func(_ Pointer, files map[string][]byte) ([]LogEntry, error) {
 		files["rules.cedar"] = nil
 		return nil, nil
 	})
@@ -190,6 +190,12 @@ func TestSeedRefusesStoresAnUnfinishedSeedCannotExplain(t *testing.T) {
 	}
 	for name, prepare := range map[string]func(store string){
 		"a hidden directory": func(store string) { os.Mkdir(filepath.Join(store, ".backup"), 0o755) },
+		// Only the store's own temporary names, a prefix and 16 hex digits.
+		"a file named like a temporary one": func(store string) { os.WriteFile(filepath.Join(store, ".active-backup"), nil, 0o644) },
+		// A seed writes its set before its log.
+		"a log without a set": func(store string) {
+			os.WriteFile(filepath.Join(store, "decisions.log"), []byte(`{"time":"1970`), 0o644)
+		},
 		// A directory under the seed set's name that is not an intact copy
 		// of it is someone's damaged set, which a seed must not replace.
 		"a damaged set under the seed's name": func(store string) {
@@ -265,5 +271,13 @@ func TestRollbackToASetThatCannotLoadIsNotLogged(t *testing.T) {
 	}
 	if log, _ := ReadLog(store); len(log) != 0 {
 		t.Fatalf("a rollback that did not happen was logged: %+v", log)
+	}
+}
+
+func TestSeedAcceptsTheStoresOwnTemporaryNames(t *testing.T) {
+	store := t.TempDir()
+	os.WriteFile(filepath.Join(store, ".sets-new-0123456789abcdef"), nil, 0o644)
+	if _, seeded, err := Seed(store, writeSource(t, permitAll, "{}", "[]"), "", seeder, epoch); err != nil || !seeded {
+		t.Fatalf("Seed = %v, %v", seeded, err)
 	}
 }

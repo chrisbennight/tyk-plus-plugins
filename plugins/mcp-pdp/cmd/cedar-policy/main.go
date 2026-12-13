@@ -125,8 +125,13 @@ func runSeed(store, source, label string, out, errOut io.Writer) {
 	switch {
 	case err != nil:
 		fmt.Fprintf(errOut, "cedar-policy seed: the store was not seeded, so the gateway denies every call until it has an active set: %s\n", driftreview.ShownName(err.Error()))
-		if errors.Is(err, os.ErrPermission) {
-			fmt.Fprintf(errOut, "cedar-policy seed: the store directory must be writable by this user (uid %d)\n", os.Getuid())
+		switch {
+		case errors.Is(err, policy.ErrNotEmpty):
+			fmt.Fprintln(errOut, "cedar-policy seed: the store holds something other than a policy store with an active set; move its contents aside, or mount an empty store, and start again")
+		case errors.Is(err, os.ErrPermission):
+			fmt.Fprintf(errOut, "cedar-policy seed: this user (uid %d) must be able to write the store and read the seed directory\n", os.Getuid())
+		default:
+			fmt.Fprintln(errOut, "cedar-policy seed: fix the cause above and start again")
 		}
 	case seeded:
 		fmt.Fprintf(out, "seeded the store with set %s\n", set)

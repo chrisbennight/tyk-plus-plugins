@@ -85,13 +85,14 @@ func (s *store) unfinishedSeed(set string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	logged := false
+	logged, hasLog, hasSet := false, false, false
 	for _, e := range entries {
 		name := e.Name()
 		switch {
-		case name == lockFile || isStoreTemp(name, ".lock-new-", "."+pointerFile+"-", "."+logFile+"-"):
+		case name == lockFile || isStoreTemp(name, ".lock-new-", "."+pointerFile+"-", "."+logFile+"-", "."+setsDir+"-new-"):
 		case name == setsDir && e.IsDir():
-			if err := s.onlySet(set); err != nil {
+			var err error
+			if hasSet, err = s.onlySet(set); err != nil {
 				return false, err
 			}
 		case name == logFile && e.Type().IsRegular():
@@ -104,19 +105,26 @@ func (s *store) unfinishedSeed(set string) (bool, error) {
 					return false, fmt.Errorf("%w: its decision log records decisions but it has no active pointer", ErrNotEmpty)
 				}
 			}
-			logged = len(log) > 0
+			logged, hasLog = len(log) > 0, true
 		default:
 			return false, fmt.Errorf("%w: it holds %q but no active pointer", ErrNotEmpty, name)
 		}
+	}
+	// A seed stores its set before it writes the log, so a log without the
+	// set is not one a seed left.
+	if hasLog && !hasSet {
+		return false, fmt.Errorf("%w: it has a decision log but no policy set", ErrNotEmpty)
 	}
 	return logged, nil
 }
 
 // isStoreTemp reports whether a name is one of the temporary names the
-// store gives files it is writing.
+// store gives files it is writing: a prefix and 16 hexadecimal digits, as
+// tempName makes them.
 func isStoreTemp(name string, prefixes ...string) bool {
 	for _, prefix := range prefixes {
-		if strings.HasPrefix(name, prefix) {
+		suffix, ok := strings.CutPrefix(name, prefix)
+		if ok && len(suffix) == 16 && strings.Trim(suffix, "0123456789abcdef") == "" {
 			return true
 		}
 	}
@@ -124,17 +132,18 @@ func isStoreTemp(name string, prefixes ...string) bool {
 }
 
 // onlySet checks that the sets directory holds nothing but set and
-// temporary directories.
-func (s *store) onlySet(set string) error {
+// temporary directories, and reports whether it holds set.
+func (s *store) onlySet(set string) (bool, error) {
 	dir, err := s.dir.Open(setsDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	entries, err := dir.ReadDir(-1)
 	dir.Close()
 	if err != nil {
-		return err
+		return false, err
 	}
+	found := false
 	for _, e := range entries {
 		switch name := e.Name(); {
 		case isStoreTemp(name, ".staging-"):
@@ -142,11 +151,12 @@ func (s *store) onlySet(set string) error {
 			// Only an intact copy of the seed set itself is kept; anything
 			// else under its name is someone's damaged set, never replaced.
 			if _, _, err := ReadSet(s.root, set); err != nil {
-				return fmt.Errorf("%w: it holds a damaged copy of policy set %s: %v", ErrNotEmpty, set, err)
+				return false, fmt.Errorf("%w: it holds a damaged copy of policy set %s: %v", ErrNotEmpty, set, err)
 			}
+			found = true
 		default:
-			return fmt.Errorf("%w: it holds %q in its sets but no active pointer", ErrNotEmpty, name)
+			return false, fmt.Errorf("%w: it holds %q in its sets but no active pointer", ErrNotEmpty, name)
 		}
 	}
-	return nil
+	return found, nil
 }

@@ -240,17 +240,20 @@ func Locked(root string, fn func(set string, active *Snapshot) error) error {
 // validated like any promoted set. Once it is active, the decisions are
 // appended to the decision log with the actor, the time, and both sets.
 func Revise(root, label string, actor Actor, now func() time.Time, change func(set string, active *Snapshot, files map[string][]byte) ([]LogEntry, error)) (string, error) {
-	return revise(root, label, actor, now, true, change)
+	return revise(root, label, actor, now, true, func(pointer Pointer, active *Snapshot, files map[string][]byte) ([]LogEntry, error) {
+		return change(pointer.Set, active, files)
+	})
 }
 
 // Edit is Revise for changes that do not need the active set compiled, such
 // as an operator's edit of rules, tool facts or activation checks. Because
 // the active set is not compiled first, an edit can also repair a set that a
-// newer build no longer accepts. change must return at least one decision,
-// so every published edit is logged.
-func Edit(root, label string, actor Actor, now func() time.Time, change func(set string, files map[string][]byte) ([]LogEntry, error)) (string, error) {
-	return revise(root, label, actor, now, false, func(set string, _ *Snapshot, files map[string][]byte) ([]LogEntry, error) {
-		entries, err := change(set, files)
+// newer build no longer accepts. change receives the active pointer, so it
+// can tell one activation of a set from a later one, and must return at
+// least one decision, so every published edit is logged.
+func Edit(root, label string, actor Actor, now func() time.Time, change func(active Pointer, files map[string][]byte) ([]LogEntry, error)) (string, error) {
+	return revise(root, label, actor, now, false, func(pointer Pointer, _ *Snapshot, files map[string][]byte) ([]LogEntry, error) {
+		entries, err := change(pointer, files)
 		if err == nil && len(entries) == 0 {
 			err = errors.New("an edit must record at least one decision")
 		}
@@ -258,7 +261,7 @@ func Edit(root, label string, actor Actor, now func() time.Time, change func(set
 	})
 }
 
-func revise(root, label string, actor Actor, now func() time.Time, compileActive bool, change func(set string, active *Snapshot, files map[string][]byte) ([]LogEntry, error)) (string, error) {
+func revise(root, label string, actor Actor, now func() time.Time, compileActive bool, change func(pointer Pointer, active *Snapshot, files map[string][]byte) ([]LogEntry, error)) (string, error) {
 	store, err := openStore(root)
 	if err != nil {
 		return "", err
@@ -279,7 +282,7 @@ func revise(root, label string, actor Actor, now func() time.Time, compileActive
 		}
 	}
 	files := asFormat2(manifest.Format, contents)
-	entries, err := change(pointer.Set, active, files)
+	entries, err := change(pointer, active, files)
 	if err != nil {
 		return "", err
 	}

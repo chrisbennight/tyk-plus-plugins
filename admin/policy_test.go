@@ -364,6 +364,9 @@ func TestTheToolEditorWithdrawsButNeverAddsADefinition(t *testing.T) {
 	if def := inventory["governed"].Tools["change"].Definition; def != nil {
 		t.Fatalf("definition kept: %s", def)
 	}
+	if entry := lastEntry(t, d.cfg.store); entry.Action != "withdraw-definition" || entry.Fingerprint != fingerprint(t, approvedChange) {
+		t.Fatalf("withdrawal logged as %+v", entry)
+	}
 	// Once withdrawn, the entry can be removed.
 	if _, res := d.edit(cookie, csrf, url.Values{"kind": {"remove-tool"}, "proxy": {"governed"}, "tool": {"change"}}, "remove change"); res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("remove: %d %s", res.StatusCode, body(t, res))

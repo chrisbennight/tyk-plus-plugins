@@ -272,7 +272,12 @@ func (e edit) apply(files map[string][]byte) (policy.LogEntry, error) {
 			err = removeProxy(inventory, files, entry.Proxy)
 		case "tool", "remove-tool":
 			entry.Tool = e.get("tool")
-			err = e.editTool(inventory)
+			withdrawn := e.withdrawnFingerprint(inventory)
+			if err = e.editTool(inventory); err == nil && withdrawn != "" {
+				// Withdrawing an approval is logged as such, with the
+				// fingerprint withdrawn, as Revoke logs it.
+				entry.Action, entry.Fingerprint = "withdraw-definition", withdrawn
+			}
 		}
 		if err != nil {
 			return entry, err
@@ -384,6 +389,27 @@ func removeInstructions(files map[string][]byte, name string) error {
 		}
 	}
 	return nil
+}
+
+// withdrawnFingerprint returns the fingerprint of the approved definition a
+// tool edit withdraws, or "" when it withdraws none.
+func (e edit) withdrawnFingerprint(inventory map[string]map[string]jsontext.Value) string {
+	if e.get("kind") != "tool" || e.get("withdraw") != "1" {
+		return ""
+	}
+	var tools map[string]map[string]jsontext.Value
+	if jsonv2.Unmarshal(inventory[e.get("proxy")]["tools"], &tools) != nil {
+		return ""
+	}
+	definition := tools[e.get("tool")]["definition"]
+	if canonical(definition) == "" {
+		return ""
+	}
+	fingerprint, err := policy.DefinitionFingerprint(definition)
+	if err != nil {
+		return "unreadable"
+	}
+	return fingerprint
 }
 
 func (e edit) editTool(inventory map[string]map[string]jsontext.Value) error {

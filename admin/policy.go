@@ -242,7 +242,17 @@ func (e edit) apply(files map[string][]byte) (policy.LogEntry, error) {
 		if err != nil {
 			return entry, err
 		}
-		if err := onlyFixes(files["approved_tools.json"], tools); err != nil {
+		// The fix's file passed through the editor's JSON encoding, which
+		// writes strings with its own escapes; the active file is compared
+		// after the same encoding, so a value left as it was never counts
+		// as changed.
+		active, err := mapDefinitions(files["approved_tools.json"], func(_, _ string, definition jsontext.Value) (jsontext.Value, error) {
+			return definition, nil
+		})
+		if err != nil {
+			return entry, err
+		}
+		if err := onlyFixes(active, tools); err != nil {
 			return entry, err
 		}
 		files["rules.cedar"], files["approved_tools.json"], files["checks.json"] = text(e.get("rules"), ""), tools, text(e.get("checks"), "[]")
@@ -859,47 +869,137 @@ func changes(before, after map[string][]byte) []fileDiff {
 	return diffs
 }
 
-// maxComparedLines bounds the changed lines a preview compares. Lines the
-// two versions share at the start and the end are not compared, so a small
-// edit to a long file is shown; a change whose differing middle is longer is
-// too large to show, and is not published.
-const maxComparedLines = 2000
+// maxChangedLines bounds the lines a preview may show as removed or
+// added. The comparison finds the fewest changed lines (Myers' algorithm),
+// so its cost grows with the changes, not with the file's length or the
+// distance between them; a change with more is too large to show, and is
+// not published.
+const maxChangedLines = 1000
 
-// maxComparedBytes bounds the text a preview compares, since comparing
-// words splits a line into many small strings.
+// maxComparedBytes bounds the text of the lines a preview shows.
 const maxComparedBytes = 1 << 20
 
+// lineEdit is one step of a line diff: a kept line ('='), a removed line ('-')
+// from old, or an added line ('+') from new.
+type lineEdit struct {
+	op   byte
+	line string
+}
+
+// editScript finds the fewest lines to remove from old and add from new
+// that turn one into the other, or reports false if more than maxD are
+// needed. Memory grows with the square of the changes, not the lengths.
+func editScript(old, new []string, maxD int) ([]lineEdit, bool) {
+	n, m := len(old), len(new)
+	limit := min(n+m, maxD)
+	offset := limit + 1
+	v := make([]int, 2*limit+3)
+	var trace [][]int
+	for d := 0; d <= limit; d++ {
+		// The furthest point on each diagonal after d-1 steps, which the
+		// walk back from the end needs.
+		snapshot := make([]int, 2*d+1)
+		copy(snapshot, v[offset-d:offset+d+1])
+		trace = append(trace, snapshot)
+		for k := -d; k <= d; k += 2 {
+			var x int
+			if k == -d || (k != d && v[k-1+offset] < v[k+1+offset]) {
+				x = v[k+1+offset]
+			} else {
+				x = v[k-1+offset] + 1
+			}
+			y := x - k
+			for x < n && y < m && old[x] == new[y] {
+				x, y = x+1, y+1
+			}
+			v[k+offset] = x
+			if x >= n && y >= m {
+				return walkBack(trace, old, new), true
+			}
+		}
+	}
+	return nil, false
+}
+
+// walkBack turns the trace of editScript into the edits, in order.
+func walkBack(trace [][]int, old, new []string) []lineEdit {
+	x, y := len(old), len(new)
+	var edits []lineEdit
+	for d := len(trace) - 1; d > 0; d-- {
+		at := func(k int) int { return trace[d][k+d] }
+		k := x - y
+		previous := k - 1
+		if k == -d || (k != d && at(k-1) < at(k+1)) {
+			previous = k + 1
+		}
+		px := at(previous)
+		py := px - previous
+		for x > px && y > py {
+			x, y = x-1, y-1
+			edits = append(edits, lineEdit{'=', old[x]})
+		}
+		if x == px {
+			y--
+			edits = append(edits, lineEdit{'+', new[y]})
+		} else {
+			x--
+			edits = append(edits, lineEdit{'-', old[x]})
+		}
+	}
+	for x > 0 && y > 0 {
+		x, y = x-1, y-1
+		edits = append(edits, lineEdit{'=', old[x]})
+	}
+	slices.Reverse(edits)
+	return edits
+}
+
 func textChange(title, before, after string) fileDiff {
+	shown := driftreview.ShownName(title)
+	tooLarge := func(why string) fileDiff {
+		return fileDiff{Title: shown, TooLarge: true, Rows: []diffRow{{Op: "h", Parts: []diffPart{{Text: "Too large to show: " + why + ". Make the change in smaller edits."}}}}}
+	}
 	old := strings.Split(strings.TrimSuffix(before, "\n"), "\n")
 	new := strings.Split(strings.TrimSuffix(after, "\n"), "\n")
-	start := 0
-	for start < len(old) && start < len(new) && old[start] == new[start] {
-		start++
+	edits, ok := editScript(old, new, maxChangedLines)
+	if !ok {
+		return tooLarge(fmt.Sprintf("more than %d lines change", maxChangedLines))
 	}
-	end := 0
-	for end < len(old)-start && end < len(new)-start && old[len(old)-1-end] == new[len(new)-1-end] {
-		end++
+	// Keep the changed lines and diffContext kept lines around each run of
+	// them, marking what is left out.
+	keep := make([]bool, len(edits))
+	for i, e := range edits {
+		if e.op != '=' {
+			for j := max(0, i-diffContext); j <= min(len(edits)-1, i+diffContext); j++ {
+				keep[j] = true
+			}
+		}
 	}
-	// Context around the change is shown from the shared lines.
-	from, oldTo, newTo := max(0, start-diffContext), len(old)-max(0, end-diffContext), len(new)-max(0, end-diffContext)
-	compared := 0
-	for _, line := range append(old[from:oldTo:oldTo], new[from:newTo]...) {
-		compared += len(line)
+	var lines []driftreview.DiffLine
+	shownBytes, skipped := 0, 0
+	for i, e := range edits {
+		if !keep[i] {
+			skipped++
+			continue
+		}
+		if skipped > 0 {
+			lines = append(lines, driftreview.DiffLine{Op: 'h', Text: fmt.Sprintf("… %d unchanged lines", skipped)})
+			skipped = 0
+		}
+		shownBytes += len(e.line)
+		if shownBytes > maxComparedBytes {
+			return tooLarge(fmt.Sprintf("the changed lines hold more than %d bytes", maxComparedBytes))
+		}
+		op := e.op
+		if op == '=' {
+			op = ' '
+		}
+		lines = append(lines, driftreview.DiffLine{Op: op, Text: driftreview.VisibleLine(e.line)})
 	}
-	if oldTo-from > maxComparedLines || newTo-from > maxComparedLines || compared > maxComparedBytes {
-		return fileDiff{Title: driftreview.ShownName(title), TooLarge: true, Rows: []diffRow{{Op: "h", Parts: []diffPart{{Text: fmt.Sprintf(
-			"Too large to show: %d lines, %d bytes differ. Make the change in smaller edits.", max(oldTo, newTo)-from, compared)}}}}}
+	if skipped > 0 {
+		lines = append(lines, driftreview.DiffLine{Op: 'h', Text: fmt.Sprintf("… %d unchanged lines", skipped)})
 	}
-	var b strings.Builder
-	driftreview.LineDiff(&b, strings.Join(old[from:oldTo], "\n"), strings.Join(new[from:newTo], "\n"))
-	rows := aroundChanges(highlight(driftreview.ParseDiff(b.String())))
-	if from > 0 {
-		rows = append([]diffRow{{Op: "h", Parts: []diffPart{{Text: fmt.Sprintf("… %d unchanged lines", from)}}}}, rows...)
-	}
-	if rest := len(old) - oldTo; rest > 0 {
-		rows = append(rows, diffRow{Op: "h", Parts: []diffPart{{Text: fmt.Sprintf("… %d unchanged lines", rest)}}})
-	}
-	return fileDiff{Title: driftreview.ShownName(title), Rows: rows}
+	return fileDiff{Title: shown, Rows: highlight(lines)}
 }
 
 func inventoryChanges(before, after []byte) ([]fileDiff, bool) {

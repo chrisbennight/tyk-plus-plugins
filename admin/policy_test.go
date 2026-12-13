@@ -671,3 +671,58 @@ func TestPreviewsShowDefinitionsAsPlaceholders(t *testing.T) {
 		t.Fatal("a 2 MiB line was compared word by word")
 	}
 }
+
+func TestChangesFarApartAreShownTogether(t *testing.T) {
+	var lines []string
+	for i := range 6000 {
+		lines = append(lines, fmt.Sprintf(`{"line": %d},`, i))
+	}
+	before := strings.Join(lines, "\n")
+	lines[100], lines[5900] = `{"first": "change"},`, `{"second": "change"},`
+	d := textChange("checks.json", before, strings.Join(lines, "\n"))
+	shown := fmt.Sprint(d.Rows)
+	if d.TooLarge || !strings.Contains(shown, "first") || !strings.Contains(shown, "second") || len(d.Rows) > 4*diffContext+8 {
+		t.Fatalf("two changes far apart: too large %v, %d rows", d.TooLarge, len(d.Rows))
+	}
+}
+
+func TestEditScriptTurnsOldIntoNew(t *testing.T) {
+	for _, c := range []struct{ old, new string }{
+		{"", "a"}, {"a", ""}, {"a b c", "a c"}, {"a b c", "a x b c y"}, {"x a b", "a b x"}, {"a a a", "a"}, {"a b", "c d"},
+	} {
+		old, new := strings.Fields(c.old), strings.Fields(c.new)
+		edits, ok := editScript(old, new, 100)
+		if !ok {
+			t.Fatalf("%q -> %q: no script", c.old, c.new)
+		}
+		var gotOld, gotNew []string
+		for _, e := range edits {
+			if e.op != '+' {
+				gotOld = append(gotOld, e.line)
+			}
+			if e.op != '-' {
+				gotNew = append(gotNew, e.line)
+			}
+		}
+		if !slices.Equal(gotOld, old) || !slices.Equal(gotNew, new) {
+			t.Fatalf("%q -> %q: %v", c.old, c.new, edits)
+		}
+	}
+}
+
+const permitRules = "permit (principal, action, resource);"
+
+func TestFixLeavesValuesItDidNotChange(t *testing.T) {
+	// An upstream written with escaped slashes comes back from the editor's
+	// encoding without them; untouched, it is not a change.
+	active := map[string][]byte{"rules.cedar": []byte("not cedar"), "approved_instructions.json": []byte("{}"), "checks.json": []byte("[]"),
+		"approved_tools.json": []byte(`{"p":{"upstream":"https:\/\/host\/mcp","drift":{},"tools":{}}}`)}
+	shown, err := withPlaceholders(active["approved_tools.json"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := edit{form: url.Values{"kind": {"fix"}, "rules": {permitRules}, "tools_json": {string(shown)}, "checks": {"[]"}}}
+	if _, err := e.apply(active); err != nil {
+		t.Fatalf("an untouched upstream counted as changed: %v", err)
+	}
+}

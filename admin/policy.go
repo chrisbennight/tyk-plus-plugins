@@ -491,17 +491,19 @@ func setToolMembers(tool, old map[string]jsontext.Value, facts, tags, arguments 
 		return err
 	}
 	argTypes := map[string]string{}
-	// The type is the last word, so a name keeps any other character.
+	// The type is the last word, and the name everything before the space
+	// that precedes it, so a name keeps any other character, spaces
+	// included, as the editor shows it.
 	for _, line := range strings.Split(arguments, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+		line = strings.TrimRight(line, " \t\r")
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		i := strings.LastIndexAny(line, " \t")
 		if i < 0 {
 			return fmt.Errorf("write each argument as its name and type, such as \"count long\", not %q", line)
 		}
-		argTypes[strings.TrimSpace(line[:i])] = line[i+1:]
+		argTypes[line[:i]] = line[i+1:]
 	}
 	return set("arguments", argTypes, len(argTypes) == 0)
 }
@@ -530,8 +532,10 @@ func argumentsText(arguments map[string]string) string {
 // editor decides: proxies, their upstreams and drift settings, and approved
 // definitions. A fix may remove a tool, or, under drift review, its
 // approved definition; it may change anything else in a tool entry.
-// Definitions are compared exactly, including members their fingerprint
-// leaves out, such as _meta.
+// Values are compared as written, ignoring only whitespace, so a definition
+// differing in a member its fingerprint leaves out, such as _meta, or only in
+// how a number is spelled, which the gateway fingerprints apart, counts as
+// changed.
 func onlyFixes(before, after []byte) error {
 	var old, fixed map[string]map[string]jsontext.Value
 	if err := jsonv2.Unmarshal(before, &old); err != nil {
@@ -576,13 +580,14 @@ func onlyFixes(before, after []byte) error {
 	return nil
 }
 
-// canonical writes a JSON value in canonical form, or "" for none or null.
+// canonical writes a JSON value without whitespace, keeping member order
+// and the spelling of numbers and strings, or "" for none or null.
 func canonical(v jsontext.Value) string {
 	if len(bytes.TrimSpace(v)) == 0 || string(bytes.TrimSpace(v)) == "null" {
 		return ""
 	}
 	c := v.Clone()
-	if err := c.Canonicalize(); err != nil {
+	if err := c.Compact(); err != nil {
 		return string(v)
 	}
 	return string(c)
@@ -774,10 +779,13 @@ func inventoryChanges(before, after []byte) ([]fileDiff, bool) {
 		jsonv2.Unmarshal(old[proxy]["tools"], &oldTools)
 		jsonv2.Unmarshal(new[proxy]["tools"], &newTools)
 		for _, tool := range slices.Sorted(maps.Keys(union(oldTools, newTools))) {
-			a, b := indentedText(oldTools[tool]), indentedText(newTools[tool])
-			if a != b {
-				diffs = append(diffs, textChange("proxy "+shown+", tool "+driftreview.ShownName(tool), a, b))
+			// Only a tool that changed is formatted, so a small edit never
+			// formats every definition in the inventory.
+			if canonical(oldTools[tool]) == canonical(newTools[tool]) {
+				continue
 			}
+			diffs = append(diffs, textChange("proxy "+shown+", tool "+driftreview.ShownName(tool),
+				indentedText(oldTools[tool]), indentedText(newTools[tool])))
 		}
 	}
 	return diffs, true

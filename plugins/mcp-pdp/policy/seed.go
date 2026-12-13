@@ -97,7 +97,7 @@ func (s *store) unfinishedSeed(set string) (bool, error) {
 		// into place are empty regular files, and a prepared directory is
 		// empty; anything else under such a name is not the store's.
 		case name == lockFile || isStoreTemp(name, ".lock-new-", "."+pointerFile+"-", "."+logFile+"-"):
-			if info, err := e.Info(); err != nil || !info.Mode().IsRegular() || (info.Size() != 0 && name == lockFile) {
+			if info, err := e.Info(); err != nil || !info.Mode().IsRegular() || (info.Size() != 0 && !strings.HasPrefix(name, "."+pointerFile+"-") && !strings.HasPrefix(name, "."+logFile+"-")) {
 				return false, fmt.Errorf("%w: it holds %q, which is not a file the store left", ErrNotEmpty, name)
 			}
 		case isStoreTemp(name, "."+setsDir+"-new-"):
@@ -139,9 +139,8 @@ func (s *store) emptyDir(name string) bool {
 }
 
 // seedLog checks that the decision log records only seeds of set, and
-// reports whether it records one. Only its last line may be unreadable, and
-// only when the log does not end with a line break: that is the seed's own
-// entry, cut short by a crash, and the seed is then logged again.
+// reports whether it records one. A log with any line that cannot be read
+// cannot be told apart from a damaged one, so the store is left alone.
 func (s *store) seedLog(set string) (bool, error) {
 	data, err := os.ReadFile(filepath.Join(s.root, logFile))
 	if err != nil {
@@ -149,15 +148,12 @@ func (s *store) seedLog(set string) (bool, error) {
 	}
 	lines := strings.Split(string(data), "\n")
 	logged := false
-	for i, line := range lines {
+	for _, line := range lines {
 		if line == "" {
 			continue
 		}
 		var entry LogEntry
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			if i == len(lines)-1 {
-				continue
-			}
 			return false, fmt.Errorf("%w: its decision log holds an unreadable line but it has no active pointer", ErrNotEmpty)
 		}
 		if entry.Action != SeedAction || entry.Set != set {
@@ -196,7 +192,7 @@ func (s *store) onlySet(set string) (bool, error) {
 	found := false
 	for _, e := range entries {
 		switch name := e.Name(); {
-		case isStoreTemp(name, ".staging-"):
+		case isStoreTemp(name, ".staging-") && e.IsDir():
 		case name == set:
 			// Only an intact copy of the seed set itself is kept; anything
 			// else under its name is someone's damaged set, never replaced.

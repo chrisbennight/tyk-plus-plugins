@@ -484,6 +484,14 @@ func TestANewUpstreamOrProxyStartsWithoutOldDecisions(t *testing.T) {
 }
 
 func TestUnchangedToolMembersKeepTheirExactValues(t *testing.T) {
+	// An added argument leaves the spelling of the others alone.
+	added := map[string]jsontext.Value{}
+	if err := setToolMembers(added, map[string]jsontext.Value{"arguments": jsontext.Value(`{"region ":"string"}`)}, "", "", argumentsText(map[string]string{"region ": "string", " count": "long"})); err != nil {
+		t.Fatal(err)
+	}
+	if string(added["arguments"]) != `{" count":"long","region ":"string"}` {
+		t.Fatalf("arguments %s", added["arguments"])
+	}
 	old := map[string]jsontext.Value{"tags": jsontext.Value(`["two\nlines"]`), "arguments": jsontext.Value(`{"region ":"string"}`)}
 	tool := map[string]jsontext.Value{}
 	if err := setToolMembers(tool, old, `{"readOnly": true}`, tagsText([]string{"two\nlines"}), argumentsText(map[string]string{"region ": "string"})); err != nil {
@@ -491,5 +499,18 @@ func TestUnchangedToolMembersKeepTheirExactValues(t *testing.T) {
 	}
 	if string(tool["tags"]) != `["two\nlines"]` || string(tool["arguments"]) != `{"region ":"string"}` || string(tool["facts"]) != `{"readOnly":true}` {
 		t.Fatalf("tool %v", tool)
+	}
+}
+
+func TestFixComparesValuesAsWritten(t *testing.T) {
+	// The gateway fingerprints 1 and 1.0 apart, and sends _meta to clients.
+	if canonical(jsontext.Value(`{"cost": 1}`)) == canonical(jsontext.Value(`{"cost":1.0}`)) {
+		t.Fatal("1 and 1.0 compare equal")
+	}
+	if canonical(jsontext.Value(`{"a": 1, "_meta": {}}`)) == canonical(jsontext.Value(`{"a":1}`)) {
+		t.Fatal("_meta is ignored")
+	}
+	if canonical(jsontext.Value(` {"a":  1} `)) != canonical(jsontext.Value(`{"a":1}`)) {
+		t.Fatal("whitespace counts")
 	}
 }

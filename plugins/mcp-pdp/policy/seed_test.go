@@ -194,6 +194,9 @@ func TestSeedRefusesStoresAnUnfinishedSeedCannotExplain(t *testing.T) {
 		"a file named like a temporary one": func(store string) { os.WriteFile(filepath.Join(store, ".active-backup"), nil, 0o644) },
 		// A seed writes its set before its log.
 		"a lock file with content": func(store string) { os.WriteFile(filepath.Join(store, ".lock"), []byte("x"), 0o644) },
+		"a prepared lock with content": func(store string) {
+			os.WriteFile(filepath.Join(store, ".lock-new-0123456789abcdef"), []byte("x"), 0o644)
+		},
 		"a file named like a prepared directory": func(store string) {
 			os.WriteFile(filepath.Join(store, ".sets-new-0123456789abcdef"), nil, 0o644)
 		},
@@ -222,7 +225,7 @@ func TestSeedRefusesStoresAnUnfinishedSeedCannotExplain(t *testing.T) {
 	}
 }
 
-func TestSeedFinishesAfterItsLogLineWasCutShort(t *testing.T) {
+func TestSeedLeavesALogWithACutShortLineAlone(t *testing.T) {
 	store := t.TempDir()
 	source := writeSource(t, permitAll, "{}", "[]")
 	set, _, err := Seed(store, source, "", seeder, epoch)
@@ -231,12 +234,11 @@ func TestSeedFinishesAfterItsLogLineWasCutShort(t *testing.T) {
 	}
 	os.Remove(filepath.Join(store, "active"))
 	os.WriteFile(filepath.Join(store, "decisions.log"), []byte(`{"time":"1970`), 0o644)
-	again, seeded, err := Seed(store, source, "", seeder, epoch)
-	if err != nil || !seeded || again != set {
-		t.Fatalf("Seed = %q, %v, %v", again, seeded, err)
+	if _, _, err := Seed(store, source, "", seeder, epoch); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("Seed = %v, want ErrNotEmpty", err)
 	}
-	if log, _ := ReadLog(store); len(log) != 1 || log[0].Action != SeedAction {
-		t.Fatalf("log %+v", log)
+	if _, err := os.Stat(filepath.Join(store, "active")); err == nil {
+		t.Fatalf("a store with an unreadable log was made active (set %s)", set)
 	}
 }
 

@@ -321,7 +321,7 @@ These setups are not supported or handled:
 
 ### Changing policy
 
-Change rules, activation checks, proxies and tool facts on the [review dashboard](../../admin/README.md)'s Policy page, and approve or reject tool definitions in its review queue. Each change is validated with the same code the gateway runs, published as a new set, and recorded with who made it and why. Roll back on its History page.
+Change rules, activation checks, proxies and tool facts on the [review dashboard](../../admin/README.md)'s Policy page, and approve or reject tool definitions in its review queue. Each change is validated with the same code the gateway runs, published as a new set, and recorded with who made it; Policy changes also record the reason given. Roll back on its History page.
 
 ### Break-glass: the command line
 

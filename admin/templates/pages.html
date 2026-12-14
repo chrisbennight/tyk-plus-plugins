@@ -423,10 +423,10 @@
   <button type="submit" class="secondary" aria-label="Remove {{.Shown}}">Remove {{.Shown}}…</button>
 </form>
 {{end}}
-{{else}}<p>This proxy has no tools.{{if .Drift}} Tools appear here once their definitions are approved in the review queue.{{end}}</p>{{end}}
+{{else}}<p>This proxy has no tools.</p>{{end}}
 {{if $.Reviewer}}
-{{if not .Drift}}
 <h3>Add a tool</h3>
+{{if .Drift}}<p>Drift review refuses calls to the tool until its definition is approved in the review queue, so its tags and facts can be set first.</p>{{end}}
 <form method="post" action="{{$.Base}}/policy/preview" class="edit">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="base" value="{{.Base}}">
@@ -439,10 +439,9 @@
   <label>Facts (a JSON object)<textarea name="facts" rows="4" spellcheck="false"></textarea></label>
   <label>Tags (a JSON array of strings)<textarea name="tags" rows="3" spellcheck="false"></textarea></label>
   <label>Arguments (a JSON object of names and types)<textarea name="arguments" rows="3" spellcheck="false"></textarea></label>
-  <p>Without drift review, a tool in the set can be called whenever the rules permit it.</p>
+  {{if not .Drift}}<p>Without drift review, a tool in the set can be called whenever the rules permit it.</p>{{end}}
   <p><button type="submit">Preview…</button></p>
 </form>
-{{end}}
 <h2>Remove this proxy</h2>
 <form method="post" action="{{$.Base}}/policy/preview" class="inline">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">

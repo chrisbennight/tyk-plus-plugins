@@ -398,10 +398,6 @@ func (e edit) editTool(inventory map[string]map[string]jsontext.Value) error {
 		return errors.New("on a proxy under drift review, withdraw the tool's approved definition before removing it")
 	case e.get("kind") == "remove-tool":
 		delete(tools, name)
-	case e.get("new") == "1" && drift:
-		// Under drift review a tool is listed once its definition is
-		// approved, which adds its entry.
-		return errors.New("on a proxy under drift review, a tool is added by approving its definition in the review queue")
 	case e.get("new") == "1" && exists:
 		return errors.New("the proxy already has a tool with that name")
 	case e.get("new") == "1":

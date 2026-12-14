@@ -179,10 +179,10 @@ func TestToolFactsChangeWithoutTouchingTheApprovedDefinition(t *testing.T) {
 func TestDriftReviewAloneAddsAndRemovesTools(t *testing.T) {
 	d := newDashboard(t)
 	cookie, csrf := d.signIn(reviewer)
-	// An entry without a definition on a proxy without drift review would
-	// be callable; under drift review only approval adds one.
-	if page, _ := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "new": {"1"}, "proxy": {"governed"}, "tool": {"delete"}}, ""); !strings.Contains(page, "added by approving its definition") {
-		t.Fatalf("new tool on a drift proxy not refused: %s", page)
+	// Under drift review an entry without an approved definition is
+	// refused, so a tool's tags can be set before it is approved.
+	if _, res := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "new": {"1"}, "proxy": {"governed"}, "tool": {"delete"}, "tags": {`["destructive"]`}}, "tag delete before approval"); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("staging a tool on a drift proxy: %d %s", res.StatusCode, body(t, res))
 	}
 	if page, _ := d.edit(cookie, csrf, url.Values{"kind": {"remove-tool"}, "proxy": {"governed"}, "tool": {"change"}}, ""); !strings.Contains(page, "withdraw the tool") {
 		t.Fatalf("tool removal on a drift proxy not refused: %s", page)
@@ -434,9 +434,7 @@ func TestFixEditsSeveralFilesButNotApprovals(t *testing.T) {
 		return url.Values{"kind": {"fix"}, "rules": {string(files["rules.cedar"])}, "tools_json": {tools}, "checks": {checks}}
 	}
 	for name, c := range map[string]struct{ tools, refusal string }{
-		"a changed definition": {`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + changedChange + `}}}}`, "cannot add or change the approved definition"},
-		// The gateway fingerprints 1 and 1.0 apart.
-		"a respelled number":     {`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + strings.Replace(approvedChange, `"name":"change"`, `"name":"change","x":1.0`, 1) + `}}}}`, "cannot add or change the approved definition"},
+		"a changed definition":   {`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + changedChange + `}}}}`, "cannot add or change the approved definition"},
 		"a changed upstream":     {`{"governed":{"upstream":"https://other.example","drift":{},"tools":{"change":{` + kept + `}}}}`, "cannot change the upstream or drift settings"},
 		"a new tool":             {`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{` + kept + `},"x":{}}}}`, "cannot add tool"},
 		"changed drift settings": {`{"governed":{"upstream":"` + upstream + `","drift":{"rejectedTools":{"change":["f"]}},"tools":{"change":{` + kept + `}}}}`, "cannot change the upstream or drift settings"},
@@ -444,6 +442,11 @@ func TestFixEditsSeveralFilesButNotApprovals(t *testing.T) {
 		if page, _ := d.edit(cookie, csrf, fix(c.tools, goodCheck), ""); !strings.Contains(page, c.refusal) {
 			t.Fatalf("%s: want %q: %s", name, c.refusal, page)
 		}
+	}
+	// The gateway fingerprints 1 and 1.0 apart, so respelling a number
+	// changes the approved definition.
+	if err := onlyFixes([]byte(`{"p":{"upstream":"u","drift":{},"tools":{"t":{"definition":{"n":1}}}}}`), []byte(`{"p":{"upstream":"u","drift":{},"tools":{"t":{"definition":{"n":1.0}}}}}`)); err == nil || !strings.Contains(err.Error(), "cannot add or change the approved definition") {
+		t.Fatalf("respelled number: %v", err)
 	}
 	if _, res := d.edit(cookie, csrf, fix(fixed, goodCheck), "drop removed setting everywhere"); res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("fix: %d %s", res.StatusCode, body(t, res))

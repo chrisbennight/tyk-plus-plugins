@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -82,6 +83,13 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /maintenance", s.signedIn(viewer, false, s.maintenance))
 	mux.HandleFunc("POST /prune", s.signedIn(reviewer, true, s.prune))
 	mux.HandleFunc("POST /retire", s.signedIn(reviewer, true, s.retire))
+	mux.HandleFunc("GET /policy", s.signedIn(viewer, false, s.policyPage))
+	mux.HandleFunc("GET /policy/rules", s.signedIn(viewer, false, s.policyFile("rules", "rules.cedar", "Rules")))
+	mux.HandleFunc("GET /policy/checks", s.signedIn(viewer, false, s.policyFile("checks", "checks.json", "Activation checks")))
+	mux.HandleFunc("GET /policy/proxy", s.signedIn(viewer, false, s.policyProxy))
+	mux.HandleFunc("GET /policy/fix", s.signedIn(viewer, false, s.policyFix))
+	mux.HandleFunc("POST /policy/preview", s.signedIn(reviewer, true, s.policyPreview))
+	mux.HandleFunc("POST /policy/publish", s.signedIn(reviewer, true, s.policyPublish))
 	return headers(mux)
 }
 
@@ -118,7 +126,11 @@ func (s *server) signedIn(need role, form bool, page func(http.ResponseWriter, *
 			return
 		}
 		if form {
-			if err := r.ParseForm(); err != nil || s.auth.checkForm(r, sess) != nil {
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, "This form could not be read.", http.StatusBadRequest)
+				return
+			}
+			if s.auth.checkForm(r, sess) != nil {
 				http.Error(w, "This form did not come from your dashboard session. Reload the page and try again.", http.StatusForbidden)
 				return
 			}
@@ -180,14 +192,21 @@ type state struct {
 	review   *drift.Review
 }
 
+// noPolicyYet is shown where a page needs the active set and the store has
+// none yet.
+const noPolicyYet = "No policy is active yet, so gateways refuse every tool call. Create it on the Policy page: your first published change makes the first policy set."
+
 func (s *server) read() (*state, error) {
 	pointer, err := policy.ReadPointer(s.cfg.store)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errors.New(noPolicyYet)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the policy store's active pointer cannot be read: %w", err)
 	}
 	snapshot, manifest, err := s.sets.load(pointer.Set)
 	if err != nil {
-		return nil, fmt.Errorf("the active policy set cannot be loaded: %w", err)
+		return nil, fmt.Errorf("the active policy set cannot be loaded, so review is unavailable until it is fixed on the Policy page: %w", err)
 	}
 	review, err := drift.OpenReview(s.cfg.pending)
 	if err != nil {

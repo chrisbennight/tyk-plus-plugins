@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -24,6 +25,10 @@ type historyRow struct {
 
 func (s *server) history(w http.ResponseWriter, r *http.Request, sess *session) {
 	pointer, err := policy.ReadPointer(s.cfg.store)
+	if errors.Is(err, fs.ErrNotExist) {
+		s.fail(w, sess, http.StatusNotFound, noPolicyYet)
+		return
+	}
 	if err != nil {
 		s.fail(w, sess, http.StatusServiceUnavailable, "The policy store's active pointer cannot be read.")
 		return
@@ -37,6 +42,8 @@ func (s *server) history(w http.ResponseWriter, r *http.Request, sess *session) 
 			subject = driftreview.ShownName(e.Proxy) + " instructions"
 		case e.Tool != "":
 			subject = driftreview.ShownName(e.Proxy) + "/" + driftreview.ShownName(e.Tool)
+		case e.Proxy != "":
+			subject = driftreview.ShownName(e.Proxy)
 		}
 		// People's names and labels are prose, so only invisible characters
 		// and mixed-script words are marked, not every accented letter.
@@ -53,6 +60,11 @@ func (s *server) history(w http.ResponseWriter, r *http.Request, sess *session) 
 		if manifest, _, err := policy.ReadSet(s.cfg.store, pointer.Previous); err == nil {
 			data["PreviousLabel"] = manifest.Label
 		}
+		// A roll back is offered only to a set this build loads; the set a
+		// fix replaced is one it refuses.
+		if _, _, err := s.sets.load(pointer.Previous); err != nil {
+			data["PreviousRefused"] = driftreview.ShownName(err.Error())
+		}
 	}
 	s.render(w, "history", s.page(sess, "History", data))
 }
@@ -64,6 +76,9 @@ func (s *server) rollback(w http.ResponseWriter, r *http.Request, sess *session)
 	switch {
 	case errors.Is(err, policy.ErrMoved):
 		http.Redirect(w, r, s.auth.link("/history?done=stale"), http.StatusSeeOther)
+		return
+	case errors.Is(err, policy.ErrNotLoadable):
+		s.fail(w, sess, http.StatusConflict, driftreview.ShownName(err.Error()))
 		return
 	case err != nil:
 		slog.Error("A rollback failed", "issuer", sess.actor.Issuer, "subject", sess.actor.Subject, "error", err)
@@ -109,6 +124,10 @@ func (s *server) permitChecks(set, proxy, tool string) int {
 // make the same set active again, so the set alone does not identify it.
 func (s *server) sameActivation(r *http.Request) bool {
 	pointer, err := policy.ReadPointer(s.cfg.store)
+	if errors.Is(err, fs.ErrNotExist) {
+		// A form made while the store had no policy yet.
+		return r.PostFormValue("base") == "" && r.PostFormValue("promoted") == ""
+	}
 	return err == nil && pointer.Set == r.PostFormValue("base") && pointer.PromotedAt == r.PostFormValue("promoted")
 }
 
@@ -126,7 +145,7 @@ func (s *server) revoke(w http.ResponseWriter, r *http.Request, sess *session) {
 		// Activation checks that expect the tool to be permitted refuse a
 		// set without its approval; the reviewer decides whether they go.
 		if n := s.permitChecks(r.PostFormValue("base"), proxy, tool); n > 0 {
-			s.fail(w, sess, http.StatusConflict, fmt.Sprintf("%d activation check(s) expect calls to this tool to be permitted, so its approval cannot be revoked while they stay. Tick the box to remove them with it, or change them with cedar-policy promote.", n))
+			s.fail(w, sess, http.StatusConflict, fmt.Sprintf("%d activation check(s) expect calls to this tool to be permitted, so its approval cannot be revoked while they stay. Tick the box to remove them with it, or change them on the Policy page.", n))
 			return
 		}
 	} else {

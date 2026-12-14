@@ -303,7 +303,7 @@
 {{if .Done}}<p class="notice" role="status">{{.Done}}</p>{{end}}
 {{if .NoPolicy}}<p class="notice">No policy is active yet, so gateways refuse every tool call. Your first published change below creates the first policy set.</p>{{end}}
 {{if .Problem}}<div class="warning"><p>The active set does not compile, so gateways that load it refuse it, and review is unavailable: {{.Problem}}</p><p>Fix it with the editors below. They change the active set's files without compiling it first: edit the rules or activation checks, or open the proxy and save the tool the problem names, which drops settings this build no longer accepts and can withdraw its approved definition. When the set is refused in more than one place, so that no single edit can fix it, use <a href="{{$.Base}}/policy/fix">Fix</a>, which edits the rules, checks and tools together.</p></div>{{end}}
-<p>Every change is previewed, then published as a new set with your reason, recorded in the <a href="{{$.Base}}/history">decision history</a>, where the last change can be rolled back. Approved tool definitions and instructions change only through drift review.</p>
+<p>Every change is previewed, then published as a new set with your reason, recorded in the <a href="{{$.Base}}/history">decision history</a>, where a change can be rolled back to the set before it when that set still loads. Approved tool definitions and instructions change only through drift review.</p>
 <section>
   <h2>Active policy set</h2>
   <dl>

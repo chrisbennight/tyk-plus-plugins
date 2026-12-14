@@ -101,6 +101,15 @@ func TestASetThatWouldBeRefusedIsNotPublished(t *testing.T) {
 	if res.StatusCode != http.StatusBadRequest || active(t, d.cfg.store) != before {
 		t.Fatalf("publish: %d, active %s", res.StatusCode, active(t, d.cfg.store))
 	}
+	// Publishing the refused edit directly, with the fingerprint it would
+	// have, is refused by the store too.
+	pointer, _ := policy.ReadPointer(d.cfg.store)
+	files := activeFiles(t, d.cfg.store)
+	files["rules.cedar"] = text("permit (principal", "")
+	direct := url.Values{"csrf": {csrf}, "kind": {"rules"}, "rules": {"permit (principal"}, "base": {pointer.Set}, "promoted": {pointer.PromotedAt}, "expect": {setFingerprint(files)}, "reason": {"broken"}}
+	if res := d.post("/policy/publish", cookie, direct); res.StatusCode != http.StatusBadRequest || active(t, d.cfg.store) != before {
+		t.Fatalf("direct publish: %d, active %s", res.StatusCode, active(t, d.cfg.store))
+	}
 	// A check the new set fails refuses it too.
 	checks := `[{"caller":{"issuer":"i","subject":"s"},"proxy":"governed","upstream":"` + upstream + `","tool":"change","expect":"policy_denied"}]`
 	if page, _ := d.edit(cookie, csrf, url.Values{"kind": {"checks"}, "checks": {checks}}, ""); !strings.Contains(page, "activation check 0 expected policy_denied") {
@@ -183,6 +192,16 @@ func TestDriftReviewAloneAddsAndRemovesTools(t *testing.T) {
 	// refused, so a tool's tags can be set before it is approved.
 	if _, res := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "new": {"1"}, "proxy": {"governed"}, "tool": {"delete"}, "tags": {`["destructive"]`}}, "tag delete before approval"); res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("staging a tool on a drift proxy: %d %s", res.StatusCode, body(t, res))
+	}
+	var staged map[string]struct {
+		Tools map[string]map[string]json.RawMessage `json:"tools"`
+	}
+	json.Unmarshal(activeFiles(t, d.cfg.store)["approved_tools.json"], &staged)
+	entry := staged["governed"].Tools["delete"]
+	var tags []string
+	json.Unmarshal(entry["tags"], &tags)
+	if !slices.Equal(tags, []string{"destructive"}) || entry["definition"] != nil {
+		t.Fatalf("staged entry %s", entry)
 	}
 	if page, _ := d.edit(cookie, csrf, url.Values{"kind": {"remove-tool"}, "proxy": {"governed"}, "tool": {"change"}}, ""); !strings.Contains(page, "withdraw the tool") {
 		t.Fatalf("tool removal on a drift proxy not refused: %s", page)

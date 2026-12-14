@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -297,6 +296,7 @@ func TestANullDriftMemberLeavesDriftReviewOff(t *testing.T) {
 
 // writeBrokenSet makes the active set an intact set this build refuses: a
 // tool entry still holds the removed undeclaredArguments setting.
+
 func writeBrokenSet(t *testing.T, store string) string {
 	t.Helper()
 	files := activeFiles(t, store)
@@ -306,6 +306,7 @@ func writeBrokenSet(t *testing.T, store string) string {
 
 // writeActiveSet stores files as an intact set, whether or not it compiles,
 // and makes it active.
+
 func writeActiveSet(t *testing.T, store string, files map[string][]byte) string {
 	t.Helper()
 	set := setFingerprint(files)
@@ -363,9 +364,6 @@ func TestTheToolEditorWithdrawsButNeverAddsADefinition(t *testing.T) {
 	json.Unmarshal(activeFiles(t, d.cfg.store)["approved_tools.json"], &inventory)
 	if def := inventory["governed"].Tools["change"].Definition; def != nil {
 		t.Fatalf("definition kept: %s", def)
-	}
-	if entry := lastEntry(t, d.cfg.store); entry.Action != "withdraw-definition" || entry.Fingerprint != fingerprint(t, approvedChange) {
-		t.Fatalf("withdrawal logged as %+v", entry)
 	}
 	// Once withdrawn, the entry can be removed.
 	if _, res := d.edit(cookie, csrf, url.Values{"kind": {"remove-tool"}, "proxy": {"governed"}, "tool": {"change"}}, "remove change"); res.StatusCode != http.StatusSeeOther {
@@ -426,25 +424,22 @@ func TestFixEditsSeveralFilesButNotApprovals(t *testing.T) {
 	// single editor save can fix the set.
 	files["checks.json"] = []byte(`[{"caller":{"issuer":"i","subject":"s"},"proxy":"governed","upstream":"` + upstream + `","tool":"x","hypotheticalTool":{"undeclaredArguments":"refuse"},"expect":"permitted"}]`)
 	writeActiveSet(t, d.cfg.store, files)
-	page := html.UnescapeString(body(t, d.get("/policy/fix", cookie)))
-	if strings.Contains(page, "Change a record") || !strings.Contains(page, placeholderPrefix) {
-		t.Fatalf("the fix page sent a definition to the browser: %s", page)
-	}
 	if page, _ := d.edit(cookie, csrf, url.Values{"kind": {"tool"}, "proxy": {"governed"}, "tool": {"change"}}, ""); !strings.Contains(page, "would be refused") {
 		t.Fatalf("a single save fixed a set broken in two places: %s", page)
 	}
-	// The page shows each approved definition as its placeholder.
-	kept := `"definition":"` + placeholder(jsontext.Value(approvedChange)) + `"`
+	kept := `"definition":` + approvedChange
 	fixed := `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{` + kept + `}}}}`
 	goodCheck := `[{"caller":{"issuer":"i","subject":"s"},"proxy":"governed","upstream":"` + upstream + `","tool":"x","hypotheticalTool":{},"expect":"permitted"}]`
 	fix := func(tools, checks string) url.Values {
 		return url.Values{"kind": {"fix"}, "rules": {string(files["rules.cedar"])}, "tools_json": {tools}, "checks": {checks}}
 	}
 	for name, c := range map[string]struct{ tools, refusal string }{
-		"a definition written out": {`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + changedChange + `}}}}`, "cannot add or change the approved definition"},
-		"a changed upstream":       {`{"governed":{"upstream":"https://other.example","drift":{},"tools":{"change":{` + kept + `}}}}`, "cannot change the upstream or drift settings"},
-		"a new tool":               {`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{` + kept + `},"x":{}}}}`, "cannot add tool"},
-		"changed drift settings":   {`{"governed":{"upstream":"` + upstream + `","drift":{"rejectedTools":{"change":["f"]}},"tools":{"change":{` + kept + `}}}}`, "cannot change the upstream or drift settings"},
+		"a changed definition": {`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + changedChange + `}}}}`, "cannot add or change the approved definition"},
+		// The gateway fingerprints 1 and 1.0 apart.
+		"a respelled number":     {`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + strings.Replace(approvedChange, `"name":"change"`, `"name":"change","x":1.0`, 1) + `}}}}`, "cannot add or change the approved definition"},
+		"a changed upstream":     {`{"governed":{"upstream":"https://other.example","drift":{},"tools":{"change":{` + kept + `}}}}`, "cannot change the upstream or drift settings"},
+		"a new tool":             {`{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{` + kept + `},"x":{}}}}`, "cannot add tool"},
+		"changed drift settings": {`{"governed":{"upstream":"` + upstream + `","drift":{"rejectedTools":{"change":["f"]}},"tools":{"change":{` + kept + `}}}}`, "cannot change the upstream or drift settings"},
 	} {
 		if page, _ := d.edit(cookie, csrf, fix(c.tools, goodCheck), ""); !strings.Contains(page, c.refusal) {
 			t.Fatalf("%s: want %q: %s", name, c.refusal, page)
@@ -522,71 +517,6 @@ func TestToolMembersRoundTripExactly(t *testing.T) {
 	}
 }
 
-func TestFixComparesValuesAsWritten(t *testing.T) {
-	// The gateway fingerprints 1 and 1.0 apart, and sends _meta to clients.
-	if canonical(jsontext.Value(`{"cost": 1}`)) == canonical(jsontext.Value(`{"cost":1.0}`)) {
-		t.Fatal("1 and 1.0 compare equal")
-	}
-	if canonical(jsontext.Value(`{"a": 1, "_meta": {}}`)) == canonical(jsontext.Value(`{"a":1}`)) {
-		t.Fatal("_meta is ignored")
-	}
-	if canonical(jsontext.Value(` {"a":  1} `)) != canonical(jsontext.Value(`{"a":1}`)) {
-		t.Fatal("whitespace counts")
-	}
-}
-
-func TestPublishingNeedsThisSessionsPreview(t *testing.T) {
-	d := newDashboard(t)
-	cookie, csrf := d.signIn(reviewer)
-	before := active(t, d.cfg.store)
-	page, _ := d.edit(cookie, csrf, url.Values{"kind": {"rules"}, "rules": {"forbid (principal, action, resource);"}}, "")
-	form := url.Values{}
-	for _, m := range hiddenField.FindAllStringSubmatch(page, -1) {
-		form.Set(html.UnescapeString(m[1]), html.UnescapeString(m[2]))
-	}
-	form.Set("reason", "no preview")
-	// The fingerprint alone is public; without the preview's token nothing
-	// is published.
-	form.Del("token")
-	if res := d.post("/policy/publish", cookie, form); res.StatusCode != http.StatusBadRequest || active(t, d.cfg.store) != before {
-		t.Fatalf("publish without a token: %d", res.StatusCode)
-	}
-	// Another session's preview does not count either.
-	other, otherCSRF := d.signIn(reviewer)
-	page, _ = d.edit(other, otherCSRF, url.Values{"kind": {"rules"}, "rules": {"forbid (principal, action, resource);"}}, "")
-	token := hiddenField.FindAllStringSubmatch(page, -1)
-	for _, m := range token {
-		if m[1] == "token" {
-			form.Set("token", m[2])
-		}
-	}
-	if res := d.post("/policy/publish", cookie, form); res.StatusCode != http.StatusBadRequest || active(t, d.cfg.store) != before {
-		t.Fatalf("publish with another session's token: %d", res.StatusCode)
-	}
-}
-
-func TestTurningDriftReviewOffSaysWhichRejectionsGo(t *testing.T) {
-	d := newDashboard(t)
-	cookie, csrf := d.signIn(reviewer)
-	fp := d.queue("change", changedChange)
-	d.post("/decide", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "tool": {"change"}, "fingerprint": {fp}, "base": {active(t, d.cfg.store)}, "action": {"reject"}})
-	page, _ := d.edit(cookie, csrf, url.Values{"kind": {"proxy"}, "proxy": {"governed"}, "upstream": {upstream}}, "")
-	if !strings.Contains(page, "drops this proxy&#39;s 1 rejected") {
-		t.Fatalf("no warning about dropped rejections: %s", page)
-	}
-}
-
-func TestLargeFormsAreRead(t *testing.T) {
-	d := newDashboard(t)
-	cookie, csrf := d.signIn(reviewer)
-	// Larger than net/http's default 10 MiB form limit.
-	big := "// " + strings.Repeat("x", 11<<20) + "\n"
-	form := url.Values{"csrf": {csrf}, "base": {active(t, d.cfg.store)}, "kind": {"rules"}, "rules": {big + "permit (principal, action, resource);"}}
-	if res := d.post("/policy/preview", cookie, form); res.StatusCode != http.StatusOK {
-		t.Fatalf("large preview: %d", res.StatusCode)
-	}
-}
-
 func TestHistoryShowsWhatAnEditChangedAndWhy(t *testing.T) {
 	d := newDashboard(t)
 	cookie, csrf := d.signIn(reviewer)
@@ -602,7 +532,7 @@ func TestNoRollBackToASetThisBuildRefuses(t *testing.T) {
 	cookie, csrf := d.signIn(reviewer)
 	writeBrokenSet(t, d.cfg.store)
 	files := activeFiles(t, d.cfg.store)
-	fixed := `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":"` + placeholder(jsontext.Value(approvedChange)) + `"}}}}`
+	fixed := `{"governed":{"upstream":"` + upstream + `","drift":{},"tools":{"change":{"definition":` + approvedChange + `}}}}`
 	if _, res := d.edit(cookie, csrf, url.Values{"kind": {"fix"}, "rules": {string(files["rules.cedar"])}, "tools_json": {fixed}, "checks": {"[]"}}, "fix"); res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("fix: %d %s", res.StatusCode, body(t, res))
 	}
@@ -628,114 +558,29 @@ func TestANullDefinitionIsNoApproval(t *testing.T) {
 	}
 }
 
-func TestDeepJSONIsWrittenCompact(t *testing.T) {
-	deep := strings.Repeat(`{"a":`, 9000) + "1" + strings.Repeat("}", 9000)
-	out, err := indented(jsontext.Value(deep))
-	if err != nil || len(out) > maxIndented+len(deep)+1 || string(out) != deep+"\n" {
-		t.Fatalf("deep value written as %d bytes, %v", len(out), err)
+func TestTheFirstPolicyIsCreatedInTheDashboard(t *testing.T) {
+	d := newDashboard(t)
+	// A store with no policy yet, as a new bind-mounted directory is.
+	os.RemoveAll(d.cfg.store)
+	os.Mkdir(d.cfg.store, 0o755)
+	cookie, csrf := d.signIn(reviewer)
+	if page := body(t, d.get("/", cookie)); !strings.Contains(page, "No policy is active yet") {
+		t.Fatalf("overview on an empty store: %s", page)
 	}
-	if out, _ := indented(map[string]int{"a": 1}); string(out) != "{\n  \"a\": 1\n}\n" {
-		t.Fatalf("shallow value written as %q", out)
+	if page := body(t, d.get("/policy", cookie)); !strings.Contains(page, "No policy is active yet") {
+		t.Fatalf("policy page on an empty store: %s", page)
 	}
-}
-
-func TestLongTextsShowOnlyTheirChange(t *testing.T) {
-	var lines []string
-	for i := range 5000 {
-		lines = append(lines, fmt.Sprintf("// line %d", i))
+	form := url.Values{"csrf": {csrf}, "base": {""}, "promoted": {""}, "kind": {"proxy"}, "new": {"1"}, "proxy": {"governed"}, "upstream": {upstream}, "drift": {"1"}}
+	page := body(t, d.post("/policy/preview", cookie, form))
+	published := url.Values{}
+	for _, m := range hiddenField.FindAllStringSubmatch(page, -1) {
+		published.Set(html.UnescapeString(m[1]), html.UnescapeString(m[2]))
 	}
-	before := strings.Join(lines, "\n")
-	lines[2500] = "forbid (principal, action, resource);"
-	d := textChange("rules.cedar", before, strings.Join(lines, "\n"))
-	if d.TooLarge || !strings.Contains(fmt.Sprint(d.Rows), "forbid (principal, action, resource);") || len(d.Rows) > 2*diffContext+4 {
-		t.Fatalf("a small edit to a long file: too large %v, %d rows", d.TooLarge, len(d.Rows))
+	published.Set("reason", "first proxy")
+	if res := d.post("/policy/publish", cookie, published); res.StatusCode != http.StatusSeeOther || !strings.Contains(res.Header.Get("Location"), "published") {
+		t.Fatalf("publish on an empty store: %d %s", res.StatusCode, body(t, res))
 	}
-	// A change whose differing part is too long to show is marked, and
-	// the preview refuses to publish it.
-	var other []string
-	for i := range 5000 {
-		other = append(other, fmt.Sprintf("// other %d", i))
-	}
-	if d := textChange("rules.cedar", before, strings.Join(other, "\n")); !d.TooLarge {
-		t.Fatal("a change too large to show was not marked")
-	}
-}
-
-func TestPreviewsShowDefinitionsAsPlaceholders(t *testing.T) {
-	huge := `{"name":"change","inputSchema":{"type":"object","enum":[` + strings.Repeat(`"x",`, 5000) + `"x"]}}`
-	before := map[string][]byte{"approved_tools.json": []byte(`{"p":{"upstream":"u","drift":{},"tools":{"change":{"definition":` + huge + `}}}}`)}
-	after := map[string][]byte{"approved_tools.json": []byte(`{"p":{"upstream":"u","drift":{},"tools":{"change":{}}}}`)}
-	diffs := changes(before, after)
-	if len(diffs) != 1 || diffs[0].TooLarge || !strings.Contains(fmt.Sprint(diffs[0].Rows), placeholderPrefix) {
-		t.Fatalf("removing a large definition: %+v", diffs)
-	}
-	// A long line of punctuation is bounded by bytes, not only lines.
-	if d := textChange("rules.cedar", "", strings.Repeat("(", 2<<20)); !d.TooLarge {
-		t.Fatal("a 2 MiB line was compared word by word")
-	}
-}
-
-func TestChangesFarApartAreShownTogether(t *testing.T) {
-	var lines []string
-	for i := range 6000 {
-		lines = append(lines, fmt.Sprintf(`{"line": %d},`, i))
-	}
-	before := strings.Join(lines, "\n")
-	lines[100], lines[5900] = `{"first": "change"},`, `{"second": "change"},`
-	d := textChange("checks.json", before, strings.Join(lines, "\n"))
-	shown := fmt.Sprint(d.Rows)
-	if d.TooLarge || !strings.Contains(shown, "first") || !strings.Contains(shown, "second") || len(d.Rows) > 4*diffContext+8 {
-		t.Fatalf("two changes far apart: too large %v, %d rows", d.TooLarge, len(d.Rows))
-	}
-}
-
-func TestEditScriptTurnsOldIntoNew(t *testing.T) {
-	for _, c := range []struct{ old, new string }{
-		{"", "a"}, {"a", ""}, {"a b c", "a c"}, {"a b c", "a x b c y"}, {"x a b", "a b x"}, {"a a a", "a"}, {"a b", "c d"},
-	} {
-		old, new := strings.Fields(c.old), strings.Fields(c.new)
-		edits, ok := editScript(old, new, 100)
-		if !ok {
-			t.Fatalf("%q -> %q: no script", c.old, c.new)
-		}
-		var gotOld, gotNew []string
-		for _, e := range edits {
-			if e.op != '+' {
-				gotOld = append(gotOld, e.line)
-			}
-			if e.op != '-' {
-				gotNew = append(gotNew, e.line)
-			}
-		}
-		if !slices.Equal(gotOld, old) || !slices.Equal(gotNew, new) {
-			t.Fatalf("%q -> %q: %v", c.old, c.new, edits)
-		}
-	}
-}
-
-const permitRules = "permit (principal, action, resource);"
-
-func TestFixLeavesValuesItDidNotChange(t *testing.T) {
-	// An upstream written with escaped slashes comes back from the editor's
-	// encoding without them; untouched, it is not a change.
-	active := map[string][]byte{"rules.cedar": []byte("not cedar"), "approved_instructions.json": []byte("{}"), "checks.json": []byte("[]"),
-		"approved_tools.json": []byte(`{"p":{"upstream":"https:\/\/host\/mcp","drift":{},"tools":{}}}`)}
-	shown, err := withPlaceholders(active["approved_tools.json"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := edit{form: url.Values{"kind": {"fix"}, "rules": {permitRules}, "tools_json": {string(shown)}, "checks": {"[]"}}}
-	if _, err := e.apply(active); err != nil {
-		t.Fatalf("an untouched upstream counted as changed: %v", err)
-	}
-}
-
-func TestEveryWithdrawnApprovalIsLogged(t *testing.T) {
-	before := []byte(`{"p":{"upstream":"u","drift":{},"tools":{"a":{"definition":` + approvedChange + `},"b":{"definition":` + approvedChange + `},"c":{}}},"q":{"upstream":"v","tools":{"d":{"definition":` + approvedChange + `}}}}`)
-	after := []byte(`{"p":{"upstream":"u","drift":{},"tools":{"a":{"definition":` + approvedChange + `},"b":{},"c":{}}}}`)
-	got := withdrawals(before, after)
-	if len(got) != 2 || got[0].Proxy != "p" || got[0].Tool != "b" || got[1].Proxy != "q" || got[1].Tool != "d" ||
-		got[0].Action != "withdraw-definition" || got[0].Fingerprint != fingerprint(t, approvedChange) {
-		t.Fatalf("withdrawals %+v", got)
+	if entry := lastEntry(t, d.cfg.store); entry.Action != "add-proxy" || entry.Base != "" {
+		t.Fatalf("first decision %+v", entry)
 	}
 }

@@ -301,6 +301,7 @@
 {{define "policy"}}{{template "head" .}}{{with .Content}}
 <h1>Policy</h1>
 {{if .Done}}<p class="notice" role="status">{{.Done}}</p>{{end}}
+{{if .NoPolicy}}<p class="notice">No policy is active yet, so gateways refuse every tool call. Your first published change below creates the first policy set.</p>{{end}}
 {{if .Problem}}<div class="warning"><p>The active set does not compile, so gateways that load it refuse it, and review is unavailable: {{.Problem}}</p><p>Fix it with the editors below. They change the active set's files without compiling it first: edit the rules or activation checks, or open the proxy and save the tool the problem names, which drops settings this build no longer accepts and can withdraw its approved definition. When the set is refused in more than one place, so that no single edit can fix it, use <a href="{{$.Base}}/policy/fix">Fix</a>, which edits the rules, checks and tools together.</p></div>{{end}}
 <p>Every change is previewed, then published as a new set with your reason, recorded in the <a href="{{$.Base}}/history">decision history</a>, where the last change can be rolled back. Approved tool definitions and instructions change only through drift review.</p>
 <section>
@@ -459,7 +460,7 @@
 <p class="crumbs"><a href="{{$.Base}}/policy">Policy</a></p>
 <h1>Fix the active set</h1>
 <p class="warning">The active set does not compile: {{.Problem}}</p>
-<p>Correct the files below together. Each approved definition is shown as a placeholder: leave it to keep the definition, or delete it to remove the definition (under drift review only). A fix cannot change proxies, upstreams, drift settings or approved instructions, or add or change an approved definition. It can remove a tool and change anything else.</p>
+<p>Correct the files below together. A fix cannot change proxies, upstreams, drift settings or approved instructions, or add or change an approved definition. It can remove a tool and change anything else.</p>
 <form method="post" action="{{$.Base}}/policy/preview" class="edit">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="base" value="{{.Base}}">
@@ -486,14 +487,12 @@
 <p class="warning">{{.Refused}}</p>
 <p>Go back to change it, or <a href="{{$.Base}}/policy">return to the Policy page</a>.</p>
 {{else}}
-{{range .Warnings}}<p class="warning">{{.}}</p>{{end}}
 <p class="notice">The new set compiles and passes all {{.Checks}} activation check(s).</p>
 <form method="post" action="{{$.Base}}/policy/publish" class="edit">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="base" value="{{.Base}}">
   <input type="hidden" name="promoted" value="{{.Promoted}}">
   <input type="hidden" name="expect" value="{{.Expect}}">
-  <input type="hidden" name="token" value="{{.Token}}">
   {{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
   {{end}}
   <label for="reason">Reason, recorded with the change</label>

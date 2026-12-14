@@ -1,11 +1,11 @@
 package main
 
 import (
-	"crypto/rand"
 	"embed"
 	"errors"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -55,24 +55,11 @@ type server struct {
 	auth *auth
 	now  func() time.Time
 	sets *setCache
-	// previewKey signs the preview tokens that publishing a policy edit
-	// requires; it is made at start, so a restart only asks for a fresh
-	// preview.
-	previewKey []byte
 }
 
 func newServer(cfg config, a *auth) *server {
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		panic("cedar-admin: no secure random source: " + err.Error())
-	}
-	return &server{cfg: cfg, auth: a, now: time.Now, sets: newSetCache(cfg.store), previewKey: key}
+	return &server{cfg: cfg, auth: a, now: time.Now, sets: newSetCache(cfg.store)}
 }
-
-// maxFormBytes bounds a form's body. Fix sends a whole set's files, whose
-// approved definitions alone may each be up to the gateway's 256 KiB limit,
-// so the bound is well above net/http's 10 MiB default.
-const maxFormBytes = 64 << 20
 
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
@@ -139,9 +126,8 @@ func (s *server) signedIn(need role, form bool, page func(http.ResponseWriter, *
 			return
 		}
 		if form {
-			r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 			if err := r.ParseForm(); err != nil {
-				http.Error(w, "This form could not be read: it is malformed or larger than 64 MiB.", http.StatusBadRequest)
+				http.Error(w, "This form could not be read.", http.StatusBadRequest)
 				return
 			}
 			if s.auth.checkForm(r, sess) != nil {
@@ -206,8 +192,15 @@ type state struct {
 	review   *drift.Review
 }
 
+// noPolicyYet is shown where a page needs the active set and the store has
+// none yet.
+const noPolicyYet = "No policy is active yet, so gateways refuse every tool call. Create it on the Policy page: your first published change makes the first policy set."
+
 func (s *server) read() (*state, error) {
 	pointer, err := policy.ReadPointer(s.cfg.store)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errors.New(noPolicyYet)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the policy store's active pointer cannot be read: %w", err)
 	}

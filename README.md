@@ -99,7 +99,7 @@ Docker Compose refuses to start the gateway without these three secrets. `TYK_GW
 
 In the same shell, stop the stack with `docker compose down`.
 
-On first start, the one-shot `policy-init` service gives the empty policy store its starting set: the files in `POLICY_SEED_DIR` if you set it, or otherwise the built-in policy, which grants nothing. After that, change policy in the review dashboard at `/extensions/admin/`: start Compose with `docker compose --profile admin up -d` after setting your OpenID Connect provider variables; see [`admin/README.md`](admin/README.md#running-it). To enable Code Mode, start the sandbox host with `docker compose -f sandbox/compose.yaml up -d` after providing its mutual-TLS certificates and publishing port `8443` to the gateway (or connecting them on a shared network; see [`sandbox/README.md`](sandbox/README.md#run-it)), then configure the gateway's [Code Mode settings](gateway/code-mode.md#settings).
+The gateway starts with the image's built-in policy, which grants nothing. Change policy in the review dashboard at `/extensions/admin/`: start Compose with `docker compose --profile admin up -d` after setting your OpenID Connect provider variables; see [`admin/README.md`](admin/README.md#running-it). To enable Code Mode, start the sandbox host with `docker compose -f sandbox/compose.yaml up -d` after providing its mutual-TLS certificates and publishing port `8443` to the gateway (or connecting them on a shared network; see [`sandbox/README.md`](sandbox/README.md#run-it)), then configure the gateway's [Code Mode settings](gateway/code-mode.md#settings).
 
 ### Health checks
 

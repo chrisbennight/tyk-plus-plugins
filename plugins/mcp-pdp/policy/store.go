@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -248,7 +249,9 @@ func Revise(root, label string, actor Actor, now func() time.Time, change func(s
 // Edit is Revise for changes that do not need the active set compiled, such
 // as an operator's edit of rules, tool facts or activation checks. Because
 // the active set is not compiled first, an edit can also repair a set that a
-// newer build no longer accepts. change receives the active pointer, so it
+// newer build no longer accepts. A store with no active set yet is edited as
+// the empty policy, with a zero pointer, so the first edit creates its first
+// set. change receives the active pointer, so it
 // can tell one activation of a set from a later one, and must return at
 // least one decision, so every published edit is logged.
 func Edit(root, label string, actor Actor, now func() time.Time, change func(active Pointer, files map[string][]byte) ([]LogEntry, error)) (string, error) {
@@ -267,21 +270,30 @@ func revise(root, label string, actor Actor, now func() time.Time, compileActive
 		return "", err
 	}
 	defer store.unlock()
-	pointer, err := ReadPointer(root)
-	if err != nil {
-		return "", err
-	}
-	manifest, contents, err := ReadSet(root, pointer.Set)
-	if err != nil {
-		return "", fmt.Errorf("active policy set %s: %w", pointer.Set, err)
-	}
+	var files map[string][]byte
 	var active *Snapshot
-	if compileActive {
-		if active, err = Compile(InputsOf(manifest.Format, contents), pointer.Set); err != nil {
+	pointer, err := ReadPointer(root)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && !compileActive:
+		// A store with no active set yet is edited as the empty policy, so
+		// the first edit creates its first set. A pointer that exists but
+		// cannot be read is never taken for an empty store.
+		files = map[string][]byte{"rules.cedar": nil, "approved_tools.json": []byte("{}\n"),
+			"approved_instructions.json": []byte("{}\n"), "checks.json": []byte("[]\n")}
+	case err != nil:
+		return "", err
+	default:
+		manifest, contents, err := ReadSet(root, pointer.Set)
+		if err != nil {
 			return "", fmt.Errorf("active policy set %s: %w", pointer.Set, err)
 		}
+		if compileActive {
+			if active, err = Compile(InputsOf(manifest.Format, contents), pointer.Set); err != nil {
+				return "", fmt.Errorf("active policy set %s: %w", pointer.Set, err)
+			}
+		}
+		files = asFormat2(manifest.Format, contents)
 	}
-	files := asFormat2(manifest.Format, contents)
 	entries, err := change(pointer, active, files)
 	if err != nil {
 		return "", err

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -24,6 +25,10 @@ type historyRow struct {
 
 func (s *server) history(w http.ResponseWriter, r *http.Request, sess *session) {
 	pointer, err := policy.ReadPointer(s.cfg.store)
+	if errors.Is(err, fs.ErrNotExist) {
+		s.fail(w, sess, http.StatusNotFound, noPolicyYet)
+		return
+	}
 	if err != nil {
 		s.fail(w, sess, http.StatusServiceUnavailable, "The policy store's active pointer cannot be read.")
 		return
@@ -119,6 +124,10 @@ func (s *server) permitChecks(set, proxy, tool string) int {
 // make the same set active again, so the set alone does not identify it.
 func (s *server) sameActivation(r *http.Request) bool {
 	pointer, err := policy.ReadPointer(s.cfg.store)
+	if errors.Is(err, fs.ErrNotExist) {
+		// A form made while the store had no policy yet.
+		return r.PostFormValue("base") == "" && r.PostFormValue("promoted") == ""
+	}
 	return err == nil && pointer.Set == r.PostFormValue("base") && pointer.PromotedAt == r.PostFormValue("promoted")
 }
 

@@ -292,7 +292,7 @@ Gateways that share the directory in `CEDAR_PENDING_DIR` (the Compose file sets 
 
 Review what gateways queued in the [review dashboard](../../admin/README.md), in a browser, signed in through your identity provider. The command line uses the same code and the same store, and is for emergencies only (see [drift review on the command line](#drift-review-on-the-command-line)).
 
-Every approval, rejection and revocation, every policy edit and roll back made in the [review dashboard](../../admin/README.md), and the first set a store is seeded with, is recorded in `decisions.log` in the store: one JSON line each, with who made it, when, the action, the proxy, tool or instructions, the fingerprint, the set it was made against and the set it made active. The command line records the local user, with the issuer `local`; the dashboard records the operator's verified identity. The line is written under the store's lock before the new set becomes active, so no set is enforced without its record: if the log cannot be written, the decision is not made, and if activation fails after the line is written, the line names a set that never became active.
+Every approval, rejection and revocation, every policy edit and roll back made in the [review dashboard](../../admin/README.md), is recorded in `decisions.log` in the store: one JSON line each, with who made it, when, the action, the proxy, tool or instructions, the fingerprint, the set it was made against and the set it made active. The command line records the local user, with the issuer `local`; the dashboard records the operator's verified identity. The line is written under the store's lock before the new set becomes active, so no set is enforced without its record: if the log cannot be written, the decision is not made, and if activation fails after the line is written, the line names a set that never became active.
 
 ## Deploying changes
 
@@ -307,16 +307,7 @@ The gateway reads a policy store at `/opt/tyk-gateway/cedar`:
 - `sets/<fingerprint>/` holds each published set: its policy files and a `manifest.json` recording the set's format and the files' SHA-256 hashes. The fingerprint is derived from those hashes, so a set's name identifies its content. Sets are never modified after publication.
 - `active` is a small JSON file naming the set gateways should enforce, the set it replaced, and when it was promoted.
 
-The image ships an empty store, owned by the gateway's user (uid 65532). Keep the store on a volume or a bind mount, so it outlasts the container. Gateways mount it read-only; the seed step and the review dashboard write it.
-
-#### First start
-
-`cedar-policy seed -store /opt/tyk-gateway/cedar <directory>` gives an empty store its first set from the policy files in a directory, and records it in `decisions.log` with the action `seed`. The Compose deployment runs it before the gateway as the one-shot `policy-init` service, from `POLICY_SEED_DIR`, or from the policy built into the image (this directory's files, which grant nothing) when that is unset. Set `POLICY_SEED_DIR` to the path of your reviewed starting policy, such as `./my-policy` or `/srv/policy-seed`, so a new deployment starts with it; Compose reads a value without a `/` as a volume name.
-
-- A store that already has an active set is left as it is, so the seed runs safely at every start, and later changes to the seed directory do nothing. After the first start, change policy in the review dashboard.
-- Any other store must be empty apart from its lock file, or it is never overwritten: a damaged store, files in an earlier layout, or what an interrupted seed left. No policy was ever active in a store a seed was interrupted in, so empty the directory and start again.
-- The seed always exits 0, so the gateway still starts. When it cannot seed, it says why; the gateway then denies every call and its health check fails until the store has an active set.
-- A bind-mounted store directory must be writable by uid 65532, for example `mkdir -p /srv/tyk/policy && chown 65532:65532 /srv/tyk/policy`. A new named volume takes the owner of the image's empty store, so it needs nothing.
+The image ships a store whose active set is the empty policy in this directory, which grants nothing. To manage policy at run time, keep the store on a volume or a bind mount at `/opt/tyk-gateway/cedar`; gateways mount it read-only, and the review dashboard writes it. A store with no active set, such as a new bind-mounted directory, denies every call until the dashboard's first published change creates its first policy set. A bind-mounted directory must be writable by the dashboard's user (uid 65532).
 
 #### Sharing a store between publishers
 
@@ -429,7 +420,7 @@ The Policy page's editors validate only the new set. Reject and Revoke cannot fi
 
 ### Upgrading from the three-file layout
 
-Earlier builds read `rules.cedar`, `tools.json`, and `checks.json` directly from `/opt/tyk-gateway/cedar`. If you mount a directory containing only those files there, convert it before upgrading: mount an empty store at `/opt/tyk-gateway/cedar` and set `POLICY_SEED_DIR` to the old directory, so `policy-init` seeds the new store from it. A gateway that finds no `active` pointer denies every call and reports the pointer as unreadable.
+Earlier builds read `rules.cedar`, `tools.json`, and `checks.json` directly from `/opt/tyk-gateway/cedar`. If you mount a directory containing only those files there, convert it before upgrading, with the break-glass command line: run `cedar-policy promote -store <new store> <old directory>` and mount the new store instead. A gateway that finds no `active` pointer denies every call and reports the pointer as unreadable.
 
 ## Measuring performance
 

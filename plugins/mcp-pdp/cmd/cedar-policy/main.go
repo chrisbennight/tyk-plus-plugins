@@ -4,10 +4,8 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"time"
 
@@ -22,14 +20,6 @@ const usage = `Usage:
       them as a set, and make that set active. A directory from an earlier
       build with tools.json instead of approved_tools.json is also accepted.
       A set keeps the label it was first published with.
-  cedar-policy seed -store DIR [-label TEXT] SOURCE_DIR
-      Give an empty store its first set from the policy files in SOURCE_DIR,
-      laid out as for promote, and record it in the decision log. A store
-      that already has an active set is left as it is. A store holding
-      anything else is never overwritten. Run at every start, before the
-      gateway, so a new deployment needs no other step. It always exits 0,
-      so the gateway still starts: when the store cannot be seeded it says
-      why, and the gateway denies every call until it is fixed.
   cedar-policy activate -store DIR SET
       Validate an existing set again and make it active, for example to roll
       back to the set the active pointer records as previous.
@@ -95,9 +85,6 @@ func main() {
 			fail(err)
 		}
 		fmt.Println(set)
-	case "seed":
-		requireArgs(flags, 1)
-		runSeed(*store, flags.Arg(0), *label, os.Stdout, os.Stderr)
 	case "activate":
 		requireArgs(flags, 1)
 		if err := policy.Activate(*store, flags.Arg(0), time.Now); err != nil {
@@ -111,34 +98,6 @@ func main() {
 		}
 	default:
 		fail(fmt.Errorf("unknown command %q", os.Args[1]))
-	}
-}
-
-// runSeed seeds a store and reports the outcome. It never fails the
-// process, so a deployment that runs it before the gateway still starts the
-// gateway, which then reports the missing policy itself.
-func runSeed(store, source, label string, out, errOut io.Writer) {
-	if label == "" {
-		label = "seed"
-	}
-	set, seeded, err := policy.Seed(store, source, label, localActor(), time.Now)
-	switch {
-	case err != nil && seeded:
-		fmt.Fprintf(errOut, "cedar-policy seed: the store was seeded with set %s, which gateways enforce, but: %s\n", set, driftreview.ShownName(err.Error()))
-	case err != nil:
-		fmt.Fprintf(errOut, "cedar-policy seed: the store was not seeded, so the gateway denies every call until it has an active set: %s\n", driftreview.ShownName(err.Error()))
-		switch {
-		case errors.Is(err, policy.ErrNotEmpty):
-			fmt.Fprintln(errOut, "cedar-policy seed: the store holds something other than a policy store with an active set; move its contents aside, or mount an empty store, and start again")
-		case errors.Is(err, os.ErrPermission):
-			fmt.Fprintf(errOut, "cedar-policy seed: this user (uid %d) must be able to write the store and read the seed directory\n", os.Getuid())
-		default:
-			fmt.Fprintln(errOut, "cedar-policy seed: fix the cause above and start again")
-		}
-	case seeded:
-		fmt.Fprintf(out, "seeded the store with set %s\n", set)
-	default:
-		fmt.Fprintf(out, "the store already has an active set, %s; nothing to do\n", set)
 	}
 }
 

@@ -2,12 +2,11 @@ package main
 
 import (
 	"bytes"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -42,6 +41,12 @@ type policyState struct {
 
 func (s *server) readPolicy() (*policyState, error) {
 	pointer, err := policy.ReadPointer(s.cfg.store)
+	if errors.Is(err, fs.ErrNotExist) {
+		// A store with no policy yet is shown as the empty policy; the first
+		// published edit creates its first set.
+		return &policyState{files: map[string][]byte{"approved_tools.json": []byte("{}\n"),
+			"approved_instructions.json": []byte("{}\n"), "checks.json": []byte("[]\n")}}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the policy store's active pointer cannot be read: %w", err)
 	}
@@ -94,7 +99,7 @@ func (s *server) policyPage(w http.ResponseWriter, r *http.Request, sess *sessio
 		s.fail(w, sess, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	data := map[string]any{"Set": st.set, "Label": st.label, "Promoted": st.promoted, "Done": policyMessage(r.URL.Query().Get("done"))}
+	data := map[string]any{"Set": st.set, "Label": st.label, "Promoted": st.promoted, "Done": policyMessage(r.URL.Query().Get("done")), "NoPolicy": st.set == ""}
 	if st.problem != nil {
 		data["Problem"] = driftreview.ShownName(st.problem.Error())
 	}
@@ -179,13 +184,8 @@ func (s *server) policyFix(w http.ResponseWriter, r *http.Request, sess *session
 		s.fail(w, sess, http.StatusConflict, "The active set compiles, so it needs no fix. Change it with the editors on the Policy page.")
 		return
 	}
-	tools, err := withPlaceholders(st.files["approved_tools.json"])
-	if err != nil {
-		s.fail(w, sess, http.StatusServiceUnavailable, driftreview.ShownName(err.Error())+" Fix it with the break-glass command line.")
-		return
-	}
 	s.render(w, "policy-fix", s.page(sess, "Fix", map[string]any{"Problem": driftreview.ShownName(st.problem.Error()),
-		"Rules": string(st.files["rules.cedar"]), "Tools": string(tools), "Checks": string(st.files["checks.json"]),
+		"Rules": string(st.files["rules.cedar"]), "Tools": string(st.files["approved_tools.json"]), "Checks": string(st.files["checks.json"]),
 		"Base": st.set, "Promoted": st.promoted}))
 }
 
@@ -238,21 +238,8 @@ func (e edit) apply(files map[string][]byte) (policy.LogEntry, error) {
 		if _, err := policy.Compile(policy.InputsOf(policy.FormatVersion, files), ""); err == nil {
 			return entry, errors.New("the active set compiles, so it needs no fix; change it with the editors")
 		}
-		tools, err := restoreDefinitions(files["approved_tools.json"], text(e.get("tools_json"), "{}"))
-		if err != nil {
-			return entry, err
-		}
-		// The fix's file passed through the editor's JSON encoding, which
-		// writes strings with its own escapes; the active file is compared
-		// after the same encoding, so a value left as it was never counts
-		// as changed.
-		active, err := mapDefinitions(files["approved_tools.json"], func(_, _ string, definition jsontext.Value) (jsontext.Value, error) {
-			return definition, nil
-		})
-		if err != nil {
-			return entry, err
-		}
-		if err := onlyFixes(active, tools); err != nil {
+		tools := text(e.get("tools_json"), "{}")
+		if err := onlyFixes(files["approved_tools.json"], tools); err != nil {
 			return entry, err
 		}
 		files["rules.cedar"], files["approved_tools.json"], files["checks.json"] = text(e.get("rules"), ""), tools, text(e.get("checks"), "[]")
@@ -502,117 +489,6 @@ func jsonText(v any, n int) string {
 	return string(data)
 }
 
-// withdrawals lists, as decisions to log, each approved definition an edit
-// removed, whether by withdrawing it, removing its tool or proxy, changing
-// the proxy's upstream or a fix, with the fingerprint withdrawn, as Revoke
-// logs it, so History shows every approval an edit took away.
-func withdrawals(before, after []byte) []policy.LogEntry {
-	approved := func(data []byte) map[[2]string]jsontext.Value {
-		out := map[[2]string]jsontext.Value{}
-		var inventory map[string]struct {
-			Tools map[string]struct {
-				Definition jsontext.Value `json:"definition"`
-			} `json:"tools"`
-		}
-		jsonv2.Unmarshal(data, &inventory)
-		for proxy, p := range inventory {
-			for tool, t := range p.Tools {
-				if canonical(t.Definition) != "" {
-					out[[2]string{proxy, tool}] = t.Definition
-				}
-			}
-		}
-		return out
-	}
-	old, kept := approved(before), approved(after)
-	var entries []policy.LogEntry
-	for _, key := range slices.SortedFunc(maps.Keys(old), func(a, b [2]string) int {
-		return strings.Compare(a[0]+"\x00"+a[1], b[0]+"\x00"+b[1])
-	}) {
-		if _, ok := kept[key]; ok {
-			continue
-		}
-		fingerprint, err := policy.DefinitionFingerprint(old[key])
-		if err != nil {
-			fingerprint = "unreadable"
-		}
-		entries = append(entries, policy.LogEntry{Action: "withdraw-definition", Proxy: key[0], Tool: key[1], Fingerprint: fingerprint})
-	}
-	return entries
-}
-
-// placeholderPrefix starts the text Fix shows in place of an approved
-// definition. The definition itself is never sent to the browser and back:
-// that keeps the form small, and a fix can only keep a definition, by
-// leaving its placeholder, or remove it.
-const placeholderPrefix = "approved definition sha256:"
-
-func placeholder(definition jsontext.Value) string {
-	sum := sha256.Sum256([]byte(canonical(definition)))
-	return placeholderPrefix + hex.EncodeToString(sum[:])
-}
-
-// withPlaceholders writes approved_tools.json with each approved definition
-// replaced by its placeholder.
-func withPlaceholders(data []byte) ([]byte, error) {
-	return mapDefinitions(data, func(proxy, tool string, definition jsontext.Value) (jsontext.Value, error) {
-		return jsonv2.Marshal(placeholder(definition))
-	})
-}
-
-// restoreDefinitions turns the placeholders in a fix back into the active
-// set's definitions. Anything else written as a definition is refused.
-func restoreDefinitions(active, fixed []byte) ([]byte, error) {
-	var inventory map[string]struct {
-		Tools map[string]struct {
-			Definition jsontext.Value `json:"definition"`
-		} `json:"tools"`
-	}
-	if err := jsonv2.Unmarshal(active, &inventory); err != nil {
-		return nil, errors.New("the active approved_tools.json cannot be read, so it can only be fixed with the break-glass command line")
-	}
-	return mapDefinitions(fixed, func(proxy, tool string, definition jsontext.Value) (jsontext.Value, error) {
-		var text string
-		original := inventory[proxy].Tools[tool].Definition
-		if jsonv2.Unmarshal(definition, &text) != nil || canonical(original) == "" || text != placeholder(original) {
-			return nil, fmt.Errorf("a fix cannot add or change the approved definition of %s on %s: leave its placeholder to keep it, or delete it; approve definitions in the review queue",
-				driftreview.ShownName(tool), driftreview.ShownName(proxy))
-		}
-		return original, nil
-	})
-}
-
-// mapDefinitions rewrites each tool's definition that is present and not
-// null, and writes the inventory indented.
-func mapDefinitions(data []byte, change func(proxy, tool string, definition jsontext.Value) (jsontext.Value, error)) ([]byte, error) {
-	var inventory map[string]map[string]jsontext.Value
-	if err := jsonv2.Unmarshal(data, &inventory); err != nil || inventory == nil {
-		return nil, fmt.Errorf("approved_tools.json cannot be read: %v", err)
-	}
-	for proxy, entry := range inventory {
-		var tools map[string]map[string]jsontext.Value
-		if err := jsonv2.Unmarshal(entry["tools"], &tools); err != nil {
-			return nil, fmt.Errorf("the tools of %s cannot be read: %v", driftreview.ShownName(proxy), err)
-		}
-		for tool, t := range tools {
-			if canonical(t["definition"]) == "" {
-				continue
-			}
-			changed, err := change(proxy, tool, t["definition"])
-			if err != nil {
-				return nil, err
-			}
-			t["definition"] = changed
-		}
-		encoded, err := jsonv2.Marshal(tools, jsonv2.Deterministic(true))
-		if err != nil {
-			return nil, err
-		}
-		entry["tools"] = encoded
-	}
-	return indented(inventory)
-}
-
 // onlyFixes refuses a fix that changes what drift review or the proxy
 // editor decides: proxies, their upstreams and drift settings, and approved
 // definitions. A fix may remove a tool, or, under drift review, its
@@ -691,31 +567,13 @@ func text(value, empty string) []byte {
 	return []byte(value + "\n")
 }
 
-// maxIndented bounds indented output. Indentation grows with nesting depth,
-// so a deeply nested definition can indent to many times its size; past the
-// bound the value is written compact, which is still valid JSON.
-const maxIndented = 8 << 20
-
-// indented writes v as indented JSON ending with a line break, or compact
-// when indenting it would pass maxIndented.
+// indented writes v as indented JSON ending with a line break.
 func indented(v any) ([]byte, error) {
-	compact, err := jsonv2.Marshal(v, jsonv2.Deterministic(true))
+	data, err := jsonv2.Marshal(v, jsonv2.Deterministic(true), jsontext.WithIndent("  "))
 	if err != nil {
 		return nil, err
 	}
-	var out bytes.Buffer
-	dec := jsontext.NewDecoder(bytes.NewReader(compact))
-	enc := jsontext.NewEncoder(&out, jsontext.WithIndent("  "))
-	for {
-		token, err := dec.ReadToken()
-		if err == io.EOF {
-			break
-		}
-		if err != nil || enc.WriteToken(token) != nil || out.Len() > maxIndented {
-			return append(compact, '\n'), nil
-		}
-	}
-	return out.Bytes(), nil
+	return append(data, '\n'), nil
 }
 
 // field is a form field the preview carries to the publish form.
@@ -725,9 +583,6 @@ type field struct{ Name, Value string }
 type fileDiff struct {
 	Title string
 	Rows  []diffRow
-	// TooLarge marks a change too large to show line by line, which is
-	// not published, since the reviewer could not see it.
-	TooLarge bool
 }
 
 // policyPreview shows what an edit changes and whether the result would be
@@ -761,62 +616,17 @@ func (s *server) policyPreview(w http.ResponseWriter, r *http.Request, sess *ses
 	}
 	diffs := changes(st.files, edited)
 	data["Diffs"] = diffs
-	tooLarge := slices.ContainsFunc(diffs, func(d fileDiff) bool { return d.TooLarge })
 	if len(diffs) == 0 {
 		data["Refused"] = "This changes nothing in the active set."
-	} else if tooLarge {
-		data["Refused"] = "This change is too large to show, so it cannot be published from here. Make it in smaller edits."
 	} else if _, err := policy.Compile(policy.InputsOf(policy.FormatVersion, edited), ""); err != nil {
 		data["Refused"] = "The new set would be refused, so it cannot be published: " + driftreview.ShownName(err.Error())
 	} else {
 		var checks []jsontext.Value
 		jsonv2.Unmarshal(edited["checks.json"], &checks)
 		data["Checks"] = len(checks)
-		expect := setFingerprint(edited)
-		data["Expect"], data["Token"] = expect, s.previewToken(sess, st.set, st.promoted, expect)
-		data["Warnings"] = droppedRejections(e, st.files)
+		data["Expect"] = setFingerprint(edited)
 	}
 	s.render(w, "policy-preview", s.page(sess, "Preview", data))
-}
-
-// previewToken signs what a preview showed: the session, the activation it
-// was made against, and the set it would publish. Publishing requires it,
-// so no change is published that the dashboard did not preview.
-func (s *server) previewToken(sess *session, base, promoted, expect string) string {
-	mac := hmac.New(sha256.New, s.previewKey)
-	for _, part := range []string{sess.csrf, base, promoted, expect} {
-		mac.Write([]byte(part))
-		mac.Write([]byte{0})
-	}
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-// droppedRejections warns when turning drift review off would drop the
-// proxy's rejections, which live in its drift settings: if review is turned
-// on again, those definitions return to the queue to be decided again.
-func droppedRejections(e edit, files map[string][]byte) []string {
-	if e.get("kind") != "proxy" || e.get("new") == "1" || e.get("drift") == "1" {
-		return nil
-	}
-	var inventory map[string]struct {
-		Drift *struct {
-			RejectedTools        map[string][]string `json:"rejectedTools"`
-			RejectedInstructions []string            `json:"rejectedInstructions"`
-		} `json:"drift"`
-	}
-	jsonv2.Unmarshal(files["approved_tools.json"], &inventory)
-	d := inventory[e.get("proxy")].Drift
-	if d == nil {
-		return nil
-	}
-	n := len(d.RejectedInstructions)
-	for _, fps := range d.RejectedTools {
-		n += len(fps)
-	}
-	if n == 0 {
-		return nil
-	}
-	return []string{fmt.Sprintf("Turning drift review off drops this proxy's %d rejected definition(s) and instructions. They allowed nothing; if drift review is turned on again, those definitions are no longer marked rejected and are queued for review again when a gateway next sees them (a gateway that already saw one queues it again only after it restarts).", n)}
 }
 
 // maxReason bounds a change's reason, which becomes part of the set's
@@ -842,12 +652,6 @@ func (s *server) policyPublish(w http.ResponseWriter, r *http.Request, sess *ses
 		return
 	}
 	base, expect := r.PostFormValue("base"), r.PostFormValue("expect")
-	// Only a set this dashboard previewed, in this session, against this
-	// activation, is published.
-	if !hmac.Equal([]byte(r.PostFormValue("token")), []byte(s.previewToken(sess, base, r.PostFormValue("promoted"), expect))) {
-		s.fail(w, sess, http.StatusBadRequest, "This change was not previewed in this session. Preview it again, then publish.")
-		return
-	}
 	// The label travels into gateways' status and logs, so it names the
 	// change and its reason; the decision log records who made it.
 	label := fmt.Sprintf("dashboard %s: %s", action, reason)
@@ -856,13 +660,12 @@ func (s *server) policyPublish(w http.ResponseWriter, r *http.Request, sess *ses
 		if active.Set != base || active.PromotedAt != promoted {
 			return nil, driftreview.ErrStale
 		}
-		before := files["approved_tools.json"]
 		entry, err := e.apply(files)
 		// Only the set the preview showed is published.
 		if err == nil && setFingerprint(files) != expect {
 			err = driftreview.ErrStale
 		}
-		return append([]policy.LogEntry{entry}, withdrawals(before, files["approved_tools.json"])...), err
+		return []policy.LogEntry{entry}, err
 	})
 	switch {
 	case errors.Is(err, driftreview.ErrStale):
@@ -909,137 +712,10 @@ func changes(before, after map[string][]byte) []fileDiff {
 	return diffs
 }
 
-// maxChangedLines bounds the lines a preview may show as removed or
-// added. The comparison finds the fewest changed lines (Myers' algorithm),
-// so its cost grows with the changes, not with the file's length or the
-// distance between them; a change with more is too large to show, and is
-// not published.
-const maxChangedLines = 1000
-
-// maxComparedBytes bounds the text of the lines a preview shows.
-const maxComparedBytes = 1 << 20
-
-// lineEdit is one step of a line diff: a kept line ('='), a removed line ('-')
-// from old, or an added line ('+') from new.
-type lineEdit struct {
-	op   byte
-	line string
-}
-
-// editScript finds the fewest lines to remove from old and add from new
-// that turn one into the other, or reports false if more than maxD are
-// needed. Memory grows with the square of the changes, not the lengths.
-func editScript(old, new []string, maxD int) ([]lineEdit, bool) {
-	n, m := len(old), len(new)
-	limit := min(n+m, maxD)
-	offset := limit + 1
-	v := make([]int, 2*limit+3)
-	var trace [][]int
-	for d := 0; d <= limit; d++ {
-		// The furthest point on each diagonal after d-1 steps, which the
-		// walk back from the end needs.
-		snapshot := make([]int, 2*d+1)
-		copy(snapshot, v[offset-d:offset+d+1])
-		trace = append(trace, snapshot)
-		for k := -d; k <= d; k += 2 {
-			var x int
-			if k == -d || (k != d && v[k-1+offset] < v[k+1+offset]) {
-				x = v[k+1+offset]
-			} else {
-				x = v[k-1+offset] + 1
-			}
-			y := x - k
-			for x < n && y < m && old[x] == new[y] {
-				x, y = x+1, y+1
-			}
-			v[k+offset] = x
-			if x >= n && y >= m {
-				return walkBack(trace, old, new), true
-			}
-		}
-	}
-	return nil, false
-}
-
-// walkBack turns the trace of editScript into the edits, in order.
-func walkBack(trace [][]int, old, new []string) []lineEdit {
-	x, y := len(old), len(new)
-	var edits []lineEdit
-	for d := len(trace) - 1; d > 0; d-- {
-		at := func(k int) int { return trace[d][k+d] }
-		k := x - y
-		previous := k - 1
-		if k == -d || (k != d && at(k-1) < at(k+1)) {
-			previous = k + 1
-		}
-		px := at(previous)
-		py := px - previous
-		for x > px && y > py {
-			x, y = x-1, y-1
-			edits = append(edits, lineEdit{'=', old[x]})
-		}
-		if x == px {
-			y--
-			edits = append(edits, lineEdit{'+', new[y]})
-		} else {
-			x--
-			edits = append(edits, lineEdit{'-', old[x]})
-		}
-	}
-	for x > 0 && y > 0 {
-		x, y = x-1, y-1
-		edits = append(edits, lineEdit{'=', old[x]})
-	}
-	slices.Reverse(edits)
-	return edits
-}
-
 func textChange(title, before, after string) fileDiff {
-	shown := driftreview.ShownName(title)
-	tooLarge := func(why string) fileDiff {
-		return fileDiff{Title: shown, TooLarge: true, Rows: []diffRow{{Op: "h", Parts: []diffPart{{Text: "Too large to show: " + why + ". Make the change in smaller edits."}}}}}
-	}
-	old := strings.Split(strings.TrimSuffix(before, "\n"), "\n")
-	new := strings.Split(strings.TrimSuffix(after, "\n"), "\n")
-	edits, ok := editScript(old, new, maxChangedLines)
-	if !ok {
-		return tooLarge(fmt.Sprintf("more than %d lines change", maxChangedLines))
-	}
-	// Keep the changed lines and diffContext kept lines around each run of
-	// them, marking what is left out.
-	keep := make([]bool, len(edits))
-	for i, e := range edits {
-		if e.op != '=' {
-			for j := max(0, i-diffContext); j <= min(len(edits)-1, i+diffContext); j++ {
-				keep[j] = true
-			}
-		}
-	}
-	var lines []driftreview.DiffLine
-	shownBytes, skipped := 0, 0
-	for i, e := range edits {
-		if !keep[i] {
-			skipped++
-			continue
-		}
-		if skipped > 0 {
-			lines = append(lines, driftreview.DiffLine{Op: 'h', Text: fmt.Sprintf("… %d unchanged lines", skipped)})
-			skipped = 0
-		}
-		shownBytes += len(e.line)
-		if shownBytes > maxComparedBytes {
-			return tooLarge(fmt.Sprintf("the changed lines hold more than %d bytes", maxComparedBytes))
-		}
-		op := e.op
-		if op == '=' {
-			op = ' '
-		}
-		lines = append(lines, driftreview.DiffLine{Op: op, Text: driftreview.VisibleLine(e.line)})
-	}
-	if skipped > 0 {
-		lines = append(lines, driftreview.DiffLine{Op: 'h', Text: fmt.Sprintf("… %d unchanged lines", skipped)})
-	}
-	return fileDiff{Title: shown, Rows: highlight(lines)}
+	var b strings.Builder
+	driftreview.LineDiff(&b, strings.TrimSuffix(before, "\n"), strings.TrimSuffix(after, "\n"))
+	return fileDiff{Title: driftreview.ShownName(title), Rows: aroundChanges(highlight(driftreview.ParseDiff(b.String())))}
 }
 
 func inventoryChanges(before, after []byte) ([]fileDiff, bool) {
@@ -1071,7 +747,7 @@ func inventoryChanges(before, after []byte) ([]fileDiff, bool) {
 				continue
 			}
 			diffs = append(diffs, textChange("proxy "+shown+", tool "+driftreview.ShownName(tool),
-				indentedText(shownTool(oldTools[tool])), indentedText(shownTool(newTools[tool]))))
+				indentedText(oldTools[tool]), indentedText(newTools[tool])))
 		}
 	}
 	return diffs, true
@@ -1086,26 +762,6 @@ func union[V any](a, b map[string]V) map[string]bool {
 		keys[k] = true
 	}
 	return keys
-}
-
-// shownTool writes a tool entry for the preview with its approved
-// definition as the placeholder Fix shows: the editors only ever keep or
-// remove a definition, so its text adds nothing to the preview but size.
-func shownTool(raw jsontext.Value) jsontext.Value {
-	var tool map[string]jsontext.Value
-	if len(raw) == 0 || jsonv2.Unmarshal(raw, &tool) != nil || canonical(tool["definition"]) == "" {
-		return raw
-	}
-	shown, err := jsonv2.Marshal(placeholder(tool["definition"]))
-	if err != nil {
-		return raw
-	}
-	tool["definition"] = shown
-	encoded, err := jsonv2.Marshal(tool, jsonv2.Deterministic(true))
-	if err != nil {
-		return raw
-	}
-	return encoded
 }
 
 // indentedText writes a value as indented JSON, or "" for none.

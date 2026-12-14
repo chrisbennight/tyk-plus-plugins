@@ -147,8 +147,11 @@ func TestDriftSettingsKeepRejections(t *testing.T) {
 	fp := d.queue("change", changedChange)
 	d.post("/decide", cookie, url.Values{"csrf": {csrf}, "proxy": {"governed"}, "tool": {"change"}, "fingerprint": {fp}, "base": {active(t, d.cfg.store)}, "action": {"reject"}})
 	_, res := d.edit(cookie, csrf, url.Values{"kind": {"proxy"}, "proxy": {"governed"}, "upstream": {upstream}, "drift": {"1"}, "changed_tools": {"serve-approved"}}, "show approved definitions")
-	if res.StatusCode != http.StatusSeeOther {
-		t.Fatalf("publish: %d %s", res.StatusCode, body(t, res))
+	if !strings.Contains(res.Header.Get("Location"), "done=published") {
+		t.Fatalf("publish: %d %s", res.StatusCode, res.Header.Get("Location"))
+	}
+	if !strings.Contains(string(activeFiles(t, d.cfg.store)["approved_tools.json"]), "serve-approved") {
+		t.Fatal("the new drift setting was not published")
 	}
 	snapshot, _, _ := policy.LoadSet(d.cfg.store, active(t, d.cfg.store))
 	view, _ := snapshot.Drift("governed")

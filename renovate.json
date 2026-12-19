@@ -7,6 +7,25 @@
       "description": "Tyk's source and its release image must be the same Tyk release; the gateway build fails otherwise.",
       "matchPackageNames": ["tykio/tyk-plugin-compiler", "tykio/tyk-gateway"],
       "groupName": "Tyk"
+    },
+    {
+      "description": "The plug-in's top-level package imports Tyk, which only resolves inside the gateway build's Go workspace. On its own, Renovate's go get resolves Tyk to an old unrelated release and fails, so it runs on the plug-in's other packages instead. A new package that does not import Tyk must be added to this list, or Renovate will not record its dependencies in go.sum and the gateway build will fail.",
+      "matchFileNames": ["plugins/mcp-pdp/go.mod"],
+      "goGetDirs": [
+        "./argschema/...",
+        "./bench/...",
+        "./cmd/...",
+        "./codemode/...",
+        "./drift/...",
+        "./driftreview/...",
+        "./exchange/...",
+        "./identity/...",
+        "./internal/...",
+        "./policy/...",
+        "./session/...",
+        "./sse/...",
+        "./toolcall/..."
+      ]
     }
   ]
 }

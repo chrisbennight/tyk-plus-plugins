@@ -1,7 +1,7 @@
 # The sandbox host image: the network-facing sandbox service, the root launcher
 # helper, the gVisor runtime, and the read-only worker image every sandbox
 # runs. The "dev" target adds runc for machines without gVisor.
-FROM golang:1.26.11-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 AS build
+FROM golang:1.26.11-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY protocol/go.mod protocol/

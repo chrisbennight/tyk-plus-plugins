@@ -3,7 +3,7 @@ FROM --platform=linux/amd64 tykio/tyk-plugin-compiler:v5.16.0@sha256:ae914c79060
 # Tyk and the plug-in are built here together: a Go plug-in loads only into a
 # binary built with the same Go release and the same dependencies, and
 # building Tyk ourselves lets it take Go fixes without waiting for Tyk.
-FROM golang:1.26.11-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 AS compiler
+FROM golang:1.26.11-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d AS compiler
 WORKDIR /src
 COPY --from=tyk /go/src/github.com/TykTechnologies/tyk ./tyk
 COPY --from=mcp-pdp . ./plugins/mcp-pdp
@@ -65,7 +65,7 @@ CMD ["--conf=/opt/tyk-gateway/tyk.conf"]
 # tested calling tools across proxies. Build it with the target "test". It
 # needs no compiled code, so the release workflow can add it to a released
 # gateway image without rebuilding the plug-in.
-FROM golang:1.26.11-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 AS second-proxy
+FROM golang:1.26.11-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d AS second-proxy
 COPY apps /apps
 COPY policies /policies
 # governed3 to governed9 are set up for token exchange: their token callers

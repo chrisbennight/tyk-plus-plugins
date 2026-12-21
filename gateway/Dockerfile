@@ -1,5 +1,5 @@
 # Tyk's source for the release below, as Tyk ships it for building plug-ins.
-FROM --platform=linux/amd64 tykio/tyk-plugin-compiler:v5.16.0@sha256:ae914c7906034fe7bbaa4175bcffea18cd055be2777990a4b06431041bd54cfa AS tyk
+FROM --platform=linux/amd64 tykio/tyk-plugin-compiler:v5.16.3@sha256:20f61dcad1ead68781f0359d2bee4f610cbbc377f064be152610783158e1347e AS tyk
 # Tyk and the plug-in are built here together: a Go plug-in loads only into a
 # binary built with the same Go release and the same dependencies, and
 # building Tyk ourselves lets it take Go fixes without waiting for Tyk.
@@ -30,7 +30,7 @@ RUN /cedar-policy promote -store /store -label default /default-policy && mkdir 
 # Tyk's release image supplies the gateway's other files, such as templates.
 # Its binary is left out, after checking it is the same Tyk release as the
 # source built above, so the files and the binary cannot drift apart.
-FROM tykio/tyk-gateway:v5.16.0@sha256:7af43f37fcae9bccf050c934e51a2ba710c48b5916290da13ef36fcdee3c60c1 AS tyk-release
+FROM tykio/tyk-gateway:v5.16.3@sha256:4379ac37613c56b2ee55599330493d36f9af3f70c6d4184266c78f36ad954e42 AS tyk-release
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS tyk-files
 COPY --from=tyk-release /opt/tyk-gateway /opt/tyk-gateway
 COPY --from=compiler /tyk /built/tyk

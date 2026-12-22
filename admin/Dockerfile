@@ -1,4 +1,4 @@
-FROM golang:1.26.11-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 AS build
+FROM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS build
 WORKDIR /src
 COPY --from=mcp-pdp . ./plugins/mcp-pdp
 COPY --from=sandbox-protocol . ./sandbox/protocol

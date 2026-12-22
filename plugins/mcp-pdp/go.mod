@@ -20,7 +20,7 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/gobwas/httphead v0.1.0
 	github.com/gobwas/ws v1.5.0
-	github.com/klauspost/compress v1.20.2
+	github.com/klauspost/compress v1.21.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0

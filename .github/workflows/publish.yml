@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: publish-${{ github.sha }}
+  group: publish-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: false
 # GitHub runs an explicit bash shell with pipefail, so a failing command
 # piped into another still fails its step.
@@ -215,6 +215,21 @@ jobs:
           ADMIN_DIGEST: ${{ needs.build-admin.outputs.digest }}
           SANDBOX_DIGEST: ${{ needs.build-sandbox.outputs.digest }}
         run: |
+          # Another run can have finished this commit before this job was re-run. Its images stay.
+          found=0
+          for name in gateway admin sandbox; do
+            image="ghcr.io/chrisbennight/tyk-plus-plugins/$name:sha-$GITHUB_SHA"
+            if docker buildx imagetools inspect "$image" 2> inspect.err; then
+              found=$((found + 1))
+            elif [ "$(cat inspect.err)" != "ERROR: $image: not found" ]; then
+              cat inspect.err >&2
+              exit 1
+            fi
+          done
+          if [ "$found" = 3 ]; then
+            echo "This commit already has its images"
+            exit 0
+          fi
           for pair in "gateway $GATEWAY_DIGEST" "admin $ADMIN_DIGEST" "sandbox $SANDBOX_DIGEST"; do
             read -r name digest <<< "$pair"
             image="ghcr.io/chrisbennight/tyk-plus-plugins/$name"

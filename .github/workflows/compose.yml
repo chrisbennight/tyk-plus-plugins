@@ -2,8 +2,8 @@ name: Compose
 on:
   push:
   pull_request:
-  # The release workflow runs the same suites on the images it is about to
-  # publish, given as digest references, instead of fresh builds.
+  # The publish workflow runs the same suites on the images it publishes,
+  # given as digest references, instead of fresh builds.
   workflow_call:
     inputs:
       gateway-image:
@@ -17,7 +17,7 @@ on:
         required: true
 permissions:
   contents: read
-  # To pull release candidates before they are published.
+  # To pull the images the publish workflow built.
   packages: read
 # GitHub runs an explicit bash shell with pipefail, so a failing command
 # piped into another still fails its step.

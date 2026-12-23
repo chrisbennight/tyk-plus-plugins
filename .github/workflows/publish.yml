@@ -1,0 +1,153 @@
+name: Publish
+# Every merge to main that changes an image publishes all three as
+# sha-<commit>. Runs have no concurrency group, because GitHub cancels a
+# waiting run when a newer one joins its group. A manual run retries a
+# publication that failed. An image counts as published when the whole run
+# succeeds: it is attested only after its tests and scans pass.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/publish.yml"
+      - "docker-bake.hcl"
+      - "admin/**"
+      - "gateway/**"
+      - "plugins/mcp-pdp/**"
+      - "sandbox/**"
+  workflow_dispatch:
+permissions: {}
+# GitHub runs an explicit bash shell with pipefail, so a failing command
+# piped into another still fails its step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Docker's reusable Bake workflow builds each image from the Git source of
+  # the commit in its own isolated job, with an SBOM and signed SLSA
+  # provenance, and pushes it as sha-<commit>.
+  build-gateway:
+    if: github.repository == 'chrisbennight/tyk-plus-plugins' && github.ref == 'refs/heads/main'
+    uses: docker/github-builder/.github/workflows/bake.yml@bb1eb9fb69408ac52395fb21f49c6b52d564529a # v1.20.0
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    with:
+      target: gateway
+      # Only the release definition: Bake would otherwise also read the
+      # repository's compose.yaml, which needs the gateway's secrets.
+      files: docker-bake.hcl
+      output: image
+      push: true
+      sbom: true
+      set-meta-labels: true
+      set-meta-annotations: true
+      meta-images: ghcr.io/chrisbennight/tyk-plus-plugins/gateway
+      meta-tags: type=sha,prefix=sha-,format=long
+    secrets:
+      registry-auths: |
+        - registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+  build-admin:
+    if: github.repository == 'chrisbennight/tyk-plus-plugins' && github.ref == 'refs/heads/main'
+    uses: docker/github-builder/.github/workflows/bake.yml@bb1eb9fb69408ac52395fb21f49c6b52d564529a # v1.20.0
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    with:
+      target: admin
+      # Only the release definition: Bake would otherwise also read the
+      # repository's compose.yaml, which needs the gateway's secrets.
+      files: docker-bake.hcl
+      output: image
+      push: true
+      sbom: true
+      set-meta-labels: true
+      set-meta-annotations: true
+      meta-images: ghcr.io/chrisbennight/tyk-plus-plugins/admin
+      meta-tags: type=sha,prefix=sha-,format=long
+    secrets:
+      registry-auths: |
+        - registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+  build-sandbox:
+    if: github.repository == 'chrisbennight/tyk-plus-plugins' && github.ref == 'refs/heads/main'
+    uses: docker/github-builder/.github/workflows/bake.yml@bb1eb9fb69408ac52395fb21f49c6b52d564529a # v1.20.0
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    with:
+      target: sandbox
+      # Only the release definition: Bake would otherwise also read the
+      # repository's compose.yaml, which needs the gateway's secrets.
+      files: docker-bake.hcl
+      output: image
+      push: true
+      sbom: true
+      set-meta-labels: true
+      set-meta-annotations: true
+      meta-images: ghcr.io/chrisbennight/tyk-plus-plugins/sandbox
+      meta-tags: type=sha,prefix=sha-,format=long
+    secrets:
+      registry-auths: |
+        - registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+  # The same suites that run on every push, on the candidate images.
+  test:
+    needs: [build-gateway, build-admin, build-sandbox]
+    uses: ./.github/workflows/compose.yml
+    permissions:
+      contents: read
+      packages: read
+    with:
+      gateway-image: ghcr.io/chrisbennight/tyk-plus-plugins/gateway@${{ needs.build-gateway.outputs.digest }}
+      admin-image: ghcr.io/chrisbennight/tyk-plus-plugins/admin@${{ needs.build-admin.outputs.digest }}
+      sandbox-image: ghcr.io/chrisbennight/tyk-plus-plugins/sandbox@${{ needs.build-sandbox.outputs.digest }}
+
+  scan:
+    needs: [build-gateway, build-admin, build-sandbox]
+    uses: ./.github/workflows/scan.yml
+    permissions:
+      contents: read
+      packages: read
+    with:
+      version: ${{ github.sha }}
+      gateway-image: ghcr.io/chrisbennight/tyk-plus-plugins/gateway@${{ needs.build-gateway.outputs.digest }}
+      admin-image: ghcr.io/chrisbennight/tyk-plus-plugins/admin@${{ needs.build-admin.outputs.digest }}
+      sandbox-image: ghcr.io/chrisbennight/tyk-plus-plugins/sandbox@${{ needs.build-sandbox.outputs.digest }}
+
+  attest:
+    name: Attest (${{ matrix.image }})
+    needs: [build-gateway, build-admin, build-sandbox, test, scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [gateway, admin, sandbox]
+    steps:
+      - name: Sign in to the registry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/chrisbennight/tyk-plus-plugins/${{ matrix.image }}
+          subject-digest: ${{ needs[format('build-{0}', matrix.image)].outputs.digest }}
+          push-to-registry: true

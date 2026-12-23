@@ -27,19 +27,20 @@ image ships. Each exits 0 when healthy and 1 otherwise; see
 
 ## Check a release locally
 
-Before tagging, run the release workflow's image checks on your working tree:
+Run the publish workflow's image checks on your working tree:
 
 ```sh
 release/check-local.sh
 ```
 
-It builds the three images with an SBOM, pushes them to a temporary
-registry on your machine, and runs the same checks a release runs on each
-image (step 3 below). It keeps going after a check fails, prints what
-failed, and keeps the SBOMs and vulnerability reports in the directory it
-names. The content check and the vulnerability scan read the SBOM, so if an
-image's SBOM cannot be written they are reported as not run. Pass image
-names to check only some, and `--out DIR` to choose where the reports go.
+It builds the three images with an SBOM, pushes them to a temporary registry
+on your machine, and runs the same checks the publish workflow runs on each
+image ([step 3](#images-from-main)). It keeps going after a check fails,
+prints what failed, and keeps the SBOMs and vulnerability reports in the
+directory it names. The content check and the vulnerability scan read the
+SBOM, so if an image's SBOM cannot be written they are reported as not run.
+Pass image names to check only some, and `--out DIR` to choose where the
+reports go.
 
 The images are built for the platform Docker runs natively. Releases are
 `linux/amd64`; on an arm64 machine the images contain the same packages apart
@@ -61,8 +62,8 @@ notes cannot be changed, so write them before tagging.
 The file is either blank, for a release with no upgrade notes, or starts with
 the line `## Upgrading to vX.Y.Z` for the version it describes, followed by
 the notes in Markdown. Release candidates for that version publish the same
-notes. A tag for any other version stops the release before anything is
-built, so notes cannot be carried into a later release by mistake: after a
+notes. A tag for any other version stops the release before anything else
+runs, so notes cannot be carried into a later release by mistake: after a
 release, empty the file or rewrite it for the next version. To see what a tag
 would publish:
 
@@ -70,9 +71,40 @@ would publish:
 release/upgrade-notes.sh v0.2.0
 ```
 
+## Images from main
+
+Every merge to `main` that changes an image runs the
+[publish workflow](.github/workflows/publish.yml), which publishes all three
+images as `sha-<commit>`. If it fails on a passing problem, re-run its failed
+jobs, or run it again by hand on `main`. It:
+
+1. **Builds** each image once, with Docker's
+   [reusable Bake workflow](https://github.com/docker/github-builder), which
+   runs the build in its own job, records an SBOM and SLSA provenance, and
+   signs them.
+2. **Tests** those images with the same Compose suites that run on every push,
+   except the forwarding suite (`tests/forwarding.compose.yaml`), which builds
+   its own gateway with a test plug-in and so cannot test a published image.
+3. **Checks** each image and fails if:
+   - it contains a shell, a package manager or `runc`, or the sandbox launcher
+     was built with the development `runc` backend;
+   - its SBOM has a critical vulnerability, or a high one that has a fix,
+     that [`release/vex.json`](release/vex.json) does not cover;
+   - `govulncheck` finds known-vulnerable functions compiled into one of this
+     repository's executables. The Go linker leaves out code nothing can
+     reach, so these are functions the program may call.
+4. **Attests** each image's build provenance with GitHub, and stores the
+   attestation in the registry next to the image.
+
+The images have their `sha-<commit>` tag from step 1, so use one only when its
+whole run succeeded.
+
 ## Cut a release
 
-Push a tag on `main`: `vX.Y.Z` for a release, or `vX.Y.Z-rc.N` for a release
+Wait until the publish workflow has succeeded for the commit you want to
+release. If the newest commit on `main` changed no image, either tag the last
+commit that did or run the publish workflow by hand first. Then push a tag on
+`main`: `vX.Y.Z` for a release, or `vX.Y.Z-rc.N` for a release
 candidate.
 
 ```sh
@@ -83,12 +115,11 @@ git push origin v0.1.0
 Only the repository owner and the project's GitHub App can create `v*` tags,
 and no one can move or delete one. Releases are immutable: once published,
 neither a release nor its assets can change. If the workflow fails on a
-passing problem such as a network error, use **Re-run failed jobs**, which
-keeps the images already built; re-running all jobs would rebuild them, and
-the workflow refuses to give a version tag to a different image. A release
+passing problem such as a network error, re-run it. It refuses to move a
+version tag to a different image. A release
 that needs a code change gets the next version.
 
-The release workflow publishes three packages to GitHub Container Registry
+The publish workflow publishes three packages to GitHub Container Registry
 and links them to this repository. The packages take the repository's access
 permissions but not its visibility. All three are public, so anyone can pull
 and verify the images without signing in. If a release creates a new package
@@ -96,25 +127,12 @@ and it is private, make it public in the package's settings.
 
 The [release workflow](.github/workflows/release.yml) then:
 
-1. **Builds** each image once, from the tagged commit, with Docker's
-   [reusable Bake workflow](https://github.com/docker/github-builder), which
-   runs the build in its own job, records an SBOM and SLSA provenance, and
-   signs them. Images are pushed only under a candidate tag,
-   `sha-<commit>`.
-2. **Tests** those images with the same Compose suites that run on every push,
-   except the forwarding suite (`tests/forwarding.compose.yaml`), which builds
-   its own gateway with a test plug-in and so cannot test a published image.
-3. **Checks** each image and blocks the release if:
-   - it contains a shell, a package manager or `runc`, or the sandbox launcher
-     was built with the development `runc` backend;
-   - its SBOM has a critical vulnerability, or a high one that has a fix,
-     that [`release/vex.json`](release/vex.json) does not cover;
-   - `govulncheck` finds known-vulnerable functions compiled into one of this
-     repository's executables. The Go linker leaves out code nothing can
-     reach, so these are functions the program may call.
-4. **Attests** each image's build provenance and SBOM with GitHub, and stores
-   the attestations in the registry next to the image.
-5. **Publishes**: gives the tested images the tag `X.Y.Z` without rebuilding
+1. **Finds** the images `main` published for the tagged commit, and stops
+   unless the publish workflow attested them. It does not build.
+2. **Checks** them again as in step 3 [above](#images-from-main), against that
+   day's vulnerability database.
+3. **Attests** each image's SBOM, with this release's version, with GitHub.
+4. **Publishes**: gives the tested images the tag `X.Y.Z` without rebuilding
    them, and publishes the GitHub release, with any
    [upgrade notes](#write-upgrade-notes) first. For a full release it then moves
    `X.Y` and `latest` to these images, if this is the newest published
@@ -130,11 +148,12 @@ Use the digest from the release notes. With the
 image=ghcr.io/chrisbennight/tyk-plus-plugins/gateway@sha256:...
 tag=v0.1.0
 
-# Built by this repository's release workflow, from that tag.
+# Built by this repository's publish workflow, from the tagged commit on main.
 gh attestation verify "oci://$image" \
   --repo chrisbennight/tyk-plus-plugins \
-  --signer-workflow chrisbennight/tyk-plus-plugins/.github/workflows/release.yml \
-  --source-ref "refs/tags/$tag" \
+  --signer-workflow chrisbennight/tyk-plus-plugins/.github/workflows/publish.yml \
+  --source-ref refs/heads/main \
+  --source-digest "$(git rev-parse "$tag^{commit}")" \
   --predicate-type https://slsa.dev/provenance/v1
 
 # The SBOM that release was scanned with.
@@ -145,11 +164,12 @@ gh attestation verify "oci://$image" \
   --predicate-type https://spdx.dev/Document/v2.3
 ```
 
-Each check proves that this repository's release workflow, running for that
-tag, signed a statement about this exact image: the first its build
-provenance, the second its SBOM. The signatures do not record test or scan
-results. That the image was tested and scanned first follows from the
-workflow at that tag, which signs only after those jobs pass; read it to
+Run them in a clone of this repository, which gives the tag's commit. The first
+proves that the publish workflow, running for that commit on `main`, signed
+this exact image's build provenance; the second that the release workflow,
+running for that tag, signed its SBOM. The signatures do not record test or
+scan results. That the image was tested and scanned first follows from the
+workflows at that commit, which sign only after those jobs pass; read them to
 confirm. Add `--format json` to see each statement, including the workflow
 run that signed it.
 

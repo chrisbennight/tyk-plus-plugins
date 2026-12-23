@@ -1,12 +1,12 @@
-# The release images. The release workflow builds each target from the Git
-# source of the tagged commit; `docker buildx bake release` builds them all
+# The published images. The publish workflow builds each target from the Git
+# source of a main commit; `docker buildx bake release` builds them all
 # locally.
 
 group "release" {
   targets = ["gateway", "admin", "sandbox"]
 }
 
-# The release workflow fills this in with OCI labels and annotations, among
+# The publish workflow fills this in with OCI labels and annotations, among
 # them the source repository that GitHub uses to link each package to it.
 target "docker-metadata-action" {}
 

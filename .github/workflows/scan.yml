@@ -1,0 +1,63 @@
+name: Scan images
+# The checks every published image passes: on main before it is attested, and
+# again when a version is released, against that day's vulnerability database.
+on:
+  workflow_call:
+    inputs:
+      # The version the SBOMs give this repository's own Go modules.
+      version:
+        type: string
+        required: true
+      gateway-image:
+        type: string
+        required: true
+      admin-image:
+        type: string
+        required: true
+      sandbox-image:
+        type: string
+        required: true
+permissions: {}
+# GitHub runs an explicit bash shell with pipefail, so a failing command
+# piped into another still fails its step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  scan:
+    name: Scan (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [gateway, admin, sandbox]
+    env:
+      IMAGE: ${{ inputs[format('{0}-image', matrix.image)] }}
+      NAME: ${{ matrix.image }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign in to the registry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Write the SBOM
+        run: mkdir out && release/sbom.sh "$IMAGE" "$VERSION" > "out/$NAME.spdx.json"
+      - name: Check for a shell, a package manager or runc
+        run: release/check-image.sh "$IMAGE" "out/$NAME.spdx.json"
+      - name: Scan the SBOM for vulnerabilities
+        run: release/scan.sh "out/$NAME.spdx.json" "out/$NAME.vulnerabilities.json" | tee "out/$NAME.vulnerabilities.txt"
+      - name: Check this repository's binaries for vulnerable code they call
+        run: release/govulncheck.sh "$IMAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scan-${{ matrix.image }}
+          path: out/
+          if-no-files-found: error

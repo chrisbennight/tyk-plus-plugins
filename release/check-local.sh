@@ -7,7 +7,7 @@
 # every check on every image and exits nonzero if any failed.
 #
 # The images are built from the working tree, uncommitted changes included,
-# where a release builds from the tagged commit. The Compose tests are not
+# where the published images are built from a main commit. The Compose tests are not
 # run here; they run on every push.
 #
 # Usage: release/check-local.sh [--platform PLATFORM] [--out DIR] [IMAGE...]

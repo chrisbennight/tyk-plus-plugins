@@ -1,7 +1,8 @@
 name: Release
-# Pushing a vX.Y.Z or vX.Y.Z-rc.N tag on main builds the gateway, admin and
-# sandbox images once, tests and scans those exact images, attests them, and
-# only then gives them version tags and publishes the GitHub release.
+# Pushing a vX.Y.Z or vX.Y.Z-rc.N tag on main releases the gateway, admin and
+# sandbox images that main already published for that commit: it scans them
+# again, attests their SBOMs, and only then gives them version tags and
+# publishes the GitHub release. It does not build.
 on:
   push:
     tags: ["v*"]
@@ -49,143 +50,63 @@ jobs:
             if [ -n "${BASH_REMATCH[4]}" ]; then echo prerelease=true; else echo prerelease=false; fi
           } >> "$GITHUB_OUTPUT"
       # Upgrade notes written for another version stop the release here,
-      # before anything is built.
+      # before anything else runs.
       - name: Check the upgrade notes
         env:
           TAG: ${{ github.ref_name }}
         run: release/upgrade-notes.sh "$TAG" > /dev/null
 
-  # Docker's reusable Bake workflow builds each image from the Git source of
-  # the tagged commit in its own isolated job, with an SBOM and signed SLSA
-  # provenance, and pushes it under a candidate tag only.
-  build-gateway:
+  # Main attests an image only after its tests and scans pass, so an image
+  # that failed them cannot get a version.
+  images:
+    name: Find the published images
     needs: check
-    uses: docker/github-builder/.github/workflows/bake.yml@bb1eb9fb69408ac52395fb21f49c6b52d564529a # v1.20.0
-    permissions:
-      contents: read
-      id-token: write
-      packages: write
-    with:
-      target: gateway
-      # Only the release definition: Bake would otherwise also read the
-      # repository's compose.yaml, which needs the gateway's secrets.
-      files: docker-bake.hcl
-      output: image
-      push: true
-      sbom: true
-      set-meta-labels: true
-      set-meta-annotations: true
-      meta-images: ghcr.io/chrisbennight/tyk-plus-plugins/gateway
-      meta-tags: type=sha,prefix=sha-,format=long
-    secrets:
-      registry-auths: |
-        - registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-  build-admin:
-    needs: check
-    uses: docker/github-builder/.github/workflows/bake.yml@bb1eb9fb69408ac52395fb21f49c6b52d564529a # v1.20.0
-    permissions:
-      contents: read
-      id-token: write
-      packages: write
-    with:
-      target: admin
-      # Only the release definition: Bake would otherwise also read the
-      # repository's compose.yaml, which needs the gateway's secrets.
-      files: docker-bake.hcl
-      output: image
-      push: true
-      sbom: true
-      set-meta-labels: true
-      set-meta-annotations: true
-      meta-images: ghcr.io/chrisbennight/tyk-plus-plugins/admin
-      meta-tags: type=sha,prefix=sha-,format=long
-    secrets:
-      registry-auths: |
-        - registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-  build-sandbox:
-    needs: check
-    uses: docker/github-builder/.github/workflows/bake.yml@bb1eb9fb69408ac52395fb21f49c6b52d564529a # v1.20.0
-    permissions:
-      contents: read
-      id-token: write
-      packages: write
-    with:
-      target: sandbox
-      # Only the release definition: Bake would otherwise also read the
-      # repository's compose.yaml, which needs the gateway's secrets.
-      files: docker-bake.hcl
-      output: image
-      push: true
-      sbom: true
-      set-meta-labels: true
-      set-meta-annotations: true
-      meta-images: ghcr.io/chrisbennight/tyk-plus-plugins/sandbox
-      meta-tags: type=sha,prefix=sha-,format=long
-    secrets:
-      registry-auths: |
-        - registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-  # The same suites that run on every push, on the candidate images.
-  test:
-    needs: [build-gateway, build-admin, build-sandbox]
-    uses: ./.github/workflows/compose.yml
-    permissions:
-      contents: read
-      packages: read
-    with:
-      gateway-image: ghcr.io/chrisbennight/tyk-plus-plugins/gateway@${{ needs.build-gateway.outputs.digest }}
-      admin-image: ghcr.io/chrisbennight/tyk-plus-plugins/admin@${{ needs.build-admin.outputs.digest }}
-      sandbox-image: ghcr.io/chrisbennight/tyk-plus-plugins/sandbox@${{ needs.build-sandbox.outputs.digest }}
-
-  scan:
-    name: Scan (${{ matrix.image }})
-    needs: [check, build-gateway, build-admin, build-sandbox]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     permissions:
+      attestations: read
       contents: read
       packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        image: [gateway, admin, sandbox]
-    env:
-      IMAGE: ghcr.io/chrisbennight/tyk-plus-plugins/${{ matrix.image }}@${{ needs[format('build-{0}', matrix.image)].outputs.digest }}
-      NAME: ${{ matrix.image }}
-      TAG: ${{ github.ref_name }}
+    outputs:
+      gateway: ${{ steps.digests.outputs.gateway }}
+      admin: ${{ steps.digests.outputs.admin }}
+      sandbox: ${{ steps.digests.outputs.sandbox }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Sign in to the registry
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Write the SBOM
-        run: mkdir out && release/sbom.sh "$IMAGE" "$TAG" > "out/$NAME.spdx.json"
-      - name: Check for a shell, a package manager or runc
-        run: release/check-image.sh "$IMAGE" "out/$NAME.spdx.json"
-      - name: Scan the SBOM for vulnerabilities
-        run: release/scan.sh "out/$NAME.spdx.json" "out/$NAME.vulnerabilities.json" | tee "out/$NAME.vulnerabilities.txt"
-      - name: Check this repository's binaries for vulnerable code they call
-        run: release/govulncheck.sh "$IMAGE"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: scan-${{ matrix.image }}
-          path: out/
-          if-no-files-found: error
+      - id: digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for name in gateway admin sandbox; do
+            image="ghcr.io/chrisbennight/tyk-plus-plugins/$name"
+            if ! digest=$(docker buildx imagetools inspect "$image:sha-$GITHUB_SHA" --format '{{.Manifest.Digest}}'); then
+              echo "::error::main has not published this commit; tag the commit of a successful Publish run"
+              exit 1
+            fi
+            gh attestation verify "oci://$image@$digest" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
+            echo "$name=$digest" >> "$GITHUB_OUTPUT"
+          done
+
+  scan:
+    needs: images
+    uses: ./.github/workflows/scan.yml
+    permissions:
+      contents: read
+      packages: read
+    with:
+      version: ${{ github.ref_name }}
+      gateway-image: ghcr.io/chrisbennight/tyk-plus-plugins/gateway@${{ needs.images.outputs.gateway }}
+      admin-image: ghcr.io/chrisbennight/tyk-plus-plugins/admin@${{ needs.images.outputs.admin }}
+      sandbox-image: ghcr.io/chrisbennight/tyk-plus-plugins/sandbox@${{ needs.images.outputs.sandbox }}
 
   attest:
-    name: Attest (${{ matrix.image }})
-    needs: [build-gateway, build-admin, build-sandbox, test, scan]
+    name: Attest the SBOM (${{ matrix.image }})
+    needs: [images, scan]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -198,8 +119,6 @@ jobs:
       fail-fast: true
       matrix:
         image: [gateway, admin, sandbox]
-    env:
-      NAME: ${{ matrix.image }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -209,22 +128,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Attest build provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-name: ghcr.io/chrisbennight/tyk-plus-plugins/${{ matrix.image }}
-          subject-digest: ${{ needs[format('build-{0}', matrix.image)].outputs.digest }}
-          push-to-registry: true
       - name: Attest the SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ghcr.io/chrisbennight/tyk-plus-plugins/${{ matrix.image }}
-          subject-digest: ${{ needs[format('build-{0}', matrix.image)].outputs.digest }}
+          subject-digest: ${{ needs.images.outputs[matrix.image] }}
           sbom-path: out/${{ matrix.image }}.spdx.json
           push-to-registry: true
 
   publish:
-    needs: [check, build-gateway, build-admin, build-sandbox, attest]
+    needs: [check, images, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # One release at a time moves the shared tags, such as latest.
@@ -243,9 +156,9 @@ jobs:
       VERSION: ${{ needs.check.outputs.version }}
       MINOR: ${{ needs.check.outputs.minor }}
       PRERELEASE: ${{ needs.check.outputs.prerelease }}
-      GATEWAY_DIGEST: ${{ needs.build-gateway.outputs.digest }}
-      ADMIN_DIGEST: ${{ needs.build-admin.outputs.digest }}
-      SANDBOX_DIGEST: ${{ needs.build-sandbox.outputs.digest }}
+      GATEWAY_DIGEST: ${{ needs.images.outputs.gateway }}
+      ADMIN_DIGEST: ${{ needs.images.outputs.admin }}
+      SANDBOX_DIGEST: ${{ needs.images.outputs.sandbox }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -281,8 +194,8 @@ jobs:
               return 1
             fi
           }
-          # A published version tag never moves: a rerun that rebuilt the
-          # images stops here instead of replacing the tested ones.
+          # A published version tag never moves: if main published
+          # the commit again since, this stops instead of replacing the images.
           for pair in "gateway $GATEWAY_DIGEST" "admin $ADMIN_DIGEST" "sandbox $SANDBOX_DIGEST"; do
             read -r name digest <<< "$pair"
             existing=$(tag_digest "$REPOSITORY/$name:$VERSION")
@@ -319,19 +232,22 @@ jobs:
             echo "| \`$REPOSITORY/admin:$VERSION\` | \`$ADMIN_DIGEST\` |"
             echo "| \`$REPOSITORY/sandbox:$VERSION\` | \`$SANDBOX_DIGEST\` |"
             echo
-            echo "Each image was built once from \`$TAG\` (linux/amd64), tested and scanned, and then tagged; the digests above are the tested images."
+            echo "Each image was built once from the commit of \`$TAG\` (linux/amd64) when it reached main, tested and scanned, and then tagged; the digests above are the tested images."
             echo
             echo "## Verify"
             echo
-            echo "Check that an image was built by this repository's release workflow, and read its SBOM:"
+            echo "Check that an image was built by this repository's publish workflow on main, and read its SBOM:"
             echo
             echo '```sh'
-            for predicate in https://slsa.dev/provenance/v1 https://spdx.dev/Document/v2.3; do
-              echo "gh attestation verify oci://$REPOSITORY/gateway@$GATEWAY_DIGEST \\"
-              echo "  --repo chrisbennight/tyk-plus-plugins \\"
-              echo "  --signer-workflow chrisbennight/tyk-plus-plugins/.github/workflows/release.yml \\"
-              echo "  --source-ref refs/tags/$TAG --predicate-type $predicate"
-            done
+            echo "gh attestation verify oci://$REPOSITORY/gateway@$GATEWAY_DIGEST \\"
+            echo "  --repo chrisbennight/tyk-plus-plugins \\"
+            echo "  --signer-workflow chrisbennight/tyk-plus-plugins/.github/workflows/publish.yml \\"
+            echo "  --source-ref refs/heads/main --source-digest $GITHUB_SHA \\"
+            echo "  --predicate-type https://slsa.dev/provenance/v1"
+            echo "gh attestation verify oci://$REPOSITORY/gateway@$GATEWAY_DIGEST \\"
+            echo "  --repo chrisbennight/tyk-plus-plugins \\"
+            echo "  --signer-workflow chrisbennight/tyk-plus-plugins/.github/workflows/release.yml \\"
+            echo "  --source-ref refs/tags/$TAG --predicate-type https://spdx.dev/Document/v2.3"
             echo "gh attestation verify cedar-policy-linux-amd64 --repo chrisbennight/tyk-plus-plugins \\"
             echo "  --signer-workflow chrisbennight/tyk-plus-plugins/.github/workflows/release.yml \\"
             echo "  --source-ref refs/tags/$TAG"

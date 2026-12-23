@@ -102,10 +102,9 @@ whole run succeeded.
 
 ## Cut a release
 
-Wait until the publish workflow has succeeded for the commit you want to
-release. If the newest commit on `main` changed no image, either tag the last
-commit that did or run the publish workflow by hand first. Then push a tag on
-`main`: `vX.Y.Z` for a release, or `vX.Y.Z-rc.N` for a release
+Release the newest commit on `main`, so that the upgrade notes are current.
+Wait until the publish workflow has succeeded for it. If that commit changed no
+image, run the publish workflow by hand first. Then push a tag on `main`: `vX.Y.Z` for a release, or `vX.Y.Z-rc.N` for a release
 candidate.
 
 ```sh

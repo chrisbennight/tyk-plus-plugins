@@ -76,7 +76,9 @@ release/upgrade-notes.sh v0.2.0
 Every merge to `main` that changes an image runs the
 [publish workflow](.github/workflows/publish.yml), which publishes all three
 images as `sha-<commit>`. If it fails on a passing problem, re-run its failed
-jobs, or run it again by hand on `main`. It:
+jobs, which keeps the images it built. Running it by hand on `main` publishes
+the newest commit in the same way; images that already have their tag are kept.
+It:
 
 1. **Builds** each image once, with Docker's
    [reusable Bake workflow](https://github.com/docker/github-builder), which
@@ -96,9 +98,8 @@ jobs, or run it again by hand on `main`. It:
      reach, so these are functions the program may call.
 4. **Attests** each image's build provenance with GitHub, and stores the
    attestation in the registry next to the image.
-
-The images have their `sha-<commit>` tag from step 1, so use one only when its
-whole run succeeded.
+5. **Tags** the images `sha-<commit>`, so an image with that tag has passed every
+   step. Until then it has only a `candidate-<run>-<attempt>` tag.
 
 ## Cut a release
 

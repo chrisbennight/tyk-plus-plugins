@@ -1,5 +1,9 @@
 # Tyk Plus Plugins
 
+> [!IMPORTANT]
+> This project is no longer maintained and gets no further releases or security fixes.
+> [agentgateway-plus-plugins](https://github.com/chrisbennight/agentgateway-plus-plugins) replaces it.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/branding/assets/header-dark.svg">
   <img src="docs/branding/assets/header-light.svg" width="760" alt="MCP clients connect through Tyk Plus to Cedar policy, drift review, and sandboxed Code Mode.">

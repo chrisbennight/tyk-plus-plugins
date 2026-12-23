@@ -83,8 +83,9 @@ jobs, or run it again by hand on `main`. It:
    runs the build in its own job, records an SBOM and SLSA provenance, and
    signs them.
 2. **Tests** those images with the same Compose suites that run on every push,
-   except the forwarding suite (`tests/forwarding.compose.yaml`), which builds
-   its own gateway with a test plug-in and so cannot test a published image.
+   except the forwarding suite (`tests/forwarding.compose.yaml`) and the MCP
+   conformance suite, which build their own gateway with test settings and so
+   cannot test a published image.
 3. **Checks** each image and fails if:
    - it contains a shell, a package manager or `runc`, or the sandbox launcher
      was built with the development `runc` backend;

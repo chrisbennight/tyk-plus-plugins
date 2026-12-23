@@ -1,9 +1,9 @@
 name: Publish
 # Every merge to main that changes an image publishes all three as
-# sha-<commit>. Runs have no concurrency group, because GitHub cancels a
-# waiting run when a newer one joins its group. A manual run retries a
-# publication that failed. An image counts as published when the whole run
-# succeeds: it is attested only after its tests and scans pass.
+# sha-<commit>. Runs for different commits never wait for or cancel each other.
+# Runs for one commit take turns, and a commit is published once: a repeated run
+# keeps images that have their tags. A manual run on main publishes the newest
+# commit. The tags are assigned last, after the tests, scans and attestations.
 on:
   push:
     branches: [main]
@@ -16,6 +16,9 @@ on:
       - "sandbox/**"
   workflow_dispatch:
 permissions: {}
+concurrency:
+  group: publish-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: false
 # GitHub runs an explicit bash shell with pipefail, so a failing command
 # piped into another still fails its step.
 defaults:
@@ -23,11 +26,49 @@ defaults:
     shell: bash
 
 jobs:
+  find:
+    name: Look for published images
+    if: github.repository == 'chrisbennight/tyk-plus-plugins' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: read
+    outputs:
+      published: ${{ steps.images.outputs.published }}
+    steps:
+      # GitHub ignores case when its conditions compare a branch name, so check the exact name.
+      - name: Require the main branch
+        run: test "$GITHUB_REF" = refs/heads/main
+
+      - name: Sign in to the registry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Look for the commit tags
+        id: images
+        run: |
+          found=0
+          for name in gateway admin sandbox; do
+            image="ghcr.io/chrisbennight/tyk-plus-plugins/$name:sha-$GITHUB_SHA"
+            if docker buildx imagetools inspect "$image" 2> inspect.err; then
+              found=$((found + 1))
+            elif [ "$(cat inspect.err)" != "ERROR: $image: not found" ]; then
+              cat inspect.err >&2
+              exit 1
+            fi
+          done
+          case "$found" in
+            0) ;;
+            3) echo published=true >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::only $found of the 3 images have their tag; re-run the failed jobs of the run that set it"; exit 1 ;;
+          esac
+
   # Docker's reusable Bake workflow builds each image from the Git source of
   # the commit in its own isolated job, with an SBOM and signed SLSA
-  # provenance, and pushes it as sha-<commit>.
+  # provenance, and pushes it under a tag of this run only.
   build-gateway:
-    if: github.repository == 'chrisbennight/tyk-plus-plugins' && github.ref == 'refs/heads/main'
+    needs: find
+    if: needs.find.outputs.published != 'true'
     uses: docker/github-builder/.github/workflows/bake.yml@bb1eb9fb69408ac52395fb21f49c6b52d564529a # v1.20.0
     permissions:
       contents: read
@@ -44,7 +85,7 @@ jobs:
       set-meta-labels: true
       set-meta-annotations: true
       meta-images: ghcr.io/chrisbennight/tyk-plus-plugins/gateway
-      meta-tags: type=sha,prefix=sha-,format=long
+      meta-tags: type=raw,value=candidate-${{ github.run_id }}-${{ github.run_attempt }}
     secrets:
       registry-auths: |
         - registry: ghcr.io
@@ -52,7 +93,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
   build-admin:
-    if: github.repository == 'chrisbennight/tyk-plus-plugins' && github.ref == 'refs/heads/main'
+    needs: find
+    if: needs.find.outputs.published != 'true'
     uses: docker/github-builder/.github/workflows/bake.yml@bb1eb9fb69408ac52395fb21f49c6b52d564529a # v1.20.0
     permissions:
       contents: read
@@ -69,7 +111,7 @@ jobs:
       set-meta-labels: true
       set-meta-annotations: true
       meta-images: ghcr.io/chrisbennight/tyk-plus-plugins/admin
-      meta-tags: type=sha,prefix=sha-,format=long
+      meta-tags: type=raw,value=candidate-${{ github.run_id }}-${{ github.run_attempt }}
     secrets:
       registry-auths: |
         - registry: ghcr.io
@@ -77,7 +119,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
   build-sandbox:
-    if: github.repository == 'chrisbennight/tyk-plus-plugins' && github.ref == 'refs/heads/main'
+    needs: find
+    if: needs.find.outputs.published != 'true'
     uses: docker/github-builder/.github/workflows/bake.yml@bb1eb9fb69408ac52395fb21f49c6b52d564529a # v1.20.0
     permissions:
       contents: read
@@ -94,7 +137,7 @@ jobs:
       set-meta-labels: true
       set-meta-annotations: true
       meta-images: ghcr.io/chrisbennight/tyk-plus-plugins/sandbox
-      meta-tags: type=sha,prefix=sha-,format=long
+      meta-tags: type=raw,value=candidate-${{ github.run_id }}-${{ github.run_attempt }}
     secrets:
       registry-auths: |
         - registry: ghcr.io
@@ -151,3 +194,45 @@ jobs:
           subject-name: ghcr.io/chrisbennight/tyk-plus-plugins/${{ matrix.image }}
           subject-digest: ${{ needs[format('build-{0}', matrix.image)].outputs.digest }}
           push-to-registry: true
+
+  tag:
+    name: Give the images the commit tag
+    needs: [build-gateway, build-admin, build-sandbox, attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    steps:
+      - name: Sign in to the registry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      # Setting a tag again to the same digest changes nothing, so re-running
+      # this job finishes the work if only some images were tagged.
+      - name: Tag the tested images
+        env:
+          GATEWAY_DIGEST: ${{ needs.build-gateway.outputs.digest }}
+          ADMIN_DIGEST: ${{ needs.build-admin.outputs.digest }}
+          SANDBOX_DIGEST: ${{ needs.build-sandbox.outputs.digest }}
+        run: |
+          # Another run can have finished this commit before this job was re-run. Its images stay.
+          found=0
+          for name in gateway admin sandbox; do
+            image="ghcr.io/chrisbennight/tyk-plus-plugins/$name:sha-$GITHUB_SHA"
+            if docker buildx imagetools inspect "$image" 2> inspect.err; then
+              found=$((found + 1))
+            elif [ "$(cat inspect.err)" != "ERROR: $image: not found" ]; then
+              cat inspect.err >&2
+              exit 1
+            fi
+          done
+          if [ "$found" = 3 ]; then
+            echo "This commit already has its images"
+            exit 0
+          fi
+          for pair in "gateway $GATEWAY_DIGEST" "admin $ADMIN_DIGEST" "sandbox $SANDBOX_DIGEST"; do
+            read -r name digest <<< "$pair"
+            image="ghcr.io/chrisbennight/tyk-plus-plugins/$name"
+            docker buildx imagetools create --prefer-index=false -t "$image:sha-$GITHUB_SHA" "$image@$digest"
+            echo "$image:sha-$GITHUB_SHA names $digest"
+          done

@@ -3,7 +3,7 @@ FROM --platform=linux/amd64 tykio/tyk-plugin-compiler:v5.16.0@sha256:ae914c79060
 # Tyk and the plug-in are built here together: a Go plug-in loads only into a
 # binary built with the same Go release and the same dependencies, and
 # building Tyk ourselves lets it take Go fixes without waiting for Tyk.
-FROM golang:1.26.11-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 AS compiler
+FROM golang:1.26.12-trixie@sha256:d4ca7b1da911392371dfaa6475e733b7a6426da36ab8d28ccc7b0899c8191cf9 AS compiler
 WORKDIR /src
 COPY --from=tyk /go/src/github.com/TykTechnologies/tyk ./tyk
 COPY --from=mcp-pdp . ./plugins/mcp-pdp
@@ -41,7 +41,7 @@ RUN release() { "$1" version | sed -n 's/^Release version: *//p'; } && \
 
 # The same distroless Debian 13 base Tyk's own image uses, with no shell or
 # package manager.
-FROM gcr.io/distroless/base-debian13:nonroot@sha256:b829eafe301110cc1d4e506c54a34d3bec972934911e26c10cbd2900f85ab252 AS gateway
+FROM gcr.io/distroless/base-debian13:nonroot@sha256:90ec1ffea069bc956aefca8e868eaf22db7126950e25fc63913c07a5c518ec75 AS gateway
 COPY --from=tyk-files /opt/tyk-gateway /opt/tyk-gateway
 COPY --from=compiler /tyk /opt/tyk-gateway/tyk
 COPY --from=compiler /mcp-pdp.so /opt/tyk-gateway/middleware/mcp-pdp.so
@@ -65,7 +65,7 @@ CMD ["--conf=/opt/tyk-gateway/tyk.conf"]
 # tested calling tools across proxies. Build it with the target "test". It
 # needs no compiled code, so the release workflow can add it to a released
 # gateway image without rebuilding the plug-in.
-FROM golang:1.26.11-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 AS second-proxy
+FROM golang:1.26.12-trixie@sha256:d4ca7b1da911392371dfaa6475e733b7a6426da36ab8d28ccc7b0899c8191cf9 AS second-proxy
 COPY apps /apps
 COPY policies /policies
 # governed3 to governed9 are set up for token exchange: their token callers

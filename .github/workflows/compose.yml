@@ -150,7 +150,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Publish into a shared policy store as several users
-        run: docker run --rm -v "$PWD":/w -w /w golang:1.26.11-trixie bash tests/shared-store.sh
+        run: docker run --rm -v "$PWD":/w -w /w golang:1.26.12-trixie bash tests/shared-store.sh
   # Tyk forwards the request body a post plug-in sets, including one of a
   # different length, with tracing off and on, since tracing makes Tyk rewrite
   # MCP request bodies itself. It builds its own gateway with a test plug-in,

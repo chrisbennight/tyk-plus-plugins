@@ -42,7 +42,7 @@ fi
 
 # The scanner reads the binaries from standard input, as a tar stream, so it
 # needs no access to the host's files.
-tar -C "$work/bin" -c . | docker run --rm -i golang:1.26.11-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 sh -ec '
+tar -C "$work/bin" -c . | docker run --rm -i golang:1.26.12-trixie@sha256:d4ca7b1da911392371dfaa6475e733b7a6426da36ab8d28ccc7b0899c8191cf9 sh -ec '
   mkdir /scan && tar -C /scan -x
   status=0
   for binary in /scan/*; do

@@ -63,7 +63,7 @@ fi
 # "dev" tag, which Go records in the binary.
 if grep -qx 'usr/local/bin/sandbox-launcher' "$work/files"; then
   docker cp "$container:/usr/local/bin/sandbox-launcher" "$work/sandbox-launcher"
-  docker run --rm -i --network none golang:1.26.11-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 \
+  docker run --rm -i --network none golang:1.26.12-trixie@sha256:d4ca7b1da911392371dfaa6475e733b7a6426da36ab8d28ccc7b0899c8191cf9 \
     sh -c 'cat > /tmp/sandbox-launcher && go version -m /tmp/sandbox-launcher' \
     < "$work/sandbox-launcher" > "$work/buildinfo"
   if grep -E '^[[:space:]]+build[[:space:]]+-tags=' "$work/buildinfo" | grep -qw dev; then
